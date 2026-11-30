@@ -21,12 +21,14 @@ const MAX_PREDS = 60000;
 const LOG_EVERY_MS = 10 * 60_000;
 
 export class Engine {
-  constructor({ settings, store, fetchImpl = null, now = () => Date.now() }) {
+  /** demo=true runs against the simulated exchange in demo.js (pass its fetchImpl); nothing real is ever contacted. */
+  constructor({ settings, store, fetchImpl = null, now = () => Date.now(), demo = false }) {
     this.s = settings;
     this.store = store;
     this.now = now;
     this.fetchImpl = fetchImpl;
-    this.sources = new Sources({ fetchImpl, now });
+    this.isDemo = !!demo;
+    this.sources = new Sources({ fetchImpl, now, maxTtlMs: demo ? 20_000 : Infinity });
     this.signer = null;
     this.client = this._makeClient();
     this.ledgers = { paper: new Ledger({ bankroll: settings.paperBankroll, mode: 'paper' }), live: new Ledger({ bankroll: 0, mode: 'live' }) };
@@ -68,7 +70,7 @@ export class Engine {
     this.emit('log', e);
   }
 
-  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.s.proxy, signer: this.signer, fetchImpl: this.fetchImpl }); }
+  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo ? '' : this.s.proxy, signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8 }); }
 
   async init() {
     const st = this.store;
@@ -91,6 +93,12 @@ export class Engine {
 
   async setSigner(keyId, pem) {
     this.signer = keyId && pem ? await Signer.create(keyId, pem) : null;
+    this.client = this._makeClient();
+  }
+  /** demo engine only: a stand-in "key" so the live-order pipeline can be exercised against the simulated exchange */
+  useDemoAccount() {
+    if (!this.isDemo) throw new Error('practice account exists only in demo mode');
+    this.signer = { keyId: 'demo-practice-account', demo: true, sign: async () => ({}) };
     this.client = this._makeClient();
   }
   applySettings() {
@@ -314,7 +322,9 @@ export class Engine {
     const c = this.cands.find((x) => x.ticker === ticker);
     if (!c) return { ok: false, reason: 'candidate no longer in scanner' };
     const sz = this.freshSize(c);
-    const n = count && count > 0 ? Math.min(count, sz.count || count) : sz.count;
+    // manual orders bypass only the statistical gate — never the size caps
+    if (!(sz.count > 0)) return { ok: false, reason: sz.reasons[0] || 'size is zero (risk limits)' };
+    const n = count && count > 0 ? Math.min(count, sz.count) : sz.count;
     return this.executor.submit({ ...c, count: n }, { manual: true, gatePass: true });
   }
 

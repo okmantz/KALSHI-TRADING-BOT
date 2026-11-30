@@ -22,6 +22,19 @@ function bestUnits(legs, payoutPerUnit, maxUnits) {
   return best;
 }
 
+/** shrink a basket to `units` (or the largest size that costs ≤ maxSpend) and recompute cost/fees/profit; null if nothing profitable fits */
+export function rescaleArb(arb, maxSpend = Infinity, units = arb.n) {
+  const payout = arb.minPayout / arb.n;
+  for (let n = Math.min(units, arb.n); n >= 1; n--) {
+    let cost = 0, fees = 0;
+    for (const l of arb.legs) { cost += n * l.price; fees += feeDollars({ price: l.price, count: n, ...l.feeMeta }); }
+    if (cost + fees > maxSpend + 1e-9) continue;
+    const profit = n * payout - cost - fees;
+    return profit > 0 ? { ...arb, n, cost, fees, minPayout: n * payout, profit, roi: profit / (cost + fees) } : null;
+  }
+  return null;
+}
+
 export function findArbs(markets, getFeeMeta, { maxUnits = 50, minProfit = 0.05 } = {}) {
   const byEvent = new Map();
   for (const m of markets) { if (!byEvent.has(m.event)) byEvent.set(m.event, []); byEvent.get(m.event).push(m); }

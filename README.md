@@ -33,6 +33,15 @@ Strategy Lab → Backtest → paper trade → statistical gate → Demo environm
 - Kalshi fee formula and API shapes may change; check `js/fees.js` and `js/kalshi.js` against current docs.
 - Research software, not financial advice. You can lose money.
 
+## Demo mode (no account needed)
+Open the app and pick **Try the demo**. A simulated Kalshi exchange (weather, crypto, sports, econ markets, order books, fills, settlement) runs in your browser, so every bot can be exercised without a key. Switch between **Demo / Paper / Live** any time on Home. Demo data is synthetic and proves the machinery works; it says nothing about profitability.
+
+## Connect your Kalshi account
+Settings → *Connect your Kalshi account*: choose Production or Kalshi demo, paste the Key ID and private key (or upload the .pem), then *Save & connect*. Paper mode uses real data with simulated fills; Live needs Live mode + arming in Trade + a passed statistical gate.
+
 ## Tests
-`node tests/run.mjs` — 29 offline tests (signing vs OpenSSL, fees, books, models, edge, risk, ledger, arbitrage, walk-forward false-positive rate, full mocked E2E, live-mode guards).
-`node tests/ui-smoke.mjs` — headless-Chrome walk of every view against a mocked network (needs Playwright + Chrome).
+- `npm test` — 33 offline tests (signing vs OpenSSL, fees, books, models, edge, risk, ledger, arbitrage and basket sizing, walk-forward false-positive rate, mocked E2E, live-mode guards, demo exchange, full self-test).
+- `npm run selftest` — drives every strategy/bot end-to-end on the simulated exchange (27 checks, ~6 s). Also available in the app: Strategies → Self-test.
+- `npm run check` — syntax check of every JS file. `npm run demo` — headless bot vs the simulator.
+- `npm run ui-test` — headless-Chrome walk of every page at phone and desktop size (set `PLAYWRIGHT_DIR`/`CHROME_PATH` if needed; skips if unavailable).
+- `.github/workflows/ci.yml` runs check, tests and self-test on every push.

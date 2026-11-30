@@ -1,103 +1,69 @@
-// tests/ui-smoke.mjs — loads the real dashboard in headless Chrome against a mocked network,
-// walks every view, starts the engine, trades on paper, and fails on any uncaught error.
-// usage: node tests/ui-smoke.mjs   (needs playwright + chrome; skipped by `npm test`)
+// tests/ui-smoke.mjs — loads the app in headless Chrome (no network needed: demo mode is fully simulated),
+// walks every page at phone and desktop sizes, runs the demo + the self-test button, fails on any uncaught error
+// or horizontal overflow. usage: node tests/ui-smoke.mjs   (needs playwright; set PLAYWRIGHT_DIR / CHROME_PATH if not on defaults.
+// Skips cleanly with exit 0 when playwright or Chrome is unavailable.)
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { mockWorld } from './mock.mjs';
-const require = createRequire('/opt/npm-tools/node_modules/');
-const { chromium } = require('playwright');
+import { mkdirSync, existsSync } from 'node:fs';
 
-const PORT = 8099, shots = '/tmp/shots';
+let chromium;
+try { chromium = createRequire(process.env.PLAYWRIGHT_DIR ? process.env.PLAYWRIGHT_DIR.replace(/\/?$/, '/') : import.meta.url)('playwright').chromium; }
+catch { try { chromium = (await import('playwright')).chromium; } catch { console.log('ui-smoke: playwright not installed — skipped'); process.exit(0); } }
+const chromePath = process.env.CHROME_PATH || ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);
+
+const PORT = 8099, shots = process.env.SHOTS || '/tmp/shots';
 mkdirSync(shots, { recursive: true });
 const srv = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1'], { cwd: new URL('..', import.meta.url).pathname, stdio: 'ignore' });
 await new Promise((r) => setTimeout(r, 800));
-const world = mockWorld();
-const errors = [];
-let ok = true;
-const check = (cond, msg) => { console.log(cond ? '  ✓' : '  ✗', msg); if (!cond) ok = false; };
+const errors = []; let ok = true;
+const check = (c, m) => { console.log(c ? '  ✓' : '  ✗', m); if (!c) ok = false; };
+let browser;
+try { browser = await chromium.launch({ ...(chromePath ? { executablePath: chromePath } : {}), args: ['--no-sandbox'] }); }
+catch (e) { console.log('ui-smoke: no browser available — skipped (' + String(e.message).split('\n')[0] + ')'); srv.kill(); process.exit(0); }
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
-const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-page.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text() + (m.location().url||''))) errors.push('console: ' + m.text()); });
-await page.route('**/*', async (route) => {
-  const url = route.request().url();
-  if (url.startsWith(`http://127.0.0.1:${PORT}`)) return route.continue();
-  const r = world.respond(url);
-  await route.fulfill({ status: r.status || 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(r.body) });
-});
-
-await page.goto(`http://127.0.0.1:${PORT}/`);
-await page.waitForSelector('.shell', { timeout: 8000 });
-check(true, 'app shell rendered');
-
-const views = ['dashboard', 'scanner', 'predictions', 'lab', 'backtest', 'portfolio', 'execution', 'analytics', 'settings'];
-for (const v of views) {
-  await page.evaluate((h) => { location.hash = h; }, v);
-  await page.waitForTimeout(250);
-  const txt = await page.textContent('main');
-  check(txt && txt.length > 20, `view "${v}" renders (${(txt || '').length} chars)`);
+const PAGES = ['home', 'markets', 'trade', 'portfolio', 'strategies', 'settings'];
+for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', { width: 1440, height: 900 }]]) {
+  console.log(`\n[${label} ${vp.width}px]`);
+  const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(`${label} pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text() + (m.location().url || ''))) errors.push(`${label} console: ${m.text()}`); });
+  await page.route('**/*', (route) => (route.request().url().startsWith(`http://127.0.0.1:${PORT}`) ? route.continue() : route.abort()));
+  await page.goto(`http://127.0.0.1:${PORT}/`);
+  await page.waitForSelector('.welcome', { timeout: 8000 });
+  check(true, 'onboarding shown');
+  await page.screenshot({ path: `${shots}/${label}-0-welcome.png` });
+  await page.click('.choice.rec'); // Try the demo
+  await page.waitForSelector('.shell', { timeout: 8000 });
+  await page.waitForFunction(() => window.KQE.engine.scan.lastFull > 0, null, { timeout: 20000 });
+  check(await page.evaluate(() => window.KQE.mode === 'demo' && window.KQE.engine.running), 'demo started from onboarding');
+  await page.waitForTimeout(1200);
+  let i = 1;
+  for (const p of PAGES) {
+    await page.evaluate((h) => { location.hash = h; }, p);
+    await page.waitForTimeout(500);
+    const txt = (await page.textContent('main')) || '';
+    check(txt.length > 30 && !/failed to render/.test(txt), `page "${p}" renders (${txt.length} chars)`);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(overflow <= 2, `page "${p}" has no horizontal overflow (${overflow}px)`);
+    await page.screenshot({ path: `${shots}/${label}-${i++}-${p}.png` });
+  }
+  // self-test button
+  await page.evaluate(() => { location.hash = 'strategies'; });
+  await page.waitForTimeout(300);
+  await page.click('.tabs button:has-text("Self-test")');
+  await page.click('button:has-text("Run self-test")');
+  await page.waitForSelector('text=All checks passed', { timeout: 60000 });
+  check(true, 'self-test runs in-app and passes');
+  await page.screenshot({ path: `${shots}/${label}-selftest.png`, fullPage: true });
+  // mode switches
+  await page.evaluate(() => window.KQE.setMode('paper')); await page.waitForTimeout(400);
+  check(await page.evaluate(() => window.KQE.mode === 'paper'), 'switch to paper');
+  await page.evaluate(() => window.KQE.setMode('demo')); await page.waitForTimeout(400);
+  check(await page.evaluate(() => window.KQE.mode === 'demo'), 'switch back to demo');
+  await ctx.close();
 }
-
-// start engine, wait for scan
-await page.evaluate(() => { location.hash = 'scanner'; });
-await page.click('text=Start engine');
-await page.waitForFunction(() => window.KQE.engine.scan.lastFull > 0, null, { timeout: 15000 });
-await page.waitForTimeout(800);
-const nCands = await page.evaluate(() => window.KQE.engine.cands.length);
-check(nCands >= 5, `scanner produced ${nCands} candidates from mocked markets`);
-const rows = await page.locator('main table.tbl tbody tr').count();
-check(rows >= 1, `scanner table shows ${rows} rows`);
-await page.screenshot({ path: `${shots}/scanner.png` });
-
-// open detail modal
-await page.locator('main table.tbl tbody tr.clickable').first().click();
-await page.waitForSelector('.modal', { timeout: 3000 });
-check(true, 'detail modal opens');
-await page.screenshot({ path: `${shots}/modal.png` });
-await page.click('.modal .x');
-
-// auto-trade → paper position
-await page.evaluate(() => { const A = window.KQE; A.s.autoTrade = true; });
-await page.click('text=Scan now');
-await page.waitForFunction(() => window.KQE.engine.ledger.positions.size > 0, null, { timeout: 15000 });
-check(true, 'auto-trade opened a paper position');
-await page.evaluate(() => { location.hash = 'portfolio'; });
-await page.waitForTimeout(500);
-await page.screenshot({ path: `${shots}/portfolio.png` });
-const posRows = await page.locator('main table.tbl tbody tr').count();
-check(posRows >= 1, 'portfolio lists positions');
-
-// dashboard + execution + analytics screenshots
-for (const v of ['dashboard', 'execution', 'predictions', 'analytics', 'lab', 'backtest']) {
-  await page.evaluate((h) => { location.hash = h; }, v);
-  await page.waitForTimeout(500);
-  await page.screenshot({ path: `${shots}/${v}.png`, fullPage: false });
-}
-
-// settings → connection test
-await page.evaluate(() => { location.hash = 'settings'; });
-await page.waitForTimeout(300);
-await page.click('text=Run connection test');
-await page.waitForSelector('text=Open-Meteo ensemble', { timeout: 10000 });
-await page.screenshot({ path: `${shots}/settings.png`, fullPage: true });
-check(true, 'connection test table renders');
-
-// live arming guard
-await page.evaluate(() => { location.hash = 'execution'; });
-await page.waitForTimeout(300);
-await page.selectOption('main select >> nth=0', 'live');
-await page.waitForTimeout(300);
-const armedBefore = await page.evaluate(() => window.KQE.s.liveArmed);
-check(armedBefore === false, 'switching to live does not arm');
-await page.click('text=Arm live trading');
-await page.waitForTimeout(300);
-check(await page.evaluate(() => window.KQE.s.liveArmed) === false, 'arming without acknowledgement is refused');
-await page.screenshot({ path: `${shots}/live-guard.png` });
-
-check(errors.length === 0, `no uncaught errors${errors.length ? ': ' + errors.slice(0, 5).join(' | ') : ''}`);
-await browser.close();
-srv.kill();
-console.log(ok ? '\nUI smoke test PASSED' : '\nUI smoke test FAILED');
+await browser.close(); srv.kill();
+if (errors.length) { console.log('\nerrors:'); [...new Set(errors)].forEach((e) => console.log('  ✗', e)); ok = false; }
+console.log(ok ? '\nui-smoke: PASS' : '\nui-smoke: FAIL');
 process.exit(ok ? 0 : 1);

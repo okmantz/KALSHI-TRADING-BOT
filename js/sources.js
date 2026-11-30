@@ -10,14 +10,16 @@ import { num, ymd } from './util.js';
 const KRAKEN = { BTC: 'XBTUSD', ETH: 'ETHUSD', SOL: 'SOLUSD', XRP: 'XRPUSD', DOGE: 'XDGUSD' };
 
 export class Sources {
-  constructor({ fetchImpl = null, now = () => Date.now() } = {}) {
+  constructor({ fetchImpl = null, now = () => Date.now(), maxTtlMs = Infinity } = {}) {
     this.fetch = fetchImpl || ((...a) => globalThis.fetch(...a));
     this.now = now;
+    this.maxTtlMs = maxTtlMs; // demo worlds cap cache lifetime so simulated forecasts never go stale
     this.cache = new Map();
     this.health = {};
   }
 
   async json(name, url, ttlMs = 60_000, { timeoutMs = 12_000, headers } = {}) {
+    ttlMs = Math.min(ttlMs, this.maxTtlMs);
     const hit = this.cache.get(url);
     if (hit && this.now() - hit.t < ttlMs) return hit.v;
     if (hit && hit.p) return hit.p; // de-dupe in-flight

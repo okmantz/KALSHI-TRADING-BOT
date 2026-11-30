@@ -23,6 +23,9 @@ import { parseEspnEvent } from '../js/sources.js';
 import { Engine } from '../js/engine.js';
 import { MemStore } from '../js/store.js';
 import { mockWorld } from './mock.mjs';
+import { createDemoWorld, demoSettings } from '../js/demo.js';
+import { runSelfTest } from '../js/selftest.js';
+import { rescaleArb } from '../js/arb.js';
 
 let passed = 0, failed = 0;
 const tests = [];
@@ -340,6 +343,36 @@ test('end-to-end: live mode refuses to send orders unless armed + gate passed', 
 test('config deepMerge keeps new defaults when old settings are loaded', () => {
   const m = deepMerge(DEFAULTS, { risk: { kellyFraction: 0.1 } });
   assert.equal(m.risk.kellyFraction, 0.1); assert.equal(m.risk.maxTradePct, DEFAULTS.risk.maxTradePct);
+});
+
+// ------------------------------------------------------------------ demo exchange, arb sizing, self-test
+test('demo world is deterministic for a given (seed, time) and differs across seeds', async () => {
+  const t = Date.parse('2026-06-10T12:30:00Z');
+  const get = async (seed) => { const w = createDemoWorld({ now: () => t, seed }); const r = await w.fetchImpl('https://external-api.demo.kalshi.co/trade-api/v2/markets?status=open&limit=200'); return JSON.stringify((await r.json()).markets.slice(0, 20)); };
+  const a = await get('x'), b = await get('x'), c = await get('y');
+  assert.equal(a, b); assert.notEqual(a, c); assert.ok(a.length > 100);
+});
+test('rescaleArb shrinks a basket, keeps it profitable, and rejects when nothing fits', () => {
+  const meta = { feeType: 'quadratic', feeMult: 0.07 };
+  const arb = { n: 10, legs: [{ price: 0.3, feeMeta: meta }, { price: 0.3, feeMeta: meta }], cost: 6, fees: 0, minPayout: 10, profit: 4, roi: 0.6 };
+  const r = rescaleArb(arb, 3);
+  assert.ok(r && r.n >= 1 && r.n < 10 && r.profit > 0 && r.cost + r.fees <= 3 + 1e-9);
+  assert.equal(rescaleArb(arb, 0.1), null);
+});
+test('demo mode: engine scans the simulated exchange and finds priced candidates', async () => {
+  let t = Date.parse('2026-06-10T12:00:00Z');
+  const world = createDemoWorld({ now: () => t, seed: 'unit' });
+  const eng = new Engine({ settings: demoSettings(DEFAULTS), store: new MemStore(), fetchImpl: world.fetchImpl, now: () => t, demo: true });
+  await eng.init();
+  for (let i = 0; i < 4; i++) { t += 120_000; await eng.scanFull(); }
+  assert.ok(eng.cands.length > 10, 'candidates ' + eng.cands.length);
+  assert.ok(eng.cands.every((c) => c.pYes >= 0 && c.pYes <= 1 || c.p === undefined || (c.p >= 0 && c.p <= 1)));
+});
+test('SELF-TEST: every strategy and bot passes end-to-end on the simulated exchange', async () => {
+  const res = await runSelfTest({});
+  const bad = res.results.filter((r) => !r.ok);
+  assert.equal(bad.length, 0, bad.map((r) => `${r.group}/${r.name}: ${r.detail}`).join('\n'));
+  assert.ok(res.passed >= 25, 'ran ' + res.passed);
 });
 
 // ------------------------------------------------------------------ run

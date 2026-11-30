@@ -43,7 +43,7 @@ export function dashboard(A) {
           { k: 'b', label: 'Bet', r: (c) => `${c.side.toUpperCase()} @${c1(c.price)}` },
           { k: 'e', label: 'Edge', align: 'r', r: (c) => h('span', { class: cls(c.evCons) }, signed(c.evCons * 100, (v) => v.toFixed(1)) + '¢') },
           { k: 's', label: 'Status', r: (c) => pill(c.status, c.status === 'ready' ? 'pos' : 'warn') },
-        ], topSig, { empty: 'No candidates yet.', onRow: (c) => A.nav('scanner') })),
+        ], topSig, { empty: 'No candidates yet.', onRow: (c) => A.nav('markets') })),
         card('Data sources & universe', h('div', null, health, h('hr', { class: 's' }), h('div', { class: 'muted' }, `Scanned ${st.scan.nMarkets} markets · ${ago(st.scan.lastFull)} · ${st.scan.durMs}ms`), h('div', { style: { marginTop: '8px' } }, Object.entries(uni).sort((a, b) => b[1] - a[1]).map(([k, v]) => pill(`${k} ${v}`, '')).flatMap((p) => [p, ' ']))))),
       h('div', { style: { marginTop: '14px' } }, card('Activity log', h('div', { class: 'log' }, [...e.logs].reverse().slice(0, 40).map((l) => h('div', { class: l.level }, h('span', { class: 't' }, new Date(l.ts).toLocaleTimeString()), l.text))))),
     );

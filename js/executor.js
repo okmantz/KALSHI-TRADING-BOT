@@ -5,6 +5,7 @@
 
 import { walkBook } from './kalshi.js';
 import { feeDollars } from './fees.js';
+import { rescaleArb } from './arb.js';
 import { num, isNum } from './util.js';
 
 const cents = (p) => Math.min(99, Math.max(1, Math.round(p * 100)));
@@ -104,17 +105,26 @@ export class Executor {
   async submitArb(arb) {
     const s = this.getSettings();
     const live = s.mode === 'live';
-    const sys = this.risk.checkSystem(this.snapshot());
+    const snap = this.snapshot();
+    const sys = this.risk.checkSystem(snap);
     if (!sys.ok) return this._fail(sys.reason);
     const meta = (l) => ({ event: arb.event, category: 'Arbitrage', family: 'arb', title: `${arb.kind} ${l.ticker}`, p0: null, ev0: arb.profit / arb.n });
-    if (arb.cost + arb.fees > this.snapshot().cash) return this._fail('not enough cash for basket');
+    // baskets are hedged but still tie up capital: respect cash, total-exposure and open-position limits (shrinking the basket if needed)
+    const r = s.risk;
+    if (snap.openCount + arb.legs.length > r.maxOpenPositions) return this._fail('max open positions');
+    const room = Math.min(snap.cash, r.maxTotalPct * Math.max(snap.equity, 0) - snap.exposure.total);
+    if (arb.cost + arb.fees > room) {
+      const small = rescaleArb(arb, room);
+      if (!small) return this._fail('exposure/cash limits leave no room for this basket');
+      arb = small;
+    }
     if (!live) {
       for (const l of arb.legs) {
         const fee = feeDollars({ price: l.price, count: arb.n, ...l.feeMeta });
         this.ledger.buy({ ticker: l.ticker, side: l.side, count: arb.n, price: l.price, fee, meta: meta(l) });
       }
       this.log('trade', `PAPER ARB ${arb.kind} ${arb.event} ×${arb.n}: expected +$${arb.profit.toFixed(2)}`);
-      return { ok: true };
+      return { ok: true, n: arb.n, profit: arb.profit };
     }
     if (!s.exec.allowMultiLeg) return this._fail('multi-leg live execution disabled in Settings');
     if (!s.liveArmed) return this._fail('live trading is not armed');
