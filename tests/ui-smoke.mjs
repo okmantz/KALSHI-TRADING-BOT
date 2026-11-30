@@ -21,7 +21,7 @@ let browser;
 try { browser = await chromium.launch({ ...(chromePath ? { executablePath: chromePath } : {}), args: ['--no-sandbox'] }); }
 catch (e) { console.log('ui-smoke: no browser available — skipped (' + String(e.message).split('\n')[0] + ')'); srv.kill(); process.exit(0); }
 
-const PAGES = ['home', 'markets', 'trade', 'portfolio', 'strategies', 'settings'];
+const PAGES = ['home', 'markets', 'trades', 'strategies', 'settings'];
 for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', { width: 1440, height: 900 }]]) {
   console.log(`\n[${label} ${vp.width}px]`);
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 2 });
@@ -56,6 +56,31 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   await page.waitForSelector('text=All checks passed', { timeout: 60000 });
   check(true, 'self-test runs in-app and passes');
   await page.screenshot({ path: `${shots}/${label}-selftest.png`, fullPage: true });
+  // coach: open, search, navigate
+  await page.click('.coachfab');
+  await page.fill('.modal input[type=search]', 'export trades');
+  check((await page.textContent('.modal')).includes('Export my trades'), 'coach finds "export trades"');
+  await page.click('.coachres button:has-text("Export my trades to CSV")');
+  await page.waitForTimeout(300);
+  // strategies: open a strategy, run its quick test
+  await page.evaluate(() => { location.hash = 'strategies'; });
+  await page.waitForTimeout(300);
+  await page.click('.tabs button:has-text("My strategies")');
+  await page.click('.strat:has-text("Sports") button:has-text("Analyze")');
+  await page.click('.modal .tabs button:has-text("Tune")');
+  await page.click('.modal button:has-text("Test this strategy now")');
+  await page.waitForSelector('.modal :text("Synthetic data")', { timeout: 90000 });
+  check(true, 'strategy quick-test runs from the Tune tab');
+  await page.screenshot({ path: `${shots}/${label}-strategy-modal.png` });
+  await page.click('.modal button:has-text("Done")');
+  // trades list + settings search
+  await page.evaluate(() => { location.hash = 'trades'; });
+  await page.waitForTimeout(600);
+  check((await page.textContent('main')).includes('Export CSV'), 'trades page offers CSV export');
+  await page.evaluate(() => { location.hash = 'settings'; });
+  await page.waitForTimeout(300);
+  await page.fill('main input[type=search]', 'daily loss');
+  check((await page.textContent('main')).includes('Daily loss limit') && !(await page.textContent('main')).includes('Theme'), 'settings search filters rows');
   // mode switches
   await page.evaluate(() => window.KQE.setMode('paper')); await page.waitForTimeout(400);
   check(await page.evaluate(() => window.KQE.mode === 'paper'), 'switch to paper');

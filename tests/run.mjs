@@ -10,7 +10,11 @@ import { Signer, pkcs1ToPkcs8, parsePem } from '../js/auth.js';
 import { normalizeMarket, normalizeOrderbook, walkBook, parseTickerDate, KalshiClient } from '../js/kalshi.js';
 import { classify, strikeToIntRange, strikeToRange } from '../js/classify.js';
 import { posterior, evaluateMarket, kellyStake } from '../js/edge.js';
-import { DEFAULTS, deepMerge } from '../js/config.js';
+import { DEFAULTS, deepMerge, PRESETS, applyPreset, detectPreset } from '../js/config.js';
+import { trackRecord, trust } from '../js/learn.js';
+import { explain, buildWhy } from '../js/explain.js';
+import { tradeRows, flattenTrade, tradeSummary } from '../js/trades.js';
+import { coachSteps, coachSearch, whyNoTrades } from '../js/coach.js';
 import { RiskManager } from '../js/risk.js';
 import { Ledger } from '../js/portfolio.js';
 import { findArbs } from '../js/arb.js';
@@ -180,7 +184,7 @@ test('Bayesian posterior shrinks toward the market as model precision falls', ()
   near(posterior(0.7, 0.05, null, 30).p, 0.7, 1e-9);
 });
 test('edge: picks correct side, subtracts fees, requires lower-bound edge', () => {
-  const s = settings();
+  const s = settings(); s.edge.minWinProb = 0; // this test isolates the edge maths; the win-chance filter has its own test
   const m = { bid: 0.2, ask: 0.22, askSize: 100, bidSize: 100, last: 0.21 };
   const buyYes = evaluateMarket(m, { p: 0.5, se: 0.03 }, s);
   assert.equal(buyYes.best.side, 'yes'); assert.equal(buyYes.reasons.length, 0);
@@ -298,7 +302,7 @@ test('sweepReplay refuses small samples', () => { assert.ok(sweepReplay([], sett
 // ------------------------------------------------------------------ end-to-end engine with mocked network
 test('end-to-end (mocked network): scan → weather model → edge → size → paper trade → settle → log', async () => {
   const w = mockWorld();
-  const s = settings(); s.autoTrade = true; s.edge.minEdge = 0.04;
+  const s = settings(); s.autoTrade = true; s.edge.minEdge = 0.04; s.edge.minWinProb = 0; s.learn.enabled = false; // pipeline mechanics; filters + learning have their own tests
   const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: w.fetchImpl });
   eng.client.minGap = 0;
   await eng.init(); eng.running = true;
@@ -373,6 +377,100 @@ test('SELF-TEST: every strategy and bot passes end-to-end on the simulated excha
   const bad = res.results.filter((r) => !r.ok);
   assert.equal(bad.length, 0, bad.map((r) => `${r.group}/${r.name}: ${r.detail}`).join('\n'));
   assert.ok(res.passed >= 25, 'ran ' + res.passed);
+});
+
+
+// ------------------------------------------------------------------ v3: win-chance filter, presets, learning, baskets, trade log, coach
+test('edge: win-chance filter blocks long shots even when the edge is positive', () => {
+  const s = settings(); const m = { bid: 0.2, ask: 0.22, askSize: 100, bidSize: 100 };
+  const lowWin = evaluateMarket(m, { p: 0.5, se: 0.03 }, s); // ~50% to win, under the 60% default
+  assert.ok(lowWin.reasons.some((r) => /win chance/.test(r)), lowWin.reasons.join());
+  s.edge.minWinProb = 0.4; assert.equal(evaluateMarket(m, { p: 0.5, se: 0.03 }, s).reasons.length, 0);
+  const sure = evaluateMarket({ bid: 0.7, ask: 0.72, askSize: 100, bidSize: 100 }, { p: 0.95, se: 0.01 }, settings());
+  assert.equal(sure.reasons.length, 0); assert.ok(sure.best.pSide > 0.6);
+});
+test('presets: apply, detect, defaults are "balanced", safe is stricter than active', () => {
+  assert.equal(detectPreset(settings()), 'balanced');
+  const a = applyPreset(settings(), 'active'), sf = applyPreset(settings(), 'safe');
+  assert.equal(detectPreset(a), 'active'); assert.equal(detectPreset(sf), 'safe');
+  assert.ok(sf.edge.minWinProb > DEFAULTS.edge.minWinProb && DEFAULTS.edge.minWinProb > a.edge.minWinProb);
+  assert.ok(sf.risk.maxTradePct < a.risk.maxTradePct);
+  const c = settings(); c.edge.minEdge = 0.0123; assert.equal(detectPreset(c), 'custom');
+  assert.deepEqual(Object.keys(PRESETS).sort(), ['active', 'balanced', 'safe']);
+});
+test('learning: an over-confident model is down-weighted, an informative one is trusted', () => {
+  const rng = U.mulberry32(11), good = [], bad = [];
+  for (let i = 0; i < 400; i++) {
+    const truth = rng() < 0.5 ? 0.3 : 0.7, q = 0.5, y = rng() < truth ? 1 : 0;
+    good.push({ ticker: 'g' + i, family: 'good', ts: i, q, pRaw: truth, result: y });          // knows the real probability
+    bad.push({ ticker: 'b' + i, family: 'bad', ts: i, q, pRaw: rng() < 0.5 ? 0.9 : 0.1, result: y }); // confident noise
+  }
+  const rec = trackRecord([...good, ...bad]);
+  assert.ok(rec.good.k > 0.7, 'informative model k=' + rec.good.k); assert.ok(rec.bad.k < 0.2, 'noise model k=' + rec.bad.k);
+  const few = trackRecord(good.slice(0, 5)); assert.equal(few.good.k, 0.7, 'too little data → starting trust');
+  near(trust(0.9, 0.5, { k: 0 }, { enabled: true }), 0.5, 1e-9); near(trust(0.9, 0.5, { k: 1 }, { enabled: true }), 0.9, 1e-9);
+  near(trust(0.9, 0.5, { k: 0 }, { enabled: false }), 0.9, 1e-9, 'learning off → raw model');
+});
+test('ledger: legs of one arbitrage basket count as ONE trade (and only once fully closed)', () => {
+  const L = new Ledger({ bankroll: 1000 });
+  const legs = ['A', 'B', 'C'].map((t) => ({ ticker: 'E-' + t, side: 'yes', count: 10, price: 0.3, fee: 0.2 }));
+  for (const l of legs) L.buy({ ...l, meta: { event: 'E', family: 'arb', category: 'Arbitrage', basket: 'bk1' } });
+  L.settle('E-A', 'yes'); L.settle('E-B', 'no');
+  assert.equal(L.stats().n, 0, 'basket not counted until every leg is closed');
+  L.settle('E-C', 'no');
+  const st = L.stats(); assert.equal(st.n, 1); assert.equal(L.closed.length, 3);
+  near(st.pnl, 10 - 3 * 3.2 + 0 , 1e-6, 'basket P&L is the sum of legs'); assert.equal(st.winRate, 1 * (st.pnl > 0 ? 1 : 0));
+  L.buy({ ticker: 'X', side: 'yes', count: 5, price: 0.5, fee: 0.1, meta: { family: 'weather' } }); L.settle('X', 'no');
+  assert.equal(L.stats().n, 2, 'ordinary trades still count individually');
+});
+test('explain / trade log: every trade carries the data behind it and exports flat', () => {
+  const cand = { family: 'weather', side: 'yes', price: 0.4, fee1: 0.02, pSide: 0.71, p: 0.71, pRaw: 0.74, q: 0.41, evPoint: 0.29, evCons: 0.21, bid: 0.38, ask: 0.4, features: { city: 'NYC', date: '2026-06-11', dir: 'high', ensMean: 71.4, ensSd: 1.1, sigma: 1.8, src: 'gfs025(31)+NWS' } };
+  const ex = explain(cand); assert.match(ex.lines.join(' '), /NYC.*71\.4°F/); assert.match(ex.lines.join(' '), /71%/);
+  const w = buildWhy(cand, { avg: 0.4, fee: 0.2, count: 10 }); assert.ok(w.text.length > 40); near(w.modelWinProb, 0.71);
+  const L = new Ledger({ bankroll: 1000 });
+  L.buy({ ticker: 'T1', side: 'yes', count: 10, price: 0.4, fee: 0.2, meta: { family: 'weather', category: 'Weather', event: 'E1', title: 'Test', why: w } });
+  L.buy({ ticker: 'T2', side: 'no', count: 5, price: 0.6, fee: 0.1, meta: { family: 'crypto', category: 'Crypto', event: 'E2', title: 'Test 2', why: w } });
+  L.settle('T2', 'yes');
+  const rows = tradeRows({ ledger: L, markets: new Map(), predByTicker: new Map() });
+  assert.equal(rows.length, 2); const open = rows.find((r) => r.status === 'open'), lost = rows.find((r) => r.status === 'lost');
+  assert.ok(open && lost && open.why.text && lost.pnl < 0);
+  const flat = flattenTrade(lost); assert.equal(flat.status, 'lost'); assert.ok(flat.why.length > 20 && flat.model_win_chance_pct === 71);
+  const sm = tradeSummary(rows); assert.equal(sm.closed, 1); assert.equal(sm.open, 1); assert.equal(sm.winRate, 0);
+});
+test('coach: search finds the right place, steps follow the user, "why no trades" explains a stopped engine', () => {
+  assert.match(coachSearch('export my trades to excel')[0].label, /Export/); assert.match(coachSearch('api key connect')[0].label, /Connect/);
+  assert.match(coachSearch('change risk limit')[0].label, /Risk/); assert.ok(coachSearch('zzzz qqqq').length === 0);
+  assert.equal(coachSteps({ mode: 'demo', running: false })[0].id, 'start');
+  assert.equal(coachSteps({ mode: 'demo', running: true, scanned: true, autoTrade: false })[0].id, 'auto');
+  assert.equal(coachSteps({ mode: 'demo', running: true, scanned: true, autoTrade: true, nTrades: 3 })[0].id, 'review');
+  const eng = new Engine({ settings: settings(), store: new MemStore() }); const w = whyNoTrades(eng);
+  assert.match(w.headline, /stopped/);
+});
+test('demo (simulated): Balanced style wins a clear majority of its finished trades — machinery check, NOT a profitability claim', async () => {
+  let n = 0, wins = 0, pnl = 0, withWhy = 0, total = 0;
+  for (const seed of ['t1', 't2', 't3']) {
+    let t = Date.parse('2026-06-10T12:00:00Z');
+    const world = createDemoWorld({ now: () => t, seed });
+    const s = demoSettings(DEFAULTS); s.autoTrade = true;
+    const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: world.fetchImpl, now: () => t, demo: true });
+    await eng.init(); eng.running = true;
+    let i = 0;
+    for (let m = 0; m < 150; m += 2) { t += 120_000; if (i++ % 3 === 0) await eng.scanFull(); else await eng.scanHot(); }
+    const st = eng.ledger.stats(); n += st.n; wins += st.winRate * st.n; pnl += st.pnl;
+    for (const r of eng.trades()) { total++; if (r.why && r.why.text) withWhy++; }
+  }
+  assert.ok(n >= 25, 'enough trades: ' + n); assert.ok(wins / n >= 0.6, `win rate ${(100 * wins / n).toFixed(0)}% on ${n} trades`); assert.ok(pnl > 0, 'pnl ' + pnl.toFixed(2));
+  assert.equal(withWhy, total, 'every trade records why it was taken');
+});
+test('executor: hedged arbitrage legs are never sold off individually', async () => {
+  let t = Date.parse('2026-06-10T12:00:00Z');
+  const world = createDemoWorld({ now: () => t, seed: 'arbhold' });
+  const s = demoSettings(DEFAULTS); s.autoTrade = true; s.exec.minHoldSec = 0; s.exec.exitMargin = 0;
+  const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: world.fetchImpl, now: () => t, demo: true });
+  await eng.init(); eng.running = true; let i = 0;
+  for (let m = 0; m < 240; m += 2) { t += 120_000; if (i++ % 3 === 0) await eng.scanFull(); else await eng.scanHot(); }
+  const arbExits = eng.ledger.closed.filter((c) => c.basket && String(c.reason).startsWith('exit'));
+  assert.equal(arbExits.length, 0, 'basket legs only close by settlement');
 });
 
 // ------------------------------------------------------------------ run

@@ -67,5 +67,6 @@ export function evaluateMarket(m, pred, settings, feeMeta = {}, refCount = 20) {
     if (isNum(sz) && sz < settings.scan.minAskSize) reasons.push(`thin book (${sz})`);
   }
   if (best.evCons < cfg.minEdge) reasons.push(`edge ${(best.evCons * 100).toFixed(1)}¢ < ${(cfg.minEdge * 100).toFixed(0)}¢`);
+  if (isNum(cfg.minWinProb) && best.pSide < cfg.minWinProb) reasons.push(`win chance ${(best.pSide * 100).toFixed(0)}% < ${(cfg.minWinProb * 100).toFixed(0)}%`);
   return { post, best, sides, reasons, q };
 }

@@ -7,6 +7,7 @@ export const DEFAULTS = {
   proxy: '', // optional CORS proxy (see worker/cors-proxy.js)
   keyId: '',
   rememberKey: false, // store the private key in localStorage (off by default)
+  style: 'balanced', // safe | balanced | active — one-tap trading style (see PRESETS)
   mode: 'paper', // paper | live
   liveArmed: false, // must be explicitly armed every session
   autoTrade: false,
@@ -29,6 +30,14 @@ export const DEFAULTS = {
     minPrice: 0.04, // never buy contracts costing less than this
     maxPrice: 0.96,
     requireGate: true, // live orders only for model families that passed the statistical gate
+    minWinProb: 0.60, // only take bets the model says win at least this often — the main lever for a high win rate
+  },
+
+  learn: {
+    enabled: true, // scale each model by how it has actually performed vs the market on resolved predictions
+    priorK: 0.7, // trust given to a brand-new model (0 = ignore it, 1 = fully trust it)
+    priorN: 30, // how many resolved predictions it takes for the track record to outweigh that starting trust
+    minResolved: 15, // below this the starting trust is used as-is
   },
 
   gate: {
@@ -56,6 +65,9 @@ export const DEFAULTS = {
     style: 'taker', // taker (IOC at ask) | maker (post-only at bid+1c)
     allowMultiLeg: false, // structural arbitrage baskets in live mode
     exitMargin: 0.03, // sell early if bid exceeds fair value by this much
+    minHoldSec: 90, // never sell a position younger than this (stops churn on quote jitter)
+    maxPerCycle: 3, // new orders per scan
+    maxPerCategoryPerCycle: 2, // spread bets across weather / crypto / sports / etc.
   },
 
   models: { weather: true, crypto: true, sports: true, calibration: true, arbitrage: true },
@@ -65,10 +77,32 @@ export const DEFAULTS = {
     sigmaByLeadDays: [1.0, 2.0, 2.8, 3.5, 4.2],
     cal: {}, // per-city { bias, sigma } produced by the weather backtest
     allowUnverifiedStations: false,
+    sigmaMult: 1, // >1 = assume forecasts are less accurate (more cautious), <1 = more confident
   },
   crypto: { tailDof: 5, volMult: 1.0 },
   sports: { sigmaScale: 1.0 },
 };
+
+/** One-tap trading styles. Each only sets values that already exist in the settings; nothing is hidden. */
+export const PRESETS = {
+  safe: { label: 'Safe', blurb: 'Fewer, higher-confidence bets. Smaller sizes.', edge: { minEdge: 0.05, minWinProb: 0.75, minPrice: 0.10 }, risk: { kellyFraction: 0.15, maxTradePct: 0.015, maxOpenPositions: 20 }, scan: { maxSpread: 0.06 }, exec: { maxPerCycle: 2 } },
+  balanced: { label: 'Balanced', blurb: 'Good mix of win rate and volume. Recommended.', edge: { minEdge: 0.04, minWinProb: 0.60, minPrice: 0.04 }, risk: { kellyFraction: 0.25, maxTradePct: 0.02, maxOpenPositions: 40 }, scan: { maxSpread: 0.10 }, exec: { maxPerCycle: 3 } },
+  active: { label: 'Active', blurb: 'More bets, including lower-probability ones. Bigger swings.', edge: { minEdge: 0.03, minWinProb: 0.45, minPrice: 0.04 }, risk: { kellyFraction: 0.30, maxTradePct: 0.03, maxOpenPositions: 60 }, scan: { maxSpread: 0.12 }, exec: { maxPerCycle: 5 } },
+};
+export function applyPreset(s, name) {
+  const p = PRESETS[name];
+  if (!p) return s;
+  for (const sec of ['edge', 'risk', 'scan', 'exec']) Object.assign(s[sec], p[sec]);
+  s.style = name;
+  return s;
+}
+/** which preset do the current numbers match? → name or 'custom' */
+export function detectPreset(s) {
+  for (const [k, p] of Object.entries(PRESETS)) {
+    if (['edge', 'risk', 'scan', 'exec'].every((sec) => Object.entries(p[sec]).every(([f, v]) => Math.abs((s[sec]?.[f] ?? NaN) - v) < 1e-9))) return k;
+  }
+  return 'custom';
+}
 
 function deepMerge(base, over) {
   if (Array.isArray(base) || typeof base !== 'object' || base === null) return over === undefined ? base : over;

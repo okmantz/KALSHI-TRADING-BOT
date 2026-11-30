@@ -9,7 +9,9 @@ import { predictWeather } from './models/weather.js';
 import { predictCrypto } from './models/crypto.js';
 import { predictSports } from './models/sports.js';
 import { predictCalibration } from './models/calibration.js';
-import { evaluateMarket } from './edge.js';
+import { evaluateMarket, midPrice } from './edge.js';
+import { trackRecord, trust } from './learn.js';
+import { tradeRows } from './trades.js';
 import { RiskManager } from './risk.js';
 import { Ledger } from './portfolio.js';
 import { Executor } from './executor.js';
@@ -35,7 +37,7 @@ export class Engine {
     this.risk = new RiskManager(() => this.s);
     this.executor = new Executor({
       getClient: () => this.client, ledger: this.ledger, risk: this.risk, getSettings: () => this.s,
-      getFeeMeta: (series) => this.feeMeta(series), log: (l, t) => this.logMsg(l, t), getMarkets: () => this.markets,
+      getFeeMeta: (series) => this.feeMeta(series), log: (l, t) => this.logMsg(l, t), getMarkets: () => this.markets, now: () => this.now(),
     });
     this.markets = new Map();
     this.cands = [];
@@ -46,6 +48,7 @@ export class Engine {
     this.seriesMeta = new Map();
     this.calibRules = [];
     this.gates = {};
+    this.learned = {}; // per-model trust learned from its own resolved predictions (see learn.js)
     this.logs = [];
     this.handlers = new Map();
     this.mcache = new Map();
@@ -57,6 +60,7 @@ export class Engine {
     this._lastPersist = 0;
     this._lastResolve = 0;
     this._lastGate = 0;
+    this._lastLearn = 0;
   }
 
   get ledger() { return this.ledgers[this.s.mode === 'live' ? 'live' : 'paper']; }
@@ -88,6 +92,7 @@ export class Engine {
     this.preds = preds.slice(-MAX_PREDS);
     for (const r of this.preds) this.lastLogged.set(r.ticker, r.ts);
     this.refreshGates();
+    this.refreshLearn();
     this.logMsg('info', `engine ready — ${this.preds.length} logged predictions, ${this.calibRules.length} calibration rules, mode=${this.s.mode}`);
   }
 
@@ -249,22 +254,25 @@ export class Engine {
       let r;
       try { r = await this.predict(m); } catch (e) { this.scan.errors++; return; }
       if (!r) return;
-      const { pred, cls } = r;
+      const { pred: raw, cls } = r;
       const meta = this.feeMeta(m.series);
+      // scale the model's disagreement with the market by how much its track record has earned (learn.js)
+      const fam0 = cls.family === 'other' ? raw.family : cls.family;
+      const pred = this.s.learn?.enabled ? { ...raw, p: trust(raw.p, midPrice(m), this.learned[fam0], this.s.learn) } : raw;
       const ev = evaluateMarket(m, pred, this.s, meta);
       if (!ev.best) return;
       const b = ev.best;
       this.predByTicker.set(m.ticker, { p: ev.post.p, se: ev.post.se, ts: this.now() });
-      this.logPrediction(m, cls, pred, ev, meta);
+      this.logPrediction(m, cls, raw, ev, meta);
       const cand = {
-        id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: cls.family === 'other' ? pred.family : cls.family, category: cls.category,
-        side: b.side, price: b.price, p: ev.post.p, pRaw: pred.p, se: ev.post.se, seRaw: pred.se, w: ev.post.w, pSide: b.pSide, lcb: b.lcb, fee1: b.fee1, evPoint: b.evPoint, evCons: b.evCons, roi: b.evCons / b.price,
-        closeMs: m.closeMs, bid: m.bid, ask: m.ask, askSize: m.askSize, bidSize: m.bidSize, feeMeta: meta, features: pred.features, note: pred.note, tradeable: pred.tradeable !== false, reasons: [...ev.reasons],
+        id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: fam0, category: cls.category,
+        side: b.side, price: b.price, p: ev.post.p, pRaw: raw.p, q: ev.q, se: ev.post.se, seRaw: raw.se, w: ev.post.w, pSide: b.pSide, lcb: b.lcb, fee1: b.fee1, evPoint: b.evPoint, evCons: b.evCons, roi: b.evCons / b.price,
+        closeMs: m.closeMs, bid: m.bid, ask: m.ask, askSize: m.askSize, bidSize: m.bidSize, feeMeta: meta, features: raw.features, note: raw.note, tradeable: raw.tradeable !== false, reasons: [...ev.reasons],
       };
       const book = b.side === 'yes' ? m.askSize : m.bidSize;
       const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity });
       cand.count = sz.count; cand.stake = sz.stake;
-      if (!cand.tradeable) cand.reasons.push(pred.note || 'research only');
+      if (!cand.tradeable) cand.reasons.push(raw.note || 'research only');
       if (cand.reasons.length === 0) for (const r of sz.reasons) cand.reasons.push(r);
       if (!cand.count && !cand.reasons.length) cand.reasons.push('size is zero');
       cand.gatePass = !!this.gates[cand.family]?.pass;
@@ -295,17 +303,21 @@ export class Engine {
     if (!this.s.autoTrade || !this.running) return;
     const sys = this.risk.checkSystem(this.ledger.snapshot(this.markets, this.now()));
     if (!sys.ok) return;
+    const X = this.s.exec, maxN = X.maxPerCycle ?? 3, maxCat = X.maxPerCategoryPerCycle ?? 2;
+    // best first: big safe edge AND a high chance of actually winning (so the bot's wins are frequent, not just large)
+    const ready = this.cands.filter((c) => c.status === 'ready').sort((a, b) => b.evCons * b.pSide - a.evCons * a.pSide);
+    const perCat = {}, events = new Set();
     let placed = 0;
-    for (const c of this.cands) {
-      if (placed >= 3) break;
-      if (c.status !== 'ready') continue;
+    for (const c of ready) {
+      if (placed >= maxN) break;
       if ((this.recent.get(c.ticker) || 0) > this.now() - 120_000) continue;
-      if (this.ledger.positions.has(`${c.ticker}|${c.side}`)) continue;
+      if (this.ledger.positions.has(`${c.ticker}|yes`) || this.ledger.positions.has(`${c.ticker}|no`)) continue; // never hold both sides of one market
+      if ((perCat[c.category] || 0) >= maxCat || events.has(c.event)) continue; // spread bets across categories and events
       const sz = this.freshSize(c);
       if (!sz.count) continue;
       const r = await this.executor.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: c.gatePass });
       this.recent.set(c.ticker, this.now());
-      if (r.ok) placed++;
+      if (r.ok) { placed++; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
     }
     if (this.s.models.arbitrage) {
       for (const a of this.arbs.slice(0, 3)) {
@@ -352,6 +364,7 @@ export class Engine {
     if (this.risk.kill.on) { this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill); }
     if (t - this._lastResolve > 5 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
     if (t - this._lastGate > 5 * 60_000) { this._lastGate = t; this.refreshGates(); }
+    if (t - this._lastLearn > 60_000) { this._lastLearn = t; this.refreshLearn(); }
     await this.persist();
   }
 
@@ -380,6 +393,11 @@ export class Engine {
     const preds = this.preds.filter((r) => r.result === 0 || r.result === 1);
     for (const f of FAMILIES) this.gates[f] = gateStatus(f, preds, this.ledgers.paper, this.s);
   }
+
+  refreshLearn() { this.learned = trackRecord(this.preds, this.s.learn); }
+
+  /** every trade (open, pending, closed) with the data behind it — for the Trades page and exports */
+  trades() { return tradeRows(this); }
 
   async persist(force = false) {
     const t = this.now();
@@ -427,6 +445,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
+    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
   }
 }

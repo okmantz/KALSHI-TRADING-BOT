@@ -125,6 +125,7 @@ export function weatherSigma(fc, dir, settings, cityKey) {
     const late = dir === 'high' ? fc.hr >= 16 : fc.hr >= 9;
     sigma *= late ? 0.5 : 0.8;
   }
+  sigma *= settings.weather.sigmaMult ?? 1; // user-tunable forecast caution (Strategies → Weather)
   return { sigma: Math.max(sigma, 0.45), bias, calibrated, single };
 }
 

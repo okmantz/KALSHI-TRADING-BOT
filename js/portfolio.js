@@ -34,7 +34,7 @@ export class Ledger {
     const key = `${ticker}|${side}`;
     const p = this.positions.get(key) || { ticker, side, count: 0, cost: 0, fees: 0, openedAt: ts, ...meta };
     p.count += count; p.cost += cost; p.fees += fee;
-    Object.assign(p, { event: meta.event ?? p.event, category: meta.category ?? p.category, family: meta.family ?? p.family, title: meta.title ?? p.title, closeMs: meta.closeMs ?? p.closeMs, p0: p.p0 ?? meta.p0, ev0: p.ev0 ?? meta.ev0, mode: this.mode });
+    Object.assign(p, { event: meta.event ?? p.event, category: meta.category ?? p.category, family: meta.family ?? p.family, title: meta.title ?? p.title, closeMs: meta.closeMs ?? p.closeMs, p0: p.p0 ?? meta.p0, ev0: p.ev0 ?? meta.ev0, why: p.why ?? meta.why, basket: p.basket ?? meta.basket, mode: this.mode });
     this.positions.set(key, p);
     const f = { id: uid('f'), ts, type: 'buy', ticker, side, count, price, fee, family: p.family, category: p.category };
     this.fills.push(f);
@@ -45,7 +45,7 @@ export class Ledger {
     const frac = count / p.count;
     const costPart = p.cost * frac;
     const pnl = proceeds - fee - costPart;
-    const rec = { id: uid('c'), ticker: p.ticker, side: p.side, count, cost: costPart, proceeds, fee, pnl, roi: costPart > 0 ? pnl / costPart : 0, reason, openedAt: p.openedAt, closedAt: ts, family: p.family, category: p.category, event: p.event, p0: p.p0, ev0: p.ev0, title: p.title, mode: this.mode };
+    const rec = { id: uid('c'), ticker: p.ticker, side: p.side, count, cost: costPart, proceeds, fee, pnl, roi: costPart > 0 ? pnl / costPart : 0, reason, openedAt: p.openedAt, closedAt: ts, family: p.family, category: p.category, event: p.event, p0: p.p0, ev0: p.ev0, title: p.title, mode: this.mode, why: p.why, basket: p.basket, closeMs: p.closeMs, avgIn: p.count > 0 ? p.cost / p.count : 0 };
     this.closed.push(rec);
     p.count -= count; p.cost -= costPart; p.fees *= 1 - frac;
     if (p.count <= 1e-9) this.positions.delete(`${p.ticker}|${p.side}`);
@@ -108,8 +108,27 @@ export class Ledger {
     if (this.equityHistory.length > 20000) this.equityHistory = this.equityHistory.filter((_, i) => i % 2 === 0);
   }
 
+  /**
+   * Closed trades as a person would count them: the legs of one hedged arbitrage basket are ONE trade (only one leg
+   * can pay, so judging legs one by one makes a winning basket look like mostly losses). A basket counts once all its legs are closed.
+   */
+  closedTrades(rows = this.closed) {
+    const open = new Set([...this.positions.values()].filter((p) => p.basket).map((p) => p.basket));
+    const out = [], bk = new Map();
+    for (const r of rows) {
+      if (!r.basket) { out.push(r); continue; }
+      if (open.has(r.basket)) continue;
+      let b = bk.get(r.basket);
+      if (!b) { b = { ...r, id: r.basket, legs: 0, count: 0, cost: 0, proceeds: 0, fee: 0, pnl: 0, side: 'basket' }; bk.set(r.basket, b); out.push(b); }
+      b.legs++; b.count += r.count; b.cost += r.cost; b.proceeds += r.proceeds; b.fee += r.fee; b.pnl += r.pnl;
+      b.closedAt = Math.max(b.closedAt, r.closedAt); b.openedAt = Math.min(b.openedAt, r.openedAt);
+    }
+    for (const b of bk.values()) { b.roi = b.cost > 0 ? b.pnl / b.cost : 0; b.reason = b.pnl > 0 ? 'settle:win' : 'settle:loss'; b.title = `Arbitrage basket · ${b.event}`; b.ticker = `${b.event} · ${b.legs} legs`; }
+    return out.sort((a, b) => a.closedAt - b.closedAt);
+  }
+
   stats(filter = () => true) {
-    const rows = this.closed.filter(filter);
+    const rows = this.closedTrades().filter(filter);
     const n = rows.length;
     const pnl = rows.reduce((s, r) => s + r.pnl, 0);
     const cost = rows.reduce((s, r) => s + r.cost, 0);

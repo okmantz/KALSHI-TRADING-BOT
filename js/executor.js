@@ -7,6 +7,7 @@ import { walkBook } from './kalshi.js';
 import { feeDollars } from './fees.js';
 import { rescaleArb } from './arb.js';
 import { num, isNum } from './util.js';
+import { buildWhy } from './explain.js';
 
 const cents = (p) => Math.min(99, Math.max(1, Math.round(p * 100)));
 const uuid = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `kqe-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -20,7 +21,8 @@ export function parseOrderFill(o) {
 }
 
 export class Executor {
-  constructor({ getClient, ledger, risk, getSettings, getFeeMeta, log = () => {}, getMarkets }) {
+  constructor({ getClient, ledger, risk, getSettings, getFeeMeta, log = () => {}, getMarkets, now = () => Date.now() }) {
+    this.now = now;
     this.getClient = getClient;
     this.ledger = ledger;
     this.risk = risk;
@@ -66,15 +68,15 @@ export class Executor {
     if (evNow < s.edge.minEdge * 0.75) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow });
     const notional = count * avg + fee;
     if (live && notional > s.risk.maxOrderUsd + 1e-9) return this._fail(`order $${notional.toFixed(2)} exceeds absolute cap $${s.risk.maxOrderUsd}`);
-    const meta = { event: cand.event, category: cand.category, family: cand.family, title: cand.title, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons };
+    const meta = { event: cand.event, category: cand.category, family: cand.family, title: cand.title, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons, why: buildWhy(cand, { avg, fee, count }) };
 
     if (!live) {
       if (style === 'maker') {
-        this.ledger.resting.push({ id: uuid(), ticker: cand.ticker, side: cand.side, count, price: cand.price, ts: Date.now(), ttl: 300_000, meta, series: cand.series });
+        this.ledger.resting.push({ id: uuid(), ticker: cand.ticker, side: cand.side, count, price: cand.price, ts: this.now(), ttl: 300_000, meta, series: cand.series });
         this.log('info', `PAPER maker order resting: ${cand.side.toUpperCase()} ${count} ${cand.ticker} @ ${(cand.price * 100).toFixed(0)}¢`);
         return { ok: true, resting: true, count, price: cand.price };
       }
-      this.ledger.buy({ ticker: cand.ticker, side: cand.side, count, price: avg, fee, meta });
+      this.ledger.buy({ ticker: cand.ticker, side: cand.side, count, price: avg, fee, meta, ts: this.now() });
       this.log('trade', `PAPER BUY ${cand.side.toUpperCase()} ${count} ${cand.ticker} @ ${(avg * 100).toFixed(1)}¢ fee $${fee.toFixed(2)} (edge ${(evNow * 100).toFixed(1)}¢)`);
       return { ok: true, count, price: avg, fee };
     }
@@ -92,7 +94,7 @@ export class Executor {
       const f = parseOrderFill(o);
       this.orderLog.push({ ts: Date.now(), body, status: o.status, fill: f, id: o.order_id });
       if (f.count > 0) {
-        this.ledger.buy({ ticker: cand.ticker, side: cand.side, count: f.count, price: f.cost / f.count, fee: f.fees, meta });
+        this.ledger.buy({ ticker: cand.ticker, side: cand.side, count: f.count, price: f.cost / f.count, fee: f.fees, meta, ts: this.now() });
         this.log('trade', `LIVE BUY ${cand.side.toUpperCase()} ${f.count}/${count} ${cand.ticker} @ ${((f.cost / f.count) * 100).toFixed(1)}¢`);
       }
       if (o.status === 'resting') this.liveResting.set(o.order_id, { cand, filled: f.count, meta });
@@ -108,10 +110,12 @@ export class Executor {
     const snap = this.snapshot();
     const sys = this.risk.checkSystem(snap);
     if (!sys.ok) return this._fail(sys.reason);
-    const meta = (l) => ({ event: arb.event, category: 'Arbitrage', family: 'arb', title: `${arb.kind} ${l.ticker}`, p0: null, ev0: arb.profit / arb.n });
+    const basket = `bk-${arb.event}-${this.now().toString(36)}`;
+    const meta = (l) => ({ event: arb.event, category: 'Arbitrage', family: 'arb', title: `${arb.kind} ${l.ticker}`, p0: null, ev0: arb.profit / arb.n, basket, closeMs: l.closeMs, why: buildWhy({ family: 'arb', side: l.side, price: l.price, note: `Basket of ${arb.legs.length} related markets (${arb.kind}); together they pay at least ${arb.n} contracts' worth for less than they cost — expected profit $${arb.profit.toFixed(2)} after fees.`, evPoint: arb.profit / arb.n, evCons: arb.profit / arb.n }) });
     // baskets are hedged but still tie up capital: respect cash, total-exposure and open-position limits (shrinking the basket if needed)
     const r = s.risk;
     if (snap.openCount + arb.legs.length > r.maxOpenPositions) return this._fail('max open positions');
+    if (arb.legs.some((l) => this.ledger.positions.has(`${l.ticker}|yes`) || this.ledger.positions.has(`${l.ticker}|no`))) return this._fail('already holding one of this basket\'s markets');
     const room = Math.min(snap.cash, r.maxTotalPct * Math.max(snap.equity, 0) - snap.exposure.total);
     if (arb.cost + arb.fees > room) {
       const small = rescaleArb(arb, room);
@@ -121,7 +125,7 @@ export class Executor {
     if (!live) {
       for (const l of arb.legs) {
         const fee = feeDollars({ price: l.price, count: arb.n, ...l.feeMeta });
-        this.ledger.buy({ ticker: l.ticker, side: l.side, count: arb.n, price: l.price, fee, meta: meta(l) });
+        this.ledger.buy({ ticker: l.ticker, side: l.side, count: arb.n, price: l.price, fee, meta: meta(l), ts: this.now() });
       }
       this.log('trade', `PAPER ARB ${arb.kind} ${arb.event} ×${arb.n}: expected +$${arb.profit.toFixed(2)}`);
       return { ok: true, n: arb.n, profit: arb.profit };
@@ -146,13 +150,13 @@ export class Executor {
   /** resting paper makers fill only if the market later trades through our price (conservative) */
   tickResting(marketsByTicker) {
     const keep = [];
-    const now = Date.now();
+    const now = this.now();
     for (const o of this.ledger.resting) {
       const m = marketsByTicker.get(o.ticker);
       const ask = m ? (o.side === 'yes' ? m.ask : isNum(m.bid) ? 1 - m.bid : null) : null;
       if (isNum(ask) && ask <= o.price + 1e-9) {
         const fee = feeDollars({ price: o.price, count: o.count, role: 'maker', ...this.getFeeMeta(o.series) });
-        this.ledger.buy({ ticker: o.ticker, side: o.side, count: o.count, price: o.price, fee, meta: o.meta });
+        this.ledger.buy({ ticker: o.ticker, side: o.side, count: o.count, price: o.price, fee, meta: o.meta, ts: now });
         this.log('trade', `PAPER maker filled ${o.side.toUpperCase()} ${o.count} ${o.ticker} @ ${(o.price * 100).toFixed(0)}¢`);
       } else if (now - o.ts < o.ttl) keep.push(o);
     }
@@ -183,20 +187,22 @@ export class Executor {
     for (const p of [...this.ledger.positions.values()]) {
       const m = marketsByTicker.get(p.ticker), pr = predByTicker.get(p.ticker);
       if (!m || !pr) continue;
+      if (p.basket) continue; // never break up a hedged basket — its legs only make sense together
+      if (this.now() - (p.openedAt || 0) < (s.exec.minHoldSec ?? 0) * 1000) continue; // let a fresh position breathe — quote jitter is not information
       const exitPx = p.side === 'yes' ? m.bid : isNum(m.ask) ? 1 - m.ask : null;
       if (!isNum(exitPx) || exitPx <= 0.02) continue;
       const pSide = p.side === 'yes' ? pr.p : 1 - pr.p;
       const fee = feeDollars({ price: exitPx, count: p.count, ...this.getFeeMeta(m.series) });
       if (exitPx - fee / p.count < pSide + s.exec.exitMargin) continue;
       if (!live) {
-        this.ledger.sell({ ticker: p.ticker, side: p.side, count: p.count, price: exitPx, fee, reason: 'exit:overpriced' });
+        this.ledger.sell({ ticker: p.ticker, side: p.side, count: p.count, price: exitPx, fee, reason: 'exit:overpriced', ts: this.now() });
         this.log('trade', `PAPER SELL ${p.side.toUpperCase()} ${p.ticker} @ ${(exitPx * 100).toFixed(0)}¢ (fair ${(pSide * 100).toFixed(0)}¢)`);
       } else if (s.liveArmed && !this.risk.kill.on) {
         try {
           const r = await this.getClient().createOrder({ ticker: p.ticker, side: p.side, action: 'sell', count: p.count, type: 'limit', time_in_force: 'immediate_or_cancel', client_order_id: uuid(), [p.side === 'yes' ? 'yes_price' : 'no_price']: cents(exitPx) });
           const o = r.order || r;
           const f = parseOrderFill(o);
-          if (f.count > 0) this.ledger.sell({ ticker: p.ticker, side: p.side, count: f.count, price: f.cost / f.count, fee: f.fees, reason: 'exit:overpriced' });
+          if (f.count > 0) this.ledger.sell({ ticker: p.ticker, side: p.side, count: f.count, price: f.cost / f.count, fee: f.fees, reason: 'exit:overpriced', ts: this.now() });
         } catch (e) { this.log('warn', `exit failed ${p.ticker}: ${e.message}`); }
       }
     }
@@ -205,7 +211,7 @@ export class Executor {
   settleFromMarkets(markets) {
     for (const m of markets) {
       if ((m.result === 'yes' || m.result === 'no') && (this.ledger.positions.has(`${m.ticker}|yes`) || this.ledger.positions.has(`${m.ticker}|no`))) {
-        for (const c of this.ledger.settle(m.ticker, m.result)) this.log('trade', `SETTLED ${c.ticker} ${c.side.toUpperCase()} → ${c.reason} pnl ${c.pnl >= 0 ? '+' : ''}$${c.pnl.toFixed(2)}`);
+        for (const c of this.ledger.settle(m.ticker, m.result, this.now())) this.log('trade', `SETTLED ${c.ticker} ${c.side.toUpperCase()} → ${c.reason} pnl ${c.pnl >= 0 ? '+' : ''}$${c.pnl.toFixed(2)}`);
       }
     }
   }

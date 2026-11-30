@@ -1,6 +1,6 @@
 {
   "name": "kalshi-quant-engine",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Statistically-gated quantitative trading research + execution engine for Kalshi prediction markets (static site + headless runner + built-in simulated exchange)",
   "type": "module",
   "engines": { "node": ">=20" },

@@ -42,7 +42,7 @@ export function findArbs(markets, getFeeMeta, { maxUnits = 50, minProfit = 0.05 
   const leg = (m, side) => {
     const price = side === 'yes' ? m.ask : isNum(m.bid) ? 1 - m.bid : null;
     const size = side === 'yes' ? m.askSize : m.bidSize;
-    return price && price > 0 && price < 1 ? { ticker: m.ticker, event: m.event, side, price: +price.toFixed(4), size: isNum(size) ? size : 1, feeMeta: getFeeMeta(m.series) } : null;
+    return price && price > 0 && price < 1 ? { ticker: m.ticker, event: m.event, closeMs: m.closeMs, side, price: +price.toFixed(4), size: isNum(size) ? size : 1, feeMeta: getFeeMeta(m.series) } : null;
   };
   const push = (kind, event, legs, payout, note) => {
     if (legs.some((l) => !l)) return;

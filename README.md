@@ -4,6 +4,13 @@ A static, no-build, client-side trading research and execution system for [Kalsh
 
 > **Honest status.** This software ships with **no performance claims**. Nothing here has been shown to be profitable. Every backtest in the app runs on real fetched history at the moment *you* run it; synthetic data exists only in unit tests to prove the statistics code works. The live Kalshi / ESPN / NWS / Open-Meteo endpoints could **not** be exercised from the build sandbox (network allowlist), so integrations were tested against mocked responses. Expect to debug first contact with the real APIs — start with Settings → *Run connection test*.
 
+## What's new in v3
+- **Redesigned, mobile-first app**: Home / Markets / Trades / Strategies / Settings, a floating **Coach** (search anything + next steps + "Why isn't it trading?"), one-tap **Safe / Balanced / Active** styles, sectioned & searchable Settings.
+- **Trades page**: every open, pending and finished trade with the data behind it; export to **CSV or JSON**.
+- **Strategies page**: five bots with on/off, live results, learned model trust, sliders to tune each one, and a one-click simulated test.
+- **Engine**: minimum-win-chance filter (the main lever for win rate), models are scaled by their own track record vs the market, bets spread across categories/events, no early sale of hedged baskets, arbitrage baskets counted as one trade, Demo auto-trade on by default.
+- **Honest numbers**: in the *simulator* the default style wins roughly three of four trades. The simulator deliberately contains the kinds of inefficiency a data-driven bot can exploit, so this proves the machinery, not real-market profit. Judge the bot by **Paper mode on real markets** and the win rate / accuracy the app measures for you.
+
 ## Deploy (GitHub Pages)
 1. Unzip into the root of your repo (`index.html` at top level), commit, push to `main`.
 2. Repo → Settings → Pages → Source: *Deploy from a branch* → `main` / `(root)`.
@@ -40,7 +47,7 @@ Open the app and pick **Try the demo**. A simulated Kalshi exchange (weather, cr
 Settings → *Connect your Kalshi account*: choose Production or Kalshi demo, paste the Key ID and private key (or upload the .pem), then *Save & connect*. Paper mode uses real data with simulated fills; Live needs Live mode + arming in Trade + a passed statistical gate.
 
 ## Tests
-- `npm test` — 33 offline tests (signing vs OpenSSL, fees, books, models, edge, risk, ledger, arbitrage and basket sizing, walk-forward false-positive rate, mocked E2E, live-mode guards, demo exchange, full self-test).
+- `npm test` — 41 offline tests (signing vs OpenSSL, fees, books, models, edge, risk, ledger, arbitrage and basket sizing, walk-forward false-positive rate, mocked E2E, live-mode guards, demo exchange, full self-test).
 - `npm run selftest` — drives every strategy/bot end-to-end on the simulated exchange (27 checks, ~6 s). Also available in the app: Strategies → Self-test.
 - `npm run check` — syntax check of every JS file. `npm run demo` — headless bot vs the simulator.
 - `npm run ui-test` — headless-Chrome walk of every page at phone and desktop size (set `PLAYWRIGHT_DIR`/`CHROME_PATH` if needed; skips if unavailable).

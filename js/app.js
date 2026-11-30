@@ -6,12 +6,16 @@ import { createDemoWorld, demoSettings } from './demo.js';
 import { DEFAULTS } from './config.js';
 import { h, pill, btn, icon, toast, toggle, modal } from './ui.js';
 import { fmtUsd, fmtDur } from './util.js';
-import { home, markets, trade, portfolioPage, strategies, settingsPage } from './views3.js';
+import { homePage, marketsPage, tradesPage, openCand, startStopBtn } from './pages.js';
+import { strategiesPage, settingsPage, openCoach } from './pages2.js';
+import { download, toCsv } from './ui.js';
+import { flattenTrade } from './trades.js';
 
 const NAV = [
-  ['home', 'home', 'Home', home], ['markets', 'markets', 'Markets', markets], ['trade', 'trade', 'Trade', trade],
-  ['portfolio', 'portfolio', 'Portfolio', portfolioPage], ['strategies', 'strategies', 'Strategies', strategies], ['settings', 'settings', 'Settings', settingsPage],
+  ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
+  ['strategies', 'strategies', 'Strategies', strategiesPage], ['settings', 'settings', 'Settings', settingsPage],
 ];
+const ALIAS = { portfolio: 'trades', trade: 'trades' };
 const LS = { theme: 'kqe.theme', mode: 'kqe.mode', welcomed: 'kqe.welcomed2' };
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
@@ -38,7 +42,9 @@ async function boot() {
   const A = {
     real, s, store, tab: {}, mode: 'paper', engine: real,
     save: () => { if (A.engine === real) saveSettings(s); },
-    nav: (id) => { location.hash = id; }, top: () => renderTop(),
+    nav: (id) => { if ((location.hash || '#home').slice(1) === id) route(); else location.hash = id; }, top: () => renderTop(), focus: null,
+    coach: (q) => openCoach(A, typeof q === 'string' ? q : ''),
+    coachDo: (g) => coachDo(g),
     start: () => { A.engine.start(); lsSet('kqe.autostart', A.mode === 'demo' ? '' : '1'); renderTop(); route(); },
     stop: () => { A.engine.stop(); lsSet('kqe.autostart', ''); renderTop(); route(); },
     setMode: async (m) => {
@@ -79,7 +85,7 @@ async function boot() {
       h('span', { class: 'sp' }),
       st.kill.on ? pill('KILL SWITCH', 'neg') : null, st.dayHalt.on ? pill('DAY HALT', 'warn') : null,
       h('div', { class: 'seg' }, [['demo', 'Demo'], ['paper', 'Paper'], ['live', 'Live']].map(([m, l]) => h('button', { type: 'button', class: A.mode === m ? 'on' : '', onClick: () => A.setMode(m) }, l))),
-      e.running ? btn('Stop', () => A.stop(), { kind: 'sm', ico: 'stop' }) : btn('Start', () => A.start(), { kind: 'sm primary', ico: 'play' }));
+      e.running ? btn('Stop', () => A.stop(), { kind: 'sm startbtn', ico: 'stop' }) : btn('Start', () => A.start(), { kind: 'sm primary startbtn', ico: 'play' }));
     const live = A.mode === 'live', sx = e.s;
     bannerEl.className = '';
     bannerEl.replaceChildren(
@@ -88,20 +94,46 @@ async function boot() {
           : h('div', { class: 'banner' }, icon('shield', 18), h('span', null, 'Paper mode — real market data, simulated fills. No real orders.')));
   }
   function route() {
-    const id = (location.hash || '#home').slice(1);
+    let id = (location.hash || '#home').slice(1);
+    id = ALIAS[id] || id;
     const entry = NAV.find((n) => n[0] === id) || NAV[0];
     currentId = entry[0];
     try { current = entry[3](A); main.replaceChildren(current.el); } catch (er) { console.error(er); current = null; main.replaceChildren(h('div', { class: 'note bad' }, 'This page failed to render: ' + (er.message || er))); }
     renderNav(); renderTop(); window.scrollTo(0, 0);
   }
   let pending = false;
-  const onUpdate = () => { if (pending) return; pending = true; setTimeout(() => { pending = false; try { current?.update?.(); renderTop(); } catch (er) { console.error(er); } }, 500); };
+  const onUpdate = () => { if (pending) return; pending = true; setTimeout(() => { pending = false; try { const a = document.activeElement; if (!(a && main.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) current?.update?.(); renderTop(); } catch (er) { console.error(er); } }, 500); };
   const onLog = (l) => { if (l.level === 'error') toast(l.text, 'bad'); };
   const bound = new Set();
   function bind() { for (const e of [real, demo]) if (e && !bound.has(e)) { bound.add(e); e.on('update', () => { if (e === A.engine) onUpdate(); }); e.on('log', (l) => { if (e === A.engine) onLog(l); }); } }
   bind();
 
-  app.replaceChildren(h('div', { class: 'shell' }, sideEl, h('div', { class: 'col' }, topEl, bannerEl, main)), tabEl);
+  const exportCsv = () => { const rows = A.engine.trades(); download(`kalshi-trades-${A.mode}.csv`, toCsv(rows.map(flattenTrade)), 'text/csv'); toast(`Exported ${rows.length} trades`, 'good'); };
+  function coachDo(g) {
+    const [kind, a, b] = String(g).split(':');
+    const route2 = (id, tab) => { if (id === 'settings' && tab) A.focus = { section: tab }; if (id === 'strategies' && tab) { A.focus = { tab }; A.tab.strategies = tab; } if (id === 'trades' && tab) A.tab.trades = tab; A.nav(id); };
+    if (kind === 'route') return route2(a, b);
+    if (kind === 'action') {
+      if (a === 'export-csv') return exportCsv();
+      if (a === 'export-json') { const rows = A.engine.trades(); return download(`kalshi-trades-${A.mode}.json`, JSON.stringify(rows, null, 2), 'application/json'); }
+      if (a === 'demo') return A.setMode('demo').then(() => A.start());
+      if (a === 'paper') return A.setMode('paper');
+      if (a === 'theme') return A.theme();
+      if (a === 'why') { openCoach(A); return A._coachWhy?.(); }
+    }
+    switch (g) {
+      case 'start': return A.start();
+      case 'autotrade': A.engine.s.autoTrade = true; A.save(); renderTop(); return route();
+      case 'markets': case 'trades': case 'strategies': return A.nav(g);
+      case 'connect': return route2('settings', 'account');
+      case 'controls': return route2('trades', 'controls');
+      case 'paper': return A.setMode('paper');
+      case 'why': openCoach(A); return A._coachWhy?.();
+      default: return undefined;
+    }
+  }
+  const fab = h('button', { class: 'coachfab', type: 'button', onClick: () => A.coach(), 'aria-label': 'Open the coach' }, icon('coach', 20), 'Coach');
+  app.replaceChildren(h('div', { class: 'shell' }, sideEl, h('div', { class: 'col' }, topEl, bannerEl, main)), tabEl, fab);
   window.addEventListener('hashchange', route);
   route();
   setInterval(() => renderTop(), 5000);
@@ -109,7 +141,7 @@ async function boot() {
 
   if (!lsGet(LS.welcomed)) welcome();
   function welcome() {
-    const done = async (m) => { lsSet(LS.welcomed, '1'); wel.remove(); await A.setMode(m === 'live' ? 'paper' : m); if (m === 'demo') { A.start(); } if (m === 'connect') A.nav('settings'); else if (m !== 'demo') A.nav('home'); };
+    const done = async (m) => { lsSet(LS.welcomed, '1'); wel.remove(); await A.setMode(m === 'connect' || m === 'live' ? 'paper' : m); if (m === 'demo') { A.engine.s.autoTrade = true; A.start(); } if (m === 'connect') { A.focus = { section: 'account' }; A.nav('settings'); } else if (m !== 'demo') A.nav('home'); };
     const choice = (ic, title, text, go, rec) => h('button', { class: 'choice' + (rec ? ' rec' : ''), type: 'button', onClick: () => done(go) }, h('span', { class: 'ic' }, icon(ic, 24)), h('b', null, title), h('p', null, text), h('span', { class: 'go' }, rec ? 'Recommended' : 'Choose', icon('arrow', 18)));
     const wel = h('div', { class: 'welcome' }, h('div', { class: 'inner' },
       h('div', { class: 'rowx' }, h('span', { class: 'logo', html: logoSvg }), h('b', null, 'Kalshi Quant Engine')),
