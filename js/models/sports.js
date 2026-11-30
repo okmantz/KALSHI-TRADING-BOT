@@ -1,0 +1,175 @@
+// models/sports.js — live win-probability for winner / spread markets using free ESPN scoreboard data.
+// Margin sports (NBA/NFL/NHL/NCAA): final margin ~ Normal(lead + prior*(remaining/total), sigma*sqrt(remaining)),
+// with the pregame prior taken from ESPN odds (moneyline de-vigged, else spread) or a home-advantage default.
+// Baseball uses an innings-based variant; soccer uses independent Poisson goals for the remaining time.
+// The parameters are textbook priors, NOT fitted here — the prediction log + model scorecard decide whether
+// they earn the right to trade live.
+
+import { normCdf, normInv, isNum, clamp } from '../util.js';
+import { LEAGUES } from '../classify.js';
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const tokens = (t) => [t.loc, t.name, t.displayName, t.short].map(norm).filter((x) => x.length >= 4);
+
+function suffix(ticker) { const p = (ticker || '').split('-'); return p[p.length - 1].toUpperCase(); }
+
+export function matchGame(m, games) {
+  const hay = ' ' + norm(`${m.title} ${m.subtitle} ${m.yesSub} ${m.noSub}`) + ' ';
+  const hit = (t) => tokens(t).some((tok) => hay.includes(' ' + tok + ' ') || hay.includes(tok));
+  const cands = games.filter((g) => hit(g.home) && hit(g.away));
+  if (!cands.length) return null;
+  const rank = (g) => (g.state === 'in' ? 0 : g.state === 'pre' ? 1 : 2);
+  cands.sort((a, b) => rank(a) - rank(b) || Math.abs(a.start - (m.closeMs || a.start)) - Math.abs(b.start - (m.closeMs || b.start)));
+  return cands[0];
+}
+
+/** which side does YES represent? 'home' | 'away' | 'tie' | null */
+export function yesSide(m, g) {
+  const ys = norm(m.yesSub);
+  if (/\b(tie|draw)\b/.test(ys)) return 'tie';
+  const hitH = ys && tokens(g.home).some((t) => ys.includes(t));
+  const hitA = ys && tokens(g.away).some((t) => ys.includes(t));
+  if (hitH && !hitA) return 'home';
+  if (hitA && !hitH) return 'away';
+  const sfx = suffix(m.ticker);
+  if (sfx === g.home.abbr.toUpperCase()) return 'home';
+  if (sfx === g.away.abbr.toUpperCase()) return 'away';
+  return null;
+}
+
+function clockMinutes(g) {
+  if (isNum(g.clockSec)) return g.clockSec / 60;
+  const mm = /(\d+):(\d+)/.exec(g.displayClock || '');
+  return mm ? +mm[1] + +mm[2] / 60 : 0;
+}
+
+export function remainingMinutes(g, L) {
+  if (g.state === 'post' || g.completed) return 0;
+  const total = L.periods * L.plen;
+  if (g.state !== 'in') return total;
+  const clock = clockMinutes(g);
+  if (g.period <= L.periods) return (L.periods - g.period) * L.plen + clock;
+  return clock; // overtime
+}
+
+function priorMargin(g, L, sigmaTotal) {
+  const o = g.odds;
+  if (isNum(o.homeML) && isNum(o.awayML) && o.homeML !== 0 && o.awayML !== 0) {
+    const imp = (ml) => (ml < 0 ? -ml / (-ml + 100) : 100 / (ml + 100));
+    const ph = imp(o.homeML), pa = imp(o.awayML);
+    return { m: sigmaTotal * normInv(clamp(ph / (ph + pa), 0.01, 0.99)), src: 'ML' };
+  }
+  const mm = /([A-Z]{2,5})\s*([+-]?\d+(?:\.\d+)?)/.exec(o.details || '');
+  if (mm) {
+    const v = Math.abs(parseFloat(mm[2]));
+    if (mm[1] === g.home.abbr.toUpperCase()) return { m: v, src: 'spread' };
+    if (mm[1] === g.away.abbr.toUpperCase()) return { m: -v, src: 'spread' };
+  }
+  if (isNum(o.spread) && (o.homeFav || o.awayFav)) return { m: o.homeFav ? Math.abs(o.spread) : -Math.abs(o.spread), src: 'spread' };
+  return { m: L.home, src: 'home-adv' };
+}
+
+/** margin distribution for margin sports; returns { mu, s, rem, T, priorSrc } (home minus away) */
+export function marginModel(g, L, scale = 1) {
+  const sigmaTotal = L.sigmaMin * Math.sqrt(L.T) * scale;
+  const pr = priorMargin(g, L, sigmaTotal);
+  const rem = remainingMinutes(g, L);
+  const lead = g.home.score - g.away.score;
+  const frac = rem / L.T;
+  return { mu: lead + pr.m * frac, s: Math.max(0.3, L.sigmaMin * scale * Math.sqrt(Math.max(rem, 0))), rem, T: L.T, priorSrc: pr.src, lead };
+}
+
+export function homeWinFromMargin({ mu, s }, final = false, lead = 0) {
+  if (final) return lead > 0 ? 1 : lead < 0 ? 0 : 0.5;
+  const hi = 1 - normCdf((0.5 - mu) / s);
+  const tie = normCdf((0.5 - mu) / s) - normCdf((-0.5 - mu) / s);
+  return hi + 0.5 * tie; // integer scores: ties go to overtime, treated as a coin flip
+}
+
+function baseballRemaining(g) {
+  const inn = g.period || 1;
+  const d = (g.detail || '').toLowerCase();
+  let done;
+  if (d.startsWith('top')) done = 2 * (inn - 1) + 0.5;
+  else if (d.startsWith('mid')) done = 2 * (inn - 1) + 1;
+  else if (d.startsWith('bot')) done = 2 * (inn - 1) + 1.5;
+  else if (d.startsWith('end')) done = 2 * inn;
+  else done = 2 * (inn - 1) + 1;
+  const remInn = Math.max(0, (18 - done) / 2);
+  return inn > 9 ? 0.75 : Math.max(remInn, 0.25);
+}
+
+function poisson(k, l) { let p = Math.exp(-l); for (let i = 1; i <= k; i++) p *= l / i; return p; }
+export function soccerProbs(g, scale = 1) {
+  const lead = g.home.score - g.away.score;
+  let rem = 90;
+  if (g.state === 'post' || g.completed) rem = 0;
+  else if (g.state === 'in') {
+    const mm = /(\d+)/.exec(g.displayClock || '');
+    const el = mm ? +mm[1] : g.period === 2 ? 60 : 20;
+    rem = Math.max(1, 90 - el) + (g.period >= 2 ? 2 : 0);
+  }
+  if (rem === 0) return { home: lead > 0 ? 1 : 0, draw: lead === 0 ? 1 : 0, away: lead < 0 ? 1 : 0, rem };
+  const lh = (1.45 * rem) / 90 * scale, la = (1.15 * rem) / 90 * scale;
+  let ph = 0, pd = 0, pa = 0;
+  const N = 12;
+  for (let h = 0; h <= N; h++) for (let a = 0; a <= N; a++) {
+    const p = poisson(h, lh) * poisson(a, la);
+    const d = lead + h - a;
+    if (d > 0) ph += p; else if (d === 0) pd += p; else pa += p;
+  }
+  const s = ph + pd + pa;
+  return { home: ph / s, draw: pd / s, away: pa / s, rem };
+}
+
+export async function predictSports(m, cls, ctx) {
+  const L = LEAGUES[cls.league];
+  if (!L) return null;
+  const games = await ctx.sources.espnScoreboard(L.path, L.q || '').catch(() => null);
+  if (!games) return null;
+  const g = matchGame(m, games);
+  if (!g) return null;
+  const side = yesSide(m, g);
+  if (!side) return null;
+  const scale = ctx.settings.sports.sigmaScale;
+  const final = g.state === 'post' || g.completed;
+  const feat = { league: cls.league, game: `${g.away.abbr}@${g.home.abbr}`, state: g.state, score: `${g.away.score}-${g.home.score}`, detail: g.detail };
+
+  if (L.kind === 'soccer') {
+    const pr = soccerProbs(g, scale);
+    const p = side === 'tie' ? pr.draw : side === 'home' ? pr.home : pr.away;
+    if (g.state === 'pre' && !isNum(g.odds.homeML)) return { family: 'sports', p, se: 0.08, tradeable: false, note: 'soccer pregame prior only — research', features: { ...feat, rem: pr.rem } };
+    return { family: 'sports', p, se: final ? 0.01 : 0.03 + 0.05 * Math.sqrt(pr.rem / 90), tradeable: g.state !== 'pre', note: '', features: { ...feat, rem: pr.rem } };
+  }
+  if (side === 'tie') return null;
+
+  let mm;
+  if (L.kind === 'baseball') {
+    const remInn = final ? 0 : g.state === 'in' ? baseballRemaining(g) : 9;
+    const pr = priorMargin(g, { ...L, home: L.home }, L.sigmaInn * 3 * scale);
+    const lead = g.home.score - g.away.score;
+    mm = { mu: lead + pr.m * (remInn / 9), s: Math.max(0.3, L.sigmaInn * scale * Math.sqrt(remInn)), rem: remInn, T: 9, priorSrc: pr.src, lead };
+  } else mm = marginModel(g, L, scale);
+
+  let pHome = homeWinFromMargin(mm, final, mm.lead);
+  let p, se;
+  const frac = final ? 0 : Math.sqrt(clamp(mm.rem / mm.T, 0, 1));
+  se = final ? 0.01 : (L.kind === 'baseball' ? 0.03 : 0.015) + 0.045 * frac;
+  if (cls.market === 'spread') {
+    if (m.floor === null) return null;
+    const thr = Math.floor(m.floor) + 0.5; // "wins by over X"  → margin_int >= floor(X)+1
+    const sgn = side === 'home' ? 1 : -1;
+    const mu = sgn * mm.mu, s = mm.s;
+    p = final ? ((sgn * mm.lead) > m.floor ? 1 : 0) : 1 - normCdf((thr - mu) / s);
+    se += 0.01;
+  } else p = side === 'home' ? pHome : 1 - pHome;
+
+  const preNoOdds = g.state === 'pre' && mm.priorSrc === 'home-adv';
+  if (preNoOdds) se = Math.max(se, 0.07);
+  return {
+    family: 'sports', p: clamp(p, 0.001, 0.999), se,
+    tradeable: !(g.state === 'pre' && se > 0.05),
+    note: g.state === 'pre' ? `pregame (${mm.priorSrc})` : final ? 'game final — stale-quote candidate' : '',
+    features: { ...feat, rem: +mm.rem.toFixed(1), mu: +mm.mu.toFixed(2), s: +mm.s.toFixed(2), prior: mm.priorSrc },
+  };
+}

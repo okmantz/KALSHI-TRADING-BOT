@@ -1,0 +1,60 @@
+// models/crypto.js — short-dated crypto price-threshold / range markets.
+// P(S_T in range) with a fat-tailed (Student-t) log-return distribution; volatility from an EWMA on
+// 5-minute returns blended with a 7-day hourly estimate. Spot from Coinbase (Kraken fallback).
+// Parameter uncertainty (vol ±) is turned into the model's standard error.
+
+import { tStdCdf, num } from '../util.js';
+import { strikeToRange } from '../classify.js';
+
+function ewmaVar(closes, lambda) {
+  let v = null;
+  for (let i = 1; i < closes.length; i++) {
+    const r = Math.log(closes[i] / closes[i - 1]);
+    if (!Number.isFinite(r)) continue;
+    v = v === null ? r * r : lambda * v + (1 - lambda) * r * r;
+  }
+  return v;
+}
+
+export async function volPerRootSec(coin, ctx) {
+  const key = `vol|${coin}`;
+  let v = ctx.cache.get(key);
+  if (v && ctx.now() - v.t < 120_000) return v.val;
+  const [c5, c60] = await Promise.all([ctx.sources.closes(coin, 300), ctx.sources.closes(coin, 3600).catch(() => [])]);
+  const v5 = ewmaVar(c5.slice(-288), 0.97);
+  const v60 = c60.length > 24 ? ewmaVar(c60.slice(-168), 0.985) : null;
+  if (v5 === null) return null;
+  const s5 = Math.sqrt(v5 / 300);
+  const s60 = v60 === null ? s5 : Math.sqrt(v60 / 3600);
+  const val = 0.6 * s5 + 0.4 * s60;
+  ctx.cache.set(key, { t: ctx.now(), val });
+  return val;
+}
+
+export function probCrypto({ S0, lo, hi, T, sigma, nu = 5 }) {
+  const sd = sigma * Math.sqrt(T);
+  const mu = -0.5 * sd * sd;
+  const F = (x) => (x === Infinity ? 1 : x <= 0 ? 0 : tStdCdf((Math.log(x / S0) - mu) / sd, nu));
+  return Math.min(1, Math.max(0, F(hi) - F(lo)));
+}
+
+export async function predictCrypto(m, cls, ctx) {
+  const range = strikeToRange(m);
+  if (!range || !m.closeMs) return null;
+  const T = (m.closeMs - ctx.now()) / 1000;
+  if (T < 20 || T > 48 * 3600) return null;
+  const [spot, sig0] = await Promise.all([ctx.sources.spot(cls.coin), volPerRootSec(cls.coin, ctx)]);
+  if (!sig0 || !Number.isFinite(spot.price)) return null;
+  const age = (ctx.now() - spot.ts) / 1000;
+  const sigma = sig0 * ctx.settings.crypto.volMult;
+  const nu = ctx.settings.crypto.tailDof;
+  const args = { S0: spot.price, lo: range[0], hi: range[1], T, nu };
+  const p = probCrypto({ ...args, sigma });
+  const a = probCrypto({ ...args, sigma: sigma * 0.8 }), b = probCrypto({ ...args, sigma: sigma * 1.3 });
+  const se = Math.max(0.02, (Math.max(p, a, b) - Math.min(p, a, b)) / 3 + (T > 6 * 3600 ? 0.02 : 0));
+  return {
+    family: 'crypto', p, se, tradeable: age < 20,
+    note: age < 20 ? '' : 'spot price stale',
+    features: { coin: cls.coin, spot: spot.price, src: spot.src, hoursLeft: +(T / 3600).toFixed(2), annVol: +(sigma * Math.sqrt(31536000)).toFixed(3), lo: range[0], hi: range[1] },
+  };
+}

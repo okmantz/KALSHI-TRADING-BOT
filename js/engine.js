@@ -1,0 +1,422 @@
+// engine.js — orchestrator: scan → classify → predict → evaluate edge → size → (auto)execute → manage → learn.
+// No DOM access: the same engine runs in the browser dashboard and in the headless Node runner (cli/run.mjs).
+
+import { KalshiClient, normalizeMarket } from './kalshi.js';
+import { Signer } from './auth.js';
+import { Sources } from './sources.js';
+import { classify } from './classify.js';
+import { predictWeather } from './models/weather.js';
+import { predictCrypto } from './models/crypto.js';
+import { predictSports } from './models/sports.js';
+import { predictCalibration } from './models/calibration.js';
+import { evaluateMarket } from './edge.js';
+import { RiskManager } from './risk.js';
+import { Ledger } from './portfolio.js';
+import { Executor } from './executor.js';
+import { findArbs } from './arb.js';
+import { gateStatus, FAMILIES } from './analytics.js';
+import { pMap, sleep, isNum } from './util.js';
+
+const MAX_PREDS = 60000;
+const LOG_EVERY_MS = 10 * 60_000;
+
+export class Engine {
+  constructor({ settings, store, fetchImpl = null, now = () => Date.now() }) {
+    this.s = settings;
+    this.store = store;
+    this.now = now;
+    this.fetchImpl = fetchImpl;
+    this.sources = new Sources({ fetchImpl, now });
+    this.signer = null;
+    this.client = this._makeClient();
+    this.ledgers = { paper: new Ledger({ bankroll: settings.paperBankroll, mode: 'paper' }), live: new Ledger({ bankroll: 0, mode: 'live' }) };
+    this.risk = new RiskManager(() => this.s);
+    this.executor = new Executor({
+      getClient: () => this.client, ledger: this.ledger, risk: this.risk, getSettings: () => this.s,
+      getFeeMeta: (series) => this.feeMeta(series), log: (l, t) => this.logMsg(l, t), getMarkets: () => this.markets,
+    });
+    this.markets = new Map();
+    this.cands = [];
+    this.arbs = [];
+    this.preds = [];
+    this.predByTicker = new Map();
+    this.lastLogged = new Map();
+    this.seriesMeta = new Map();
+    this.calibRules = [];
+    this.gates = {};
+    this.logs = [];
+    this.handlers = new Map();
+    this.mcache = new Map();
+    this.scan = { lastFull: 0, lastHot: 0, nMarkets: 0, nPred: 0, durMs: 0, errors: 0, busy: false, universe: {} };
+    this.timers = [];
+    this.recent = new Map();
+    this.doneArbs = new Map();
+    this.running = false;
+    this._lastPersist = 0;
+    this._lastResolve = 0;
+    this._lastGate = 0;
+  }
+
+  get ledger() { return this.ledgers[this.s.mode === 'live' ? 'live' : 'paper']; }
+
+  on(type, fn) { if (!this.handlers.has(type)) this.handlers.set(type, []); this.handlers.get(type).push(fn); }
+  emit(type, data) { for (const f of this.handlers.get(type) || []) { try { f(data); } catch (e) { console.error(e); } } }
+  logMsg(level, text) {
+    const e = { ts: this.now(), level, text };
+    this.logs.push(e);
+    if (this.logs.length > 500) this.logs.shift();
+    this.emit('log', e);
+  }
+
+  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.s.proxy, signer: this.signer, fetchImpl: this.fetchImpl }); }
+
+  async init() {
+    const st = this.store;
+    for (const mode of ['paper', 'live']) {
+      const saved = await st.get('kv', `ledger:${mode}`);
+      if (saved) this.ledgers[mode] = Ledger.from(saved);
+    }
+    this.executor.ledger = this.ledger;
+    const kill = await st.get('kv', 'kill');
+    if (kill?.on) this.risk.kill = kill;
+    this.calibRules = (await st.get('kv', 'calibRules'))?.rules || [];
+    for (const [k, v] of await st.entries('series')) this.seriesMeta.set(k, v);
+    const preds = await st.all('predictions');
+    preds.sort((a, b) => a.ts - b.ts);
+    this.preds = preds.slice(-MAX_PREDS);
+    for (const r of this.preds) this.lastLogged.set(r.ticker, r.ts);
+    this.refreshGates();
+    this.logMsg('info', `engine ready — ${this.preds.length} logged predictions, ${this.calibRules.length} calibration rules, mode=${this.s.mode}`);
+  }
+
+  async setSigner(keyId, pem) {
+    this.signer = keyId && pem ? await Signer.create(keyId, pem) : null;
+    this.client = this._makeClient();
+  }
+  applySettings() {
+    this.client = this._makeClient();
+    this.executor.ledger = this.ledger;
+    if (this.s.mode !== 'live') this.s.liveArmed = false;
+    this.emit('update');
+  }
+  async setCalibRules(rules) {
+    this.calibRules = rules;
+    await this.store.put('kv', 'calibRules', { rules, ts: this.now() });
+  }
+
+  feeMeta(series) {
+    const m = this.seriesMeta.get(series);
+    return { feeType: m?.feeType || 'quadratic', multiplier: m?.multiplier ?? 1 };
+  }
+
+  // ------------------------------------------------------------------ lifecycle
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.logMsg('info', 'engine started');
+    const fullLoop = async () => {
+      while (this.running) {
+        await this.scanFull();
+        await sleep(this.s.scan.fullEverySec * 1000);
+      }
+    };
+    const hotLoop = async () => {
+      await sleep(8000);
+      while (this.running) {
+        await this.scanHot();
+        await sleep(this.s.scan.hotEverySec * 1000);
+      }
+    };
+    fullLoop(); hotLoop();
+  }
+  stop() { this.running = false; this.logMsg('info', 'engine stopped'); this.persist(true); }
+
+  // ------------------------------------------------------------------ scanning
+  async scanFull() {
+    if (this.scan.busy) return;
+    this.scan.busy = true;
+    const t0 = this.now();
+    try {
+      const nowS = Math.floor(this.now() / 1000);
+      const H = this.s.scan.horizonHours;
+      let raw;
+      try {
+        raw = await this.client.closingBetween({ fromTs: nowS, toTs: nowS + H * 3600, maxPages: this.s.scan.maxPages, mve: this.s.scan.includeCombos ? '' : 'exclude' });
+      } catch (e) {
+        this.logMsg('warn', `closing-window query failed (${e.message}); falling back to status=open`);
+        raw = await this.client.openMarkets({ maxPages: this.s.scan.maxPages });
+      }
+      const all = raw.map(normalizeMarket).filter((m) => (m.status === 'active' || m.status === 'open') && m.closeMs && m.closeMs > this.now() && m.closeMs < this.now() + H * 3600_000 && (m.bid !== null || m.ask !== null));
+      this.mcache.clear();
+      const next = new Map(all.map((m) => [m.ticker, m]));
+      for (const [k, v] of this.markets) if (!next.has(k) && (this.ledger.positions.has(`${k}|yes`) || this.ledger.positions.has(`${k}|no`))) next.set(k, v);
+      this.markets = next;
+      const universe = {};
+      for (const m of all) { m.cls = classify(m); universe[m.cls.category] = (universe[m.cls.category] || 0) + 1; }
+      this.scan.universe = universe;
+      this.scan.nMarkets = all.length;
+      await this.loadSeriesMeta(all);
+      const cands = await this.evaluateMarkets(all);
+      this.cands = cands.sort((a, b) => b.evCons - a.evCons).slice(0, 800);
+      if (this.s.models.arbitrage) this.arbs = findArbs(all, (sr) => this.feeMeta(sr));
+      this.scan.lastFull = this.now();
+      this.scan.nPred = cands.length;
+      await this.housekeeping();
+      await this.autoTrade();
+    } catch (e) {
+      this.scan.errors++;
+      this.logMsg('error', `scan failed: ${e.message}`);
+    } finally {
+      this.scan.durMs = this.now() - t0;
+      this.scan.busy = false;
+      this.emit('update');
+    }
+  }
+
+  async scanHot() {
+    if (this.scan.busy || !this.cands.length && !this.ledger.positions.size) return;
+    this.scan.busy = true;
+    try {
+      const hot = new Set();
+      for (const c of this.cands.slice(0, 60)) if (c.evCons > -0.01) hot.add(c.ticker);
+      for (const p of this.ledger.positions.values()) hot.add(p.ticker);
+      for (const o of this.ledger.resting) hot.add(o.ticker);
+      const tickers = [...hot];
+      const fresh = [];
+      for (let i = 0; i < tickers.length; i += 50) {
+        const ms = await this.client.marketsByTickers(tickers.slice(i, i + 50));
+        for (const raw of ms) { const m = normalizeMarket(raw); m.cls = classify(m); fresh.push(m); this.markets.set(m.ticker, m); }
+      }
+      this.executor.settleFromMarkets(fresh);
+      this.executor.tickResting(this.markets);
+      await this.executor.pollLiveResting();
+      const live = fresh.filter((m) => m.status === 'active' || m.status === 'open');
+      for (const m of live) m.cls = classify(m);
+      const upd = await this.evaluateMarkets(live);
+      const byT = new Map(this.cands.map((c) => [c.ticker, c]));
+      for (const c of upd) byT.set(c.ticker, c);
+      this.cands = [...byT.values()].sort((a, b) => b.evCons - a.evCons).slice(0, 800);
+      await this.executor.manageExits(this.markets, this.predByTicker);
+      this.scan.lastHot = this.now();
+      await this.autoTrade();
+      await this.housekeeping();
+    } catch (e) {
+      this.logMsg('warn', `hot refresh failed: ${e.message}`);
+    } finally {
+      this.scan.busy = false;
+      this.emit('update');
+    }
+  }
+
+  async loadSeriesMeta(markets) {
+    const need = [...new Set(markets.map((m) => m.series))].filter((sr) => { const v = this.seriesMeta.get(sr); return !v || this.now() - v.ts > 24 * 3600_000; });
+    // model families first — their fee type matters most
+    need.sort((a, b) => (/^KX(HIGH|LOW|BTC|ETH|NBA|NFL|NHL|MLB)/.test(b) ? 1 : 0) - (/^KX(HIGH|LOW|BTC|ETH|NBA|NFL|NHL|MLB)/.test(a) ? 1 : 0));
+    await pMap(need.slice(0, 40), async (sr) => {
+      let v;
+      try {
+        const x = await this.client.series(sr);
+        v = { feeType: x.fee_type || 'quadratic', multiplier: Number.isFinite(+x.fee_multiplier) ? +x.fee_multiplier : 1, category: x.category, title: x.title, ts: this.now() };
+      } catch { v = { feeType: 'quadratic', multiplier: 1, failed: true, ts: this.now() - 23 * 3600_000 }; }
+      this.seriesMeta.set(sr, v);
+      await this.store.put('series', sr, v);
+    }, 4);
+  }
+
+  async predict(m) {
+    const cls = m.cls || classify(m);
+    const ctx = { sources: this.sources, settings: this.s, cache: this.mcache, now: this.now, calibRules: this.calibRules };
+    let pred = null;
+    if (cls.family === 'weather' && this.s.models.weather) pred = await predictWeather(m, cls, ctx);
+    else if (cls.family === 'crypto' && this.s.models.crypto) pred = await predictCrypto(m, cls, ctx);
+    else if (cls.family === 'sports' && this.s.models.sports) pred = await predictSports(m, cls, ctx);
+    if (!pred && this.s.models.calibration) pred = predictCalibration(m, cls, ctx);
+    return pred ? { pred, cls } : null;
+  }
+
+  async evaluateMarkets(markets) {
+    const snap = this.ledger.snapshot(this.markets, this.now());
+    const out = [];
+    await pMap(markets, async (m) => {
+      let r;
+      try { r = await this.predict(m); } catch (e) { this.scan.errors++; return; }
+      if (!r) return;
+      const { pred, cls } = r;
+      const meta = this.feeMeta(m.series);
+      const ev = evaluateMarket(m, pred, this.s, meta);
+      if (!ev.best) return;
+      const b = ev.best;
+      this.predByTicker.set(m.ticker, { p: ev.post.p, se: ev.post.se, ts: this.now() });
+      this.logPrediction(m, cls, pred, ev, meta);
+      const cand = {
+        id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: cls.family === 'other' ? pred.family : cls.family, category: cls.category,
+        side: b.side, price: b.price, p: ev.post.p, pRaw: pred.p, se: ev.post.se, seRaw: pred.se, w: ev.post.w, pSide: b.pSide, lcb: b.lcb, fee1: b.fee1, evPoint: b.evPoint, evCons: b.evCons, roi: b.evCons / b.price,
+        closeMs: m.closeMs, bid: m.bid, ask: m.ask, askSize: m.askSize, bidSize: m.bidSize, feeMeta: meta, features: pred.features, note: pred.note, tradeable: pred.tradeable !== false, reasons: [...ev.reasons],
+      };
+      const book = b.side === 'yes' ? m.askSize : m.bidSize;
+      const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity });
+      cand.count = sz.count; cand.stake = sz.stake;
+      if (!cand.tradeable) cand.reasons.push(pred.note || 'research only');
+      if (cand.reasons.length === 0) for (const r of sz.reasons) cand.reasons.push(r);
+      if (!cand.count && !cand.reasons.length) cand.reasons.push('size is zero');
+      cand.gatePass = !!this.gates[cand.family]?.pass;
+      cand.status = cand.reasons.length === 0 ? 'ready' : b.evCons > 0 ? 'watch' : 'no-edge';
+      out.push(cand);
+    }, 8);
+    return out;
+  }
+
+  logPrediction(m, cls, pred, ev, meta) {
+    const t = this.now();
+    if (t - (this.lastLogged.get(m.ticker) || 0) < LOG_EVERY_MS) return;
+    this.lastLogged.set(m.ticker, t);
+    const row = { id: `${m.ticker}|${Math.floor(t / LOG_EVERY_MS)}`, ts: t, ticker: m.ticker, event: m.event, series: m.series, family: cls.family === 'other' ? pred.family : cls.family, category: cls.category, p: ev.post.p, pRaw: pred.p, se: pred.se, q: ev.q, bid: m.bid, ask: m.ask, closeMs: m.closeMs, feeMeta: meta, result: null };
+    this.preds.push(row);
+    if (this.preds.length > MAX_PREDS) this.preds.splice(0, this.preds.length - MAX_PREDS);
+    this.store.put('predictions', row.id, row);
+  }
+
+  // ------------------------------------------------------------------ trading
+  freshSize(c) {
+    const snap = this.ledger.snapshot(this.markets, this.now());
+    const book = c.side === 'yes' ? c.askSize : c.bidSize;
+    return this.risk.size(c, snap, { maxCountBook: isNum(book) ? book : Infinity });
+  }
+
+  async autoTrade() {
+    if (!this.s.autoTrade || !this.running) return;
+    const sys = this.risk.checkSystem(this.ledger.snapshot(this.markets, this.now()));
+    if (!sys.ok) return;
+    let placed = 0;
+    for (const c of this.cands) {
+      if (placed >= 3) break;
+      if (c.status !== 'ready') continue;
+      if ((this.recent.get(c.ticker) || 0) > this.now() - 120_000) continue;
+      if (this.ledger.positions.has(`${c.ticker}|${c.side}`)) continue;
+      const sz = this.freshSize(c);
+      if (!sz.count) continue;
+      const r = await this.executor.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: c.gatePass });
+      this.recent.set(c.ticker, this.now());
+      if (r.ok) placed++;
+    }
+    if (this.s.models.arbitrage) {
+      for (const a of this.arbs.slice(0, 3)) {
+        const key = `${a.event}|${a.kind}`;
+        if ((this.doneArbs.get(key) || 0) > this.now() - 10 * 60_000) continue;
+        if (this.s.mode === 'live' && !this.s.exec.allowMultiLeg) continue;
+        this.doneArbs.set(key, this.now());
+        await this.executor.submitArb(a);
+      }
+    }
+  }
+
+  async manual(ticker, count) {
+    const c = this.cands.find((x) => x.ticker === ticker);
+    if (!c) return { ok: false, reason: 'candidate no longer in scanner' };
+    const sz = this.freshSize(c);
+    const n = count && count > 0 ? Math.min(count, sz.count || count) : sz.count;
+    return this.executor.submit({ ...c, count: n }, { manual: true, gatePass: true });
+  }
+
+  async closePosition(ticker, side) {
+    const p = this.ledger.positions.get(`${ticker}|${side}`);
+    const m = this.markets.get(ticker);
+    if (!p || !m) return { ok: false, reason: 'position/market not found' };
+    const px = side === 'yes' ? m.bid : isNum(m.ask) ? 1 - m.ask : null;
+    if (!isNum(px)) return { ok: false, reason: 'no bid to sell into' };
+    if (this.s.mode === 'live') return { ok: false, reason: 'closing live positions: use Kalshi directly or enable exits via the model' };
+    const { feeDollars } = await import('./fees.js');
+    const fee = feeDollars({ price: px, count: p.count, ...this.feeMeta(m.series) });
+    this.ledger.sell({ ticker, side, count: p.count, price: px, fee, reason: 'manual-close' });
+    this.logMsg('trade', `PAPER manual close ${ticker} ${side}`);
+    this.emit('update');
+    return { ok: true };
+  }
+
+  // ------------------------------------------------------------------ learning / bookkeeping
+  async housekeeping() {
+    const t = this.now();
+    const snap = this.ledger.snapshot(this.markets, t);
+    this.ledger.recordEquity(snap.equity, t);
+    this.risk.checkSystem(snap);
+    if (this.risk.kill.on) { this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill); }
+    if (t - this._lastResolve > 5 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
+    if (t - this._lastGate > 5 * 60_000) { this._lastGate = t; this.refreshGates(); }
+    await this.persist();
+  }
+
+  async resolveAll() {
+    const t = this.now();
+    const unresolved = this.preds.filter((r) => r.result === null && r.closeMs && r.closeMs < t - 60_000);
+    const tickers = new Set(unresolved.map((r) => r.ticker));
+    for (const p of this.ledger.positions.values()) if (p.closeMs && p.closeMs < t) tickers.add(p.ticker);
+    const list = [...tickers].slice(0, 300);
+    const results = new Map();
+    for (let i = 0; i < list.length; i += 50) {
+      const ms = await this.client.marketsByTickers(list.slice(i, i + 50));
+      const norm = ms.map(normalizeMarket);
+      this.executor.settleFromMarkets(norm);
+      for (const m of norm) if (m.result === 'yes' || m.result === 'no') results.set(m.ticker, m.result === 'yes' ? 1 : 0);
+    }
+    let n = 0;
+    for (const r of unresolved) {
+      if (results.has(r.ticker)) { r.result = results.get(r.ticker); this.store.put('predictions', r.id, r); n++; }
+      else if (r.closeMs < t - 14 * 86400_000) { r.result = 'void'; this.store.put('predictions', r.id, r); }
+    }
+    if (n) this.logMsg('info', `resolved ${n} logged predictions`);
+  }
+
+  refreshGates() {
+    const preds = this.preds.filter((r) => r.result === 0 || r.result === 1);
+    for (const f of FAMILIES) this.gates[f] = gateStatus(f, preds, this.ledgers.paper, this.s);
+  }
+
+  async persist(force = false) {
+    const t = this.now();
+    if (!force && t - this._lastPersist < 20_000) return;
+    this._lastPersist = t;
+    for (const mode of ['paper', 'live']) await this.store.put('kv', `ledger:${mode}`, JSON.parse(JSON.stringify(this.ledgers[mode])));
+    await this.store.flush();
+  }
+
+  async resetPaper(bankroll) {
+    this.ledgers.paper = new Ledger({ bankroll, mode: 'paper' });
+    this.executor.ledger = this.ledger;
+    this.risk.reset();
+    await this.store.del('kv', 'kill');
+    await this.persist(true);
+    this.emit('update');
+  }
+  async resetKill() { this.risk.reset(); await this.store.del('kv', 'kill'); this.logMsg('info', 'kill switch reset'); this.emit('update'); }
+  async armLive() {
+    if (this.s.mode !== 'live') throw new Error('switch mode to live first');
+    if (!this.signer) throw new Error('load an API key first');
+    const b = await this.executor.syncLive();
+    if (this.ledgers.live.startBankroll === 0) { this.ledgers.live = Object.assign(new Ledger({ bankroll: b.balance, mode: 'live' }), { cash: b.balance }); this.executor.ledger = this.ledger; }
+    this.s.liveArmed = true;
+    this.logMsg('warn', `LIVE TRADING ARMED on ${this.s.env} — balance $${b.balance.toFixed(2)}`);
+    this.emit('update');
+  }
+  disarm() { this.s.liveArmed = false; this.logMsg('info', 'live trading disarmed'); this.emit('update'); }
+
+  async diagnostics() {
+    const out = [];
+    const run = async (name, fn) => { const t0 = Date.now(); try { const d = await fn(); out.push({ name, ok: true, ms: Date.now() - t0, detail: d || '' }); } catch (e) { out.push({ name, ok: false, ms: Date.now() - t0, detail: String(e.message || e) }); } };
+    await run('Kalshi public markets', async () => { const r = await this.client.get('/markets', { limit: 1, status: 'open' }); return `${r.markets?.length ?? 0} market(s), host ${new URL(this.client.root).host}`; });
+    await run('Kalshi historical cutoff', async () => JSON.stringify(await this.client.historicalCutoff()).slice(0, 120));
+    if (this.signer) await run('Kalshi signed request (balance)', async () => { const b = await this.client.balance(); return `balance $${(b.balance_dollars ?? (b.balance || 0) / 100)}`; });
+    else out.push({ name: 'Kalshi signed request (balance)', ok: null, detail: 'no key loaded' });
+    await run('Open-Meteo ensemble', async () => { const e = await this.sources.ensemble(40.78, -73.97, 'America/New_York', this.s.weather.ensembleModels[0]); return `${e.members.length} members`; });
+    await run('Open-Meteo previous-runs', async () => `${(await this.sources.previousRunsDaily(40.78, -73.97, 'America/New_York', 7, 1)).length} days`);
+    await run('NWS hourly forecast', async () => `${(await this.sources.nwsHourly(40.78, -73.97)).length} periods`);
+    await run('NWS observations', async () => `${(await this.sources.nwsObservations('KNYC', 'America/New_York')).length} obs`);
+    await run('ESPN scoreboard', async () => `${(await this.sources.espnScoreboard('basketball/nba')).length} NBA games`);
+    await run('Coinbase spot', async () => `BTC ${(await this.sources.spot('BTC')).price}`);
+    return out;
+  }
+
+  getState() {
+    const snap = this.ledger.snapshot(this.markets, this.now());
+    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
+  }
+}

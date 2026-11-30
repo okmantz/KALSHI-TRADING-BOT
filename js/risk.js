@@ -1,0 +1,65 @@
+// risk.js — position sizing and portfolio-level circuit breakers.
+//   * fractional-Kelly sizing on the *lower-bound* probability
+//   * caps per order / market / event (correlated brackets) / category / total exposure
+//   * daily loss limit, peak-to-trough drawdown kill switch, open-position cap
+// A kill switch, once tripped, stays tripped (persisted by the engine) until the user resets it.
+
+import { kellyStake } from './edge.js';
+
+export class RiskManager {
+  constructor(getSettings) {
+    this.getSettings = getSettings;
+    this.kill = { on: false, reason: '', ts: 0 };
+    this.dayHalt = { day: '', on: false, reason: '' };
+  }
+
+  trip(reason) { if (!this.kill.on) this.kill = { on: true, reason, ts: Date.now() }; }
+  reset() { this.kill = { on: false, reason: '', ts: 0 }; this.dayHalt = { day: '', on: false, reason: '' }; }
+
+  /** system-level checks; call every cycle with a ledger snapshot */
+  checkSystem(snap) {
+    const r = this.getSettings().risk;
+    if (snap.peak > 0 && (snap.peak - snap.equity) / snap.peak >= r.maxDrawdownPct) {
+      this.trip(`max drawdown ${(r.maxDrawdownPct * 100).toFixed(0)}% reached (equity ${snap.equity.toFixed(2)} vs peak ${snap.peak.toFixed(2)})`);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (this.dayHalt.day !== today) this.dayHalt = { day: today, on: false, reason: '' };
+    if (snap.dayStart > 0 && (snap.dayStart - snap.equity) / snap.dayStart >= r.dailyLossPct) {
+      this.dayHalt = { day: today, on: true, reason: `daily loss limit ${(r.dailyLossPct * 100).toFixed(0)}% reached` };
+    }
+    if (this.kill.on) return { ok: false, reason: 'KILL SWITCH: ' + this.kill.reason };
+    if (this.dayHalt.on) return { ok: false, reason: this.dayHalt.reason };
+    return { ok: true };
+  }
+
+  /**
+   * Size an order for a candidate. cand: { side, price, fee1, lcb, ticker, event, category }.
+   * snap: ledger snapshot. Returns { count, stake, reasons }.
+   */
+  size(cand, snap, { maxCountBook = Infinity } = {}) {
+    const s = this.getSettings();
+    const r = s.risk;
+    const reasons = [];
+    const bankroll = Math.max(snap.equity, 0);
+    const cost = cand.price + cand.fee1;
+    let stake = kellyStake({ lcb: cand.lcb, cost, bankroll, fraction: r.kellyFraction });
+    if (stake <= 0) reasons.push('Kelly stake ≤ 0');
+    const caps = [
+      ['per-trade cap', r.maxTradePct * bankroll],
+      ['order $ cap', r.maxOrderUsd],
+      ['market cap', r.maxMarketPct * bankroll - (snap.exposure.byTicker[cand.ticker] || 0)],
+      ['event cap', r.maxEventPct * bankroll - (snap.exposure.byEvent[cand.event] || 0)],
+      ['category cap', r.maxCategoryPct * bankroll - (snap.exposure.byCategory[cand.category] || 0)],
+      ['total exposure cap', r.maxTotalPct * bankroll - snap.exposure.total],
+      ['cash', snap.cash],
+    ];
+    for (const [name, room] of caps) {
+      if (room < stake) { if (room < r.minOrderUsd) reasons.push(`${name} exhausted`); stake = Math.min(stake, Math.max(room, 0)); }
+    }
+    if (snap.openCount >= r.maxOpenPositions && !snap.exposure.byTicker[cand.ticker]) { reasons.push('max open positions'); stake = 0; }
+    let count = Math.floor(stake / cost);
+    count = Math.min(count, Math.floor(maxCountBook));
+    if (count * cost < r.minOrderUsd) { reasons.push(`order below $${r.minOrderUsd} minimum`); count = 0; }
+    return { count, stake: count * cost, reasons };
+  }
+}
