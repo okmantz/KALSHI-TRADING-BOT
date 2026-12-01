@@ -10,14 +10,15 @@
 4. [Connecting your Kalshi account](#connecting-your-kalshi-account)
 5. [Safe, Balanced and Active](#safe-balanced-and-active)
 6. [Small-account Turbo ($100 or less)](#smallaccount-turbo-100-or-less)
-7. [What the bot trades](#what-the-bot-trades)
-8. [How the bot decides](#how-the-bot-decides)
-9. [Going live, safely](#going-live-safely)
-10. [Running 24/7 while you are away](#running-247-while-you-are-away)
-11. [Reading the screens](#reading-the-screens)
-12. [Troubleshooting](#troubleshooting)
-13. [Glossary](#glossary)
-14. [Honest limits](#honest-limits)
+7. [How the bot checks its own work](#how-the-bot-checks-its-own-work)
+8. [What the bot trades](#what-the-bot-trades)
+9. [How the bot decides](#how-the-bot-decides)
+10. [Going live, safely](#going-live-safely)
+11. [Running 24/7 while you are away](#running-247-while-you-are-away)
+12. [Reading the screens](#reading-the-screens)
+13. [Troubleshooting](#troubleshooting)
+14. [Glossary](#glossary)
+15. [Honest limits](#honest-limits)
 
 ## What this app is
 
@@ -77,14 +78,26 @@ One choice sets dozens of limits. You can still fine-tune each one in Settings.
 
 ## Small-account Turbo ($100 or less)
 
-On a $50 account the normal limits round down to about one contract per bet, so a careful bot barely trades and grows very slowly. **Turbo** is on by default while your balance is **$100 or less**. It raises the size and exposure limits, accepts a slightly smaller edge, ranks bets by how fast they pay (a bet settling in two hours beats an equal one settling next week), and may sell a slow-paying position early to fund a much faster one.
+On a $50 account the normal limits round down to less than one contract per bet, so a careful bot cannot trade at all. **Turbo** is on by default while your balance is **$100 or less**, and it does only what a small account needs: it gives every bet a small **lot floor** (a few percent of your balance, enough for one or two whole contracts) and allows tiny orders. It does **not** lower the edge the bot demands, raise the Kelly fraction, place more bets per scan or sell positions early.
 
+- The lot is scaled by **evidence**: a strategy with no track record gets about 40% of the lot, a proven one 100%, and one that is blocked or stood down gets nothing. Size grows because a strategy earned it, not because the balance is small.
+- Loss limits are tied to the lot (never looser than about 2.5 lots a day and 3.5 lots of drawdown), so one ordinary losing bet cannot halt the day, but a real slide still stops the bot.
 - It fades out smoothly between $100 and $125 so there is no cliff: above that you are back to your normal Safe / Balanced / Active limits.
 - It never makes any limit **stricter** than the one you set, and each style stays more cautious than the next.
 - Orders are sized with Kalshi's exact cent-rounded fee, so tiny orders are skipped when the fee would eat the edge.
-- Settings → Small-account Turbo: **Auto** (default), **Always** (keep the speed at any balance) or **Off** (use your normal limits). You can change the $100 threshold.
+- Settings → Small-account Turbo: **Auto** (default), **Always** (keep it at any balance) or **Off** (use your normal limits). You can change the $100 threshold.
 
-> **Tip:** Faster growth means bigger swings. In the simulator used to choose these values (sizing-sim, assumed independent bets), a $50 account could also lose a third or more when the model has no real edge. The simulation is not a profit forecast; only your own paper results are evidence.
+> **Tip:** Version 4.1's Turbo also lowered the edge bar and made bets several times bigger. In the simulator (sizing-sim, independent bets) that did well when the model's edge was real and lost a quarter to a half of a small account when it was not. The current rules give up most of that upside to keep losses small in the bad case. The simulation is not a profit forecast; only your own paper results are evidence.
+
+## How the bot checks its own work
+
+A model that sounds confident is not the same as a model that is right. These safeguards apply in every trading style, with Turbo on or off.
+
+- **Edge that actually showed up.** The bot compares what its settled trades earned with what the model predicted they would. Every bet is sized on the share of the claimed edge that has really appeared, so a model that over-promises is automatically bet smaller. (Edge Map → "Edge that showed up".)
+- **Stand-down.** If a model family has at least 12 settled trades, is losing money, and is significantly worse than it predicted, it sits out for 12 hours and then restarts at half size on a clean slate.
+- **Edge-claim cap.** A model may not claim more than 30 points of edge over the market price (45 once proven). Giant claimed edges are mostly model error, and Kelly sizing would otherwise turn them into the biggest bets.
+- **Two looks.** A bet must look good on two separate scans at least 10 seconds apart with the price not jumping, so one glitchy quote or a stale feed cannot trigger an order.
+- **Crypto prices from several exchanges.** The spot price is the median of Coinbase, Kraken, Bitstamp and Gemini (whichever respond), like the index Kalshi settles on. If they disagree by more than 0.4% the bot does not trade crypto until they agree.
 
 ## What the bot trades
 
