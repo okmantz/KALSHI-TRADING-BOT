@@ -1,13 +1,13 @@
 {
   "name": "kalshi-quant-engine",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "Kalshi prediction-market trading engine: dashboard (static site) + 24/7 headless runner + built-in simulated exchange",
   "type": "module",
   "engines": {
     "node": ">=20.12"
   },
   "scripts": {
-    "test": "node tests/run.mjs && node tests/engine2.mjs",
+    "test": "node tests/run.mjs && node tests/engine2.mjs && node tests/engine3.mjs",
     "selftest": "node cli/selftest.mjs",
     "check": "node scripts/check.mjs",
     "ui-test": "node tests/ui-smoke.mjs",
@@ -16,7 +16,8 @@
     "demo": "node cli/demo.mjs",
     "setup": "node scripts/setup.mjs",
     "check:connection": "node cli/run.mjs --check",
-    "manual": "node scripts/build-manual.mjs"
+    "manual": "node scripts/build-manual.mjs",
+    "sizing-sim": "node scripts/sizing-sim.mjs"
   },
   "license": "MIT"
 }

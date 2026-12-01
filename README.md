@@ -11,6 +11,9 @@ A free, no-build trading research and execution system for [Kalshi](https://kals
 4. **Paper trade**, watch the Strategies → Edge Map and Sources pages, then go live with a small per-order cap.
 
 ## 24/7 unattended
+**Phone off, no server:** the included GitHub Actions workflow runs the bot every 15 minutes (paper by default). Download `bot.config.json` from Settings, commit it, set repo variable `KQE_ENABLED=true`. See `docs/ALWAYS-ON.md`.
+
+On your own machine:
 ```bash
 npm run setup        # asks for key, style, mode; writes a private .env; tests the connection
 npm run bot          # runs the bot (paper unless .env says live + KQE_ARM_LIVE=I_UNDERSTAND)
@@ -19,16 +22,17 @@ npm run check:connection   # test feeds + your key, exit code 0 = good
 Keep it alive with Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.service`) or pm2 (`deploy/pm2.config.cjs`). Set `KQE_WEBHOOK_URL` (Discord / Slack / ntfy.sh) for phone alerts and `KQE_STATUS_PORT` for `/healthz` and `/status`. Needs Node ≥ 20.12.
 
 ## What's inside
-- **Markets**: daily temperature (high/low), rain, Bitcoin/Ethereum ranges, sports, calibration rules from Kalshi's own history, structural arbitrage.
+- **Markets**: daily temperature (high/low), rain, Bitcoin/Ethereum ranges, stock indexes/oil/gold (runner only), sports, calibration rules from Kalshi's own history, structural arbitrage.
 - **Edge**: model probability → Bayesian shrink toward the market → lower confidence bound → minus fees → fractional Kelly. Weather markets are traded only if their rules text names the station the model measures.
 - **Edge Map**: each strategy trades small on probation, grows only after beating the market price with statistical significance, and is sized to zero if it does not.
 - **Proving ground**: in live mode, strategies that have not passed the gate trade on a simulated book at real prices to earn it — never real orders.
 - **Risk**: caps per trade / market / event / category / correlated cluster / day's deployment, drawdown throttle, losing-streak pause, daily-loss halt, drawdown kill switch (cancels resting orders, survives restarts), exchange-pause and clock-skew guards, reconciliation with your real balance and positions.
+- **Small-account Turbo**: at $100 or less the bot sizes up and favours fast-paying bets so a small account can grow; choose Auto / Always / Off in Settings.
 - **Safe / Balanced / Active** presets change dozens of limits at once (see the table in the manual).
 - **Transparency**: every market sheet and the Sources page show the feeds behind a prediction, with links and live health.
 
 ## Tests
-`npm test` (41 + 27 offline tests incl. live-order path against the simulated exchange) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard) · `npm run demo` · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
+`npm test` (41 + 27 + 26 offline tests incl. live-order path against the simulated exchange) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard) · `npm run demo` · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
 
 ## Caveats
 - Kalshi API shapes, fees and order semantics can change; `js/kalshi.js` implements the V2 order endpoint (YES-book bid/ask; the NO-side mapping is inferred from the docs — the practice-account order test exists to confirm it on your key).

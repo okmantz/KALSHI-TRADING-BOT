@@ -1,0 +1,13 @@
+# secrets and local state — never commit these (this repo is public)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+kalshi-key.*
+kqe-state.json
+kqe-state.json.*
+bot.state.json
+node_modules/
+*.log
+.DS_Store
