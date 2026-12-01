@@ -1,35 +1,118 @@
 #!/usr/bin/env node
-// Headless runner: same engine as the dashboard, no browser, no CORS. Use for 24/7 paper trading.
-//   node cli/run.mjs [--config config.json] [--state state.json]
-//   node cli/run.mjs --demo [--minutes 60]   # headless bot vs the simulated exchange (no account, virtual clock, then exits)
-// Env: KALSHI_KEY_ID, KALSHI_PRIVATE_KEY_FILE (or KALSHI_PRIVATE_KEY), KALSHI_ENV, KQE_MODE (paper|live), KQE_AUTOTRADE=1
-// Live orders ALSO require KQE_ARM_LIVE=I_UNDERSTAND and a passed statistical gate; paper is the default.
+// Headless 24/7 runner: the same engine as the dashboard, no browser, no CORS. Safe by default (paper mode).
+//
+//   node cli/run.mjs                      start the bot (reads settings from environment / .env / --config)
+//   node cli/run.mjs --check              connect, test every feed + your Kalshi key, print a report, exit (0 = all good)
+//   node cli/run.mjs --demo [--minutes N] bot vs the simulated exchange, then exit (no account needed)
+//
+// Environment (put these in .env — see .env.example):
+//   KALSHI_KEY_ID, KALSHI_PRIVATE_KEY_FILE | KALSHI_PRIVATE_KEY, KALSHI_ENV=prod|demo
+//   KQE_MODE=paper|live   KQE_STYLE=safe|balanced|active   KQE_AUTOTRADE=1   KQE_BANKROLL=1000
+//   KQE_ARM_LIVE=I_UNDERSTAND (live only)   KQE_MAX_ORDER_USD=25
+//   KQE_WEBHOOK_URL  (Discord / Slack / ntfy / any JSON webhook)     KQE_ODDS_API_KEY (optional sports consensus)
+//   KQE_STATUS_PORT=8787  KQE_STATUS_TOKEN=<secret>   (health + status page for your phone / uptime monitor)
 import fs from 'node:fs';
+import http from 'node:http';
 import { Engine } from '../js/engine.js';
-import { DEFAULTS, deepMerge } from '../js/config.js';
+import { DEFAULTS, deepMerge, applyPreset, PRESETS } from '../js/config.js';
 import { openStore } from '../js/store.js';
+import { Notifier } from '../js/alerts.js';
 
+try { if (fs.existsSync('.env') && process.loadEnvFile) process.loadEnvFile('.env'); } catch (e) { console.error('Could not read .env:', e.message); process.exit(2); } // KEY=value lines; real environment variables win
 if (process.argv.includes('--demo')) { await import('./demo.mjs'); process.exit(0); }
 
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
-const cfgFile = arg('config'), stateFile = arg('state', 'kqe-state.json');
-let s = structuredClone(DEFAULTS);
-if (cfgFile) s = deepMerge(s, JSON.parse(fs.readFileSync(cfgFile, 'utf8')));
 const E = process.env;
+const cfgFile = arg('config'), stateFile = arg('state', E.KQE_STATE_FILE || 'kqe-state.json');
+const checkOnly = process.argv.includes('--check');
+
+let s = structuredClone(DEFAULTS);
+if (E.KQE_STYLE) { if (!PRESETS[E.KQE_STYLE]) { console.error(`KQE_STYLE must be one of: ${Object.keys(PRESETS).join(', ')}`); process.exit(2); } applyPreset(s, E.KQE_STYLE); }
+if (cfgFile) s = deepMerge(s, JSON.parse(fs.readFileSync(cfgFile, 'utf8')));
 if (E.KALSHI_ENV) s.env = E.KALSHI_ENV;
 if (E.KALSHI_KEY_ID) s.keyId = E.KALSHI_KEY_ID;
 if (E.KQE_MODE) s.mode = E.KQE_MODE;
+if (E.KQE_BANKROLL) s.paperBankroll = +E.KQE_BANKROLL;
+if (E.KQE_MAX_ORDER_USD) s.risk.maxOrderUsd = +E.KQE_MAX_ORDER_USD;
+if (E.KQE_ODDS_API_KEY) s.sports.oddsApiKey = E.KQE_ODDS_API_KEY;
 if (E.KQE_AUTOTRADE) s.autoTrade = E.KQE_AUTOTRADE === '1';
-s.liveArmed = s.mode === 'live' && E.KQE_ARM_LIVE === 'I_UNDERSTAND';
+if (!['paper', 'live'].includes(s.mode)) { console.error('KQE_MODE must be paper or live'); process.exit(2); }
+const wantLive = s.mode === 'live';
+s.liveArmed = false; // armed below, only after the account has been read successfully
 
 const store = await openStore({ file: stateFile });
 const engine = new Engine({ settings: s, store });
 await engine.init();
 const pem = E.KALSHI_PRIVATE_KEY || (E.KALSHI_PRIVATE_KEY_FILE ? fs.readFileSync(E.KALSHI_PRIVATE_KEY_FILE, 'utf8') : '');
-if (s.keyId && pem) await engine.setSigner(s.keyId, pem);
-engine.on('log', (l) => console.log(new Date().toISOString(), l.level || 'info', l.text));
-console.log(`mode=${s.mode} env=${s.env} autoTrade=${s.autoTrade} armed=${s.liveArmed} state=${stateFile}`);
+if (s.keyId && pem) {
+  try { await engine.setSigner(s.keyId, pem); } catch (e) { console.error('Could not load your private key:', e.message); process.exit(2); }
+}
+
+const notifier = new Notifier({ url: E.KQE_WEBHOOK_URL, name: `Kalshi bot (${s.mode}/${s.env})` });
+notifier.attach(engine);
+engine.on('log', (l) => console.log(new Date().toISOString(), (l.level || 'info').padEnd(5), l.text));
+
+if (checkOnly) {
+  const rows = await engine.diagnostics();
+  let bad = 0;
+  for (const r of rows) { if (r.ok === false) bad++; console.log(`${r.ok === true ? '  OK ' : r.ok === false ? ' FAIL' : ' skip'}  ${r.name}${r.detail ? ' — ' + r.detail : ''}`); }
+  if (wantLive && !engine.signer) { console.log(' FAIL  live mode needs KALSHI_KEY_ID and a private key'); bad++; }
+  console.log(bad ? `\n${bad} check(s) failed.` : '\nAll checks passed.');
+  process.exit(bad ? 1 : 0);
+}
+
+if (wantLive) {
+  if (!engine.signer) { console.error('Live mode needs KALSHI_KEY_ID and KALSHI_PRIVATE_KEY_FILE (or KALSHI_PRIVATE_KEY).'); process.exit(2); }
+  if (E.KQE_ARM_LIVE !== 'I_UNDERSTAND') console.log('Live mode selected but KQE_ARM_LIVE=I_UNDERSTAND is not set — running as a read-only observer (no orders will be sent).');
+  else {
+    try { await engine.armLive(); } catch (e) { console.error('Could not arm live trading (nothing was sent):', e.message); process.exit(2); }
+  }
+}
+console.log(`mode=${s.mode} env=${s.env} style=${s.style} autoTrade=${s.autoTrade} armed=${s.liveArmed} state=${stateFile}`);
+if (!s.autoTrade) console.log('Auto-trade is OFF (set KQE_AUTOTRADE=1 to let the bot place trades).');
+notifier.push('info', `started — ${s.mode} on ${s.env}, ${s.autoTrade ? 'auto-trading' : 'watching only'}${s.liveArmed ? ', LIVE ARMED' : ''}`);
 engine.start();
-setInterval(() => { const st = engine.getState(); console.log(`equity=$${st.snap.equity.toFixed(2)} open=${st.snap.openCount} cands=${engine.cands.length} preds=${engine.preds.length}`); }, 60000);
-const bye = async () => { engine.stop(); await engine.persist(); process.exit(0); };
-process.on('SIGINT', bye); process.on('SIGTERM', bye);
+
+// ---- status endpoint (optional): /healthz for uptime monitors, /status (Bearer token) for you
+const startedAt = Date.now();
+const status = () => {
+  const st = engine.getState();
+  return {
+    ok: engine.running && Date.now() - (st.scan.lastFull || startedAt) < Math.max(10 * s.scan.fullEverySec * 1000, 15 * 60_000), // never scanned within the grace period = unhealthy
+    mode: s.mode, env: s.env, style: s.style, armed: s.liveArmed, autoTrade: s.autoTrade, running: engine.running,
+    equity: +st.snap.equity.toFixed(2), cash: +st.snap.cash.toFixed(2), open: st.snap.openCount, dayStart: +st.snap.dayStart.toFixed(2),
+    kill: st.kill, pause: st.pause?.until > Date.now() ? st.pause : null, dayHalt: st.dayHalt.on ? st.dayHalt : null,
+    lastScan: st.scan.lastFull, markets: st.scan.nMarkets, candidates: engine.cands.length, errors: st.scan.errors,
+    niche: Object.fromEntries(Object.entries(st.niche || {}).map(([k, v]) => [k, { status: v.status, mult: +v.mult.toFixed(2) }])),
+    lastReconcile: engine.executor.lastReconcile?.at || null, recent: engine.logs.slice(-15).map((l) => `${new Date(l.ts).toISOString()} ${l.level} ${l.text}`),
+  };
+};
+const port = +(E.KQE_STATUS_PORT || 0), token = E.KQE_STATUS_TOKEN || '';
+if (port) {
+  if (!token) console.log('KQE_STATUS_TOKEN is not set: only /healthz will be served.');
+  http.createServer((req, res) => {
+    const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.url === '/healthz') { const o = status(); return send(o.ok ? 200 : 503, { ok: o.ok }); }
+    if (req.url === '/status' && token && req.headers.authorization === `Bearer ${token}`) return send(200, status());
+    send(404, { error: 'not found' });
+  }).listen(port, E.KQE_STATUS_HOST || '0.0.0.0', () => console.log(`status endpoint on :${port}  (/healthz${token ? ', /status' : ''})`));
+}
+
+// ---- heartbeat + periodic summary
+const beat = () => { try { fs.writeFileSync(stateFile + '.heartbeat', JSON.stringify({ ts: Date.now(), ...status() })); } catch { /* read-only disk */ } };
+setInterval(() => { beat(); const o = status(); console.log(`equity=$${o.equity.toFixed(2)} open=${o.open} cands=${o.candidates} niche=${JSON.stringify(o.niche)}`); }, 60_000).unref?.();
+beat();
+setInterval(() => notifier.push('info', `daily summary — equity $${status().equity}, ${status().open} open position(s)`), 24 * 3600_000).unref?.();
+
+// ---- shutdown / crash handling: persist, cancel resting live orders, exit so the supervisor restarts us
+let closing = false;
+const bye = async (code = 0, why = 'stopping') => {
+  if (closing) return; closing = true;
+  console.log(why);
+  try { engine.stop(); if (s.liveArmed) await engine.executor.cancelAllLive(); await engine.persist(true); await notifier.flush(); } catch (e) { console.error(e); }
+  process.exit(code);
+};
+process.on('SIGINT', () => bye(0, 'SIGINT'));
+process.on('SIGTERM', () => bye(0, 'SIGTERM'));
+process.on('uncaughtException', (e) => { console.error('uncaught', e); notifier.push('error', 'crashed: ' + e.message); bye(1, 'crash'); });
+process.on('unhandledRejection', (e) => { console.error('unhandled rejection', e); engine.logMsg('error', 'unhandled: ' + (e?.message || e)); });

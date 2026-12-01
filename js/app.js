@@ -1,6 +1,11 @@
 // app.js — boot, shell, router, mode switch (Demo / Paper / Live). Engine logic lives in engine.js; this file wires the UI.
 import { Engine } from './engine.js';
-import { loadSettings, saveSettings, loadStoredKey } from './config.js';
+import { loadSettings, saveSettings } from './config.js';
+import { createAccounts } from './accounts.js';
+import { authScreen, logoSvg } from './authui.js';
+import { openWizard } from './connect.js';
+import { Notifier } from './alerts.js';
+import { sourcesPage, guidePage } from './datapages.js';
 import { openStore, MemStore } from './store.js';
 import { createDemoWorld, demoSettings } from './demo.js';
 import { DEFAULTS } from './config.js';
@@ -13,10 +18,11 @@ import { flattenTrade } from './trades.js';
 
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
-  ['strategies', 'strategies', 'Strategies', strategiesPage], ['settings', 'settings', 'Settings', settingsPage],
+  ['strategies', 'strategies', 'Strategies', strategiesPage], ['data', 'database', 'Sources', sourcesPage], ['settings', 'settings', 'Settings', settingsPage],
 ];
+const EXTRA = [['guide', 'book', 'Guide', guidePage]]; // reachable from the side menu and Settings, not the phone tab bar
 const ALIAS = { portfolio: 'trades', trade: 'trades' };
-const LS = { theme: 'kqe.theme', mode: 'kqe.mode', welcomed: 'kqe.welcomed2' };
+const LS = { theme: 'kqe.theme', mode: 'kqe.mode', welcomed: 'kqe.welcomed2', guest: 'kqe.guest' };
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 
@@ -24,11 +30,25 @@ async function boot() {
   const app = document.getElementById('app');
   document.documentElement.dataset.theme = lsGet(LS.theme) || (matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 
-  const s = loadSettings();
-  const store = await openStore();
+  // ---- who is using this device? an account (encrypted vault + its own data) or a guest (demo / paper only)
+  const accounts = createAccounts();
+  let session = await accounts.restore(), fresh = false;
+  let guest = !session && sessionStorage?.getItem(LS.guest) === '1';
+  if (!session && !guest) {
+    const r = await authScreen({ accounts, hasLegacy: !!lsGet('kqe.settings.v1') && !accounts.legacyAdopted() });
+    if (r.session) { session = r.session; fresh = !!r.fresh; } else { guest = true; try { sessionStorage.setItem(LS.guest, '1'); } catch { /* ignore */ } }
+  }
+  const ns = session ? session.ns : accounts.legacyAdopted() ? 'guest' : '';
+  const s = loadSettings(ns);
+  const store = await openStore({ ns });
   const real = new Engine({ settings: s, store });
   await real.init();
-  if (s.rememberKey && s.keyId) { try { await real.setSigner(s.keyId, loadStoredKey()); } catch (e) { console.warn('stored key rejected', e); } }
+  if (session) {
+    try { const v = await accounts.readVault(session); if (v.keyId && v.pem) { await real.setSigner(v.keyId, v.pem); s.keyId = v.keyId; } } catch (e) { console.warn('vault key rejected', e); }
+  }
+  const notifier = new Notifier({ url: s.alerts?.webhookUrl || '', name: 'Kalshi Quant' });
+  notifier.attach(real);
+  const kAuto = 'kqe.autostart.' + (ns || 'main');
 
   // Demo engine: simulated exchange + feeds, in-memory store, never persisted.
   let demo = null;
@@ -40,18 +60,18 @@ async function boot() {
   };
 
   const A = {
-    real, s, store, tab: {}, mode: 'paper', engine: real,
-    save: () => { if (A.engine === real) saveSettings(s); },
+    real, s, store, tab: {}, mode: 'paper', engine: real, accounts, account: session, guest, ns, notifier,
+    save: () => { if (A.engine === real) saveSettings(s, ns); },
     nav: (id) => { if ((location.hash || '#home').slice(1) === id) route(); else location.hash = id; }, top: () => renderTop(), focus: null,
     coach: (q) => openCoach(A, typeof q === 'string' ? q : ''),
     coachDo: (g) => coachDo(g),
-    start: () => { A.engine.start(); lsSet('kqe.autostart', A.mode === 'demo' ? '' : '1'); renderTop(); route(); },
-    stop: () => { A.engine.stop(); lsSet('kqe.autostart', ''); renderTop(); route(); },
+    start: () => { A.engine.start(); lsSet(kAuto, A.mode === 'demo' ? '' : '1'); renderTop(); route(); },
+    stop: () => { A.engine.stop(); lsSet(kAuto, ''); renderTop(); route(); },
     setMode: async (m) => {
       if (m === A.mode && A.engine) return;
       A.engine.stop();
       if (m === 'demo') { demo = demo || await makeDemo(); A.engine = demo; }
-      else { A.engine = real; s.mode = m === 'live' ? 'live' : 'paper'; if (m !== 'live') s.liveArmed = false; saveSettings(s); real.applySettings(); }
+      else { A.engine = real; s.mode = m === 'live' ? 'live' : 'paper'; if (m !== 'live') s.liveArmed = false; saveSettings(s, ns); real.applySettings(); }
       A.mode = m; lsSet(LS.mode, m); bind(); route(); toast(m === 'demo' ? 'Demo mode — simulated exchange, no account needed.' : m === 'live' ? 'Live mode selected. Nothing is sent until you arm it in Trade.' : 'Paper mode — real market data, simulated fills.', m === 'live' ? 'bad' : 'good');
     },
   };
@@ -64,12 +84,13 @@ async function boot() {
   const tabEl = h('nav', { class: 'tabbar' });
   let current = null, currentId = null;
 
-  const logoSvg = '<svg viewBox="0 0 32 32" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22l7-8 5 4 10-12"/></svg>';
   function renderNav() {
     sideEl.replaceChildren(
       h('div', { class: 'brand' }, h('span', { class: 'logo', html: logoSvg }), h('div', null, 'Kalshi Quant', h('small', null, 'research & trading engine'))),
       ...NAV.map(([id, ic, label]) => h('a', { class: 'nav' + (id === currentId ? ' on' : ''), href: '#' + id }, icon(ic, 20), label)),
       h('div', { class: 'grow' }),
+      ...EXTRA.map(([id, ic, label]) => h('a', { class: 'nav sub' + (id === currentId ? ' on' : ''), href: '#' + id }, icon(ic, 20), label)),
+      h('div', { class: 'acctchip' }, icon('user', 18), h('div', null, h('b', null, session ? session.email : 'Guest'), h('small', null, session ? 'Signed in · encrypted on this device' : 'Demo & paper only')), session ? btn('', () => { accounts.signOut(); location.reload(); }, { kind: 'sm ghost iconbtn', ico: 'logout', title: 'Sign out' }) : btn('Sign in', () => { try { sessionStorage.removeItem(LS.guest); } catch { /* ignore */ } location.reload(); }, { kind: 'sm' })),
       h('div', { class: 'modechip' }, h('div', { class: 'rowx' }, h('span', { class: 'dot ' + (A.engine.running ? 'on' : '') }), h('b', null, A.mode === 'demo' ? 'Demo' : A.mode === 'live' ? 'Live' : 'Paper'), h('span', { class: 'sp' }), btn('', () => { A.theme(); }, { kind: 'sm ghost iconbtn', ico: document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun', title: 'Toggle theme' }))),
       h('div', { class: 'sidefoot' }, 'Research software. Not financial advice. Trading can lose money; no profit is implied or promised.'));
     tabEl.replaceChildren(...NAV.map(([id, ic, label]) => h('a', { class: id === currentId ? 'on' : '', href: '#' + id }, icon(ic, 22), label)));
@@ -78,7 +99,7 @@ async function boot() {
 
   function renderTop() {
     const e = A.engine, st = e.getState();
-    const title = (NAV.find((n) => n[0] === currentId) || NAV[0])[2];
+    const title = (NAV.find((n) => n[0] === currentId) || EXTRA.find((n) => n[0] === currentId) || NAV[0])[2];
     topEl.replaceChildren(
       h('h1', null, title),
       h('span', { class: 'meta' }, st.scan.lastFull ? `${st.scan.nMarkets} markets · scanned ${fmtDur(Date.now() - st.scan.lastFull)} ago${st.scan.busy ? ' · scanning…' : ''}` : (e.running ? 'scanning…' : '')),
@@ -96,7 +117,7 @@ async function boot() {
   function route() {
     let id = (location.hash || '#home').slice(1);
     id = ALIAS[id] || id;
-    const entry = NAV.find((n) => n[0] === id) || NAV[0];
+    const entry = NAV.find((n) => n[0] === id) || EXTRA.find((n) => n[0] === id) || NAV[0];
     currentId = entry[0];
     try { current = entry[3](A); main.replaceChildren(current.el); } catch (er) { console.error(er); current = null; main.replaceChildren(h('div', { class: 'note bad' }, 'This page failed to render: ' + (er.message || er))); }
     renderNav(); renderTop(); window.scrollTo(0, 0);
@@ -137,20 +158,21 @@ async function boot() {
   window.addEventListener('hashchange', route);
   route();
   setInterval(() => renderTop(), 5000);
-  if (lsGet('kqe.autostart') === '1') { real.start(); renderTop(); }
+  if (lsGet(kAuto) === '1') { real.start(); renderTop(); }
 
-  if (!lsGet(LS.welcomed)) welcome();
+  const wKey = LS.welcomed + '.' + (ns || 'main');
+  if (!lsGet(wKey)) welcome();
   function welcome() {
-    const done = async (m) => { lsSet(LS.welcomed, '1'); wel.remove(); await A.setMode(m === 'connect' || m === 'live' ? 'paper' : m); if (m === 'demo') { A.engine.s.autoTrade = true; A.start(); } if (m === 'connect') { A.focus = { section: 'account' }; A.nav('settings'); } else if (m !== 'demo') A.nav('home'); };
+    const done = async (m) => { lsSet(wKey, '1'); wel.remove(); await A.setMode(m === 'connect' || m === 'live' ? 'paper' : m); if (m === 'demo') { A.engine.s.autoTrade = true; A.start(); } if (m === 'connect') { if (guest) { A.focus = { section: 'account' }; A.nav('settings'); toast('Create an account first — it keeps your Kalshi key encrypted.', 'warn'); } else openWizard(A); } else if (m !== 'demo') A.nav('home'); };
     const choice = (ic, title, text, go, rec) => h('button', { class: 'choice' + (rec ? ' rec' : ''), type: 'button', onClick: () => done(go) }, h('span', { class: 'ic' }, icon(ic, 24)), h('b', null, title), h('p', null, text), h('span', { class: 'go' }, rec ? 'Recommended' : 'Choose', icon('arrow', 18)));
     const wel = h('div', { class: 'welcome' }, h('div', { class: 'inner' },
       h('div', { class: 'rowx' }, h('span', { class: 'logo', html: logoSvg }), h('b', null, 'Kalshi Quant Engine')),
       h('h1', null, 'Find edges in prediction markets.', h('br'), 'Test everything risk-free first.'),
-      h('p', { class: 'lead' }, 'Scan Kalshi markets, price them with weather, crypto and sports models, and see exactly what a strategy would do — with simulated money until you decide otherwise.'),
+      h('p', { class: 'lead' }, session ? `Welcome${fresh ? '' : ' back'}, ${session.email.split('@')[0]}. Pick how you want to start — nothing real is ever traded until you say so.` : 'Scan Kalshi markets, price them with weather, rain, crypto and sports models, and see exactly what a strategy would do — with simulated money until you decide otherwise.'),
       h('div', { class: 'grid g3' },
         choice('flask', 'Try the demo', 'A simulated exchange runs right in your browser. No account, no keys, nothing to install.', 'demo', true),
         choice('markets', 'Paper trade real markets', 'Live Kalshi market data with simulated fills. No account needed.', 'paper'),
-        choice('key', 'Connect my Kalshi account', 'Add an API key to see your balance and, when you choose, trade live.', 'connect')),
+        choice('key', 'Connect my Kalshi account', 'A guided 2-minute setup. Start with Kalshi\'s practice money.', 'connect')),
       h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Research software, not financial advice. Trading can lose money. No profitability is claimed or implied.')));
     document.body.append(wel);
   }

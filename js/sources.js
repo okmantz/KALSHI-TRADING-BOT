@@ -3,11 +3,13 @@
 //   api.weather.gov (NWS)                      (hourly forecast, station observations — settlement source family)
 //   ESPN public scoreboard JSON                (live scores, clock, pregame odds)
 //   Coinbase Exchange public API, Kraken       (crypto spot + candles)
+//   Deribit public API                         (BTC/ETH implied volatility index — what the options market expects)
+//   The Odds API (optional, needs a free key)  (sportsbook consensus moneylines, de-vigged)
 // Every call goes through Sources.json() so we get caching, timeouts and a health table for the UI.
 
 import { num, ymd } from './util.js';
 
-const KRAKEN = { BTC: 'XBTUSD', ETH: 'ETHUSD', SOL: 'SOLUSD', XRP: 'XRPUSD', DOGE: 'XDGUSD' };
+const KRAKEN = { BTC: 'XBTUSD', ETH: 'ETHUSD', SOL: 'SOLUSD', XRP: 'XRPUSD', DOGE: 'XDGUSD', ADA: 'ADAUSD', LINK: 'LINKUSD', AVAX: 'AVAXUSD', LTC: 'LTCUSD', DOT: 'DOTUSD' };
 
 export class Sources {
   constructor({ fetchImpl = null, now = () => Date.now(), maxTtlMs = Infinity } = {}) {
@@ -52,6 +54,15 @@ export class Sources {
     const h = j.hourly || {};
     const unitC = /C/.test(j.hourly_units?.temperature_2m || '');
     const members = Object.keys(h).filter((k) => k.startsWith('temperature_2m')).map((k) => h[k].map((v) => (v === null ? null : unitC ? v * 1.8 + 32 : v)));
+    return { model, times: h.time || [], members };
+  }
+  /** hourly precipitation (inches) for every ensemble member — same shape as ensemble() */
+  async ensemblePrecip(lat, lon, tz, model) {
+    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=precipitation&models=${encodeURIComponent(model)}&forecast_days=4&precipitation_unit=inch&timezone=${encodeURIComponent(tz)}`;
+    const j = await this.json('open-meteo-ensemble', url, 20 * 60_000);
+    const h = j.hourly || {};
+    const mm = /mm/.test(j.hourly_units?.precipitation || '');
+    const members = Object.keys(h).filter((k) => k.startsWith('precipitation')).map((k) => h[k].map((v) => (v === null ? null : mm ? v / 25.4 : v)));
     return { model, times: h.time || [], members };
   }
   async nwsHourly(lat, lon) {
@@ -100,6 +111,17 @@ export class Sources {
     return (j.events || []).map(parseEspnEvent).filter(Boolean);
   }
 
+  /**
+   * Sportsbook consensus for one league: average implied probability across bookmakers, with the bookmakers' margin
+   * removed, per game. Returns [{ home, away, homeP, awayP, drawP, books, start }]. Needs the user's own Odds API key.
+   */
+  async oddsConsensus(sportKey, apiKey, ttlMin = 20) {
+    if (!apiKey) return null;
+    const url = `https://api.the-odds-api.com/v4/sports/${encodeURIComponent(sportKey)}/odds/?regions=us&markets=h2h&oddsFormat=decimal&apiKey=${encodeURIComponent(apiKey)}`;
+    const j = await this.json('odds-api', url, Math.max(5, ttlMin) * 60_000);
+    return (Array.isArray(j) ? j : []).map(parseOddsEvent).filter(Boolean);
+  }
+
   // ---------- crypto ----------
   async spot(coin) {
     try {
@@ -112,6 +134,19 @@ export class Sources {
       const r = Object.values(j.result || {})[0];
       return { price: num(r?.c?.[0]), ts: this.now(), src: 'kraken' };
     }
+  }
+  /** Deribit DVOL (30-day implied vol index) as an annualised decimal, e.g. 0.52. BTC and ETH only. Units are normalised defensively. */
+  async impliedVol(coin) {
+    if (!['BTC', 'ETH'].includes(coin)) return null;
+    const end = this.now(), start = end - 6 * 3600_000;
+    const j = await this.json('deribit', `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=${coin}&start_timestamp=${start}&end_timestamp=${end}&resolution=3600`, 10 * 60_000);
+    const rows = j?.result?.data || [];
+    const last = rows[rows.length - 1];
+    let v = num(last?.[4], NaN);
+    if (!Number.isFinite(v) || v <= 0) return null;
+    if (v > 3) v /= 100; // published as percent (e.g. 52) → decimal
+    if (v < 0.05 || v > 5) return null; // implausible → ignore rather than trade on it
+    return { iv: v, ts: Number(last[0]) || end, src: 'deribit-dvol' };
   }
   /** closes oldest→newest for the requested granularity (seconds) */
   async closes(coin, granularity = 300) {
@@ -126,6 +161,23 @@ export class Sources {
       return rows.map((r) => num(r[4]));
     }
   }
+}
+
+/** one Odds API event → de-vigged average probabilities. Pure; exported for tests. */
+export function parseOddsEvent(ev) {
+  const books = [];
+  for (const b of ev.bookmakers || []) {
+    const m = (b.markets || []).find((x) => x.key === 'h2h');
+    if (!m) continue;
+    const price = (name) => num((m.outcomes || []).find((o) => o.name === name)?.price, NaN);
+    const h = price(ev.home_team), a = price(ev.away_team), d = price('Draw');
+    if (!(h > 1) || !(a > 1)) continue;
+    const ih = 1 / h, ia = 1 / a, id = d > 1 ? 1 / d : 0, tot = ih + ia + id;
+    books.push({ home: ih / tot, away: ia / tot, draw: id / tot });
+  }
+  if (!books.length) return null;
+  const avg = (k) => books.reduce((s, x) => s + x[k], 0) / books.length;
+  return { home: ev.home_team, away: ev.away_team, homeP: avg('home'), awayP: avg('away'), drawP: avg('draw'), books: books.length, start: Date.parse(ev.commence_time) };
 }
 
 export function parseEspnEvent(ev) {

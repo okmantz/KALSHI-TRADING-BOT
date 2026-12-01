@@ -1,7 +1,9 @@
-# v3.0.0 changes
+# v4.0.0
 
-**Why the demo looked all-red**: (1) hedged arbitrage baskets were scored leg by leg, so a winning basket showed mostly "losses"; (2) open positions were marked at the bid, so every new trade started red from spread + fee; (3) weather bets favoured long shots (~36% hit rate); (4) hedge legs could be sold individually.
-
-New files: `js/learn.js js/explain.js js/trades.js js/coach.js js/pages.js js/pages2.js css/theme.css`
-Changed: `js/config.js js/edge.js js/engine.js js/executor.js js/portfolio.js js/arb.js js/app.js js/ui.js js/models/weather.js index.html tests/run.mjs tests/ui-smoke.mjs package.json README.md`
-Old `views1-3.js` are still used for Strategy Lab, Backtest, Model accuracy, Self-test, the connect form and live controls.
+**Live trading fixed**: Kalshi retired `POST /portfolio/orders` (June 2026). Orders now use V2 `POST /portfolio/events/orders`, price-grid snapping, fixed-point fields, authoritative fills from GET order, V2 cancel, position/balance reconciliation, exchange-status and clock gates, daily deployment cap. Headless runner now actually arms live mode (it never did).
+**Engine**: Edge Map niche sizing, cluster caps, drawdown throttle, streak pause, shadow "proving ground" for unproven models in live mode (the statistical gate previously could never pass in live mode), kill switch cancels live orders, rules-text weather-station verification, auto weather calibration, rain markets, Deribit implied vol, sportsbook consensus (Odds API), more coins.
+**Accounts**: email + password, PBKDF2-600k + AES-GCM vault, per-account data, backup/restore, change/delete. Plaintext key storage removed.
+**UI**: "Obsidian & Champagne" redesign (dark/light), sign-in, Kalshi connect wizard with practice-order test, Sources page, provenance in market sheets, Edge Map, in-app Guide, phone alerts.
+**Ops**: `cli/run.mjs` (--check, health endpoint, heartbeat, webhooks), `npm run setup`, Dockerfile, compose, systemd, pm2, `.env.example`.
+**Docs/tests**: `docs/USER-MANUAL.md` generated from `js/manual.js`; 27 new tests in `tests/engine2.mjs`.
+New files: `js/{accounts,authui,accountui,connect,alerts,niche,provenance,datapages,manual}.js js/models/rain.js css/luxe.css tests/engine2.mjs scripts/{setup,build-manual}.mjs deploy/* docs/USER-MANUAL.md`

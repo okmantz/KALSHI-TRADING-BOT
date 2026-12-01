@@ -7,6 +7,7 @@ import { Sources } from './sources.js';
 import { classify } from './classify.js';
 import { predictWeather } from './models/weather.js';
 import { predictCrypto } from './models/crypto.js';
+import { predictRain } from './models/rain.js';
 import { predictSports } from './models/sports.js';
 import { predictCalibration } from './models/calibration.js';
 import { evaluateMarket, midPrice } from './edge.js';
@@ -16,6 +17,7 @@ import { RiskManager } from './risk.js';
 import { Ledger } from './portfolio.js';
 import { Executor } from './executor.js';
 import { findArbs } from './arb.js';
+import { nicheMap, clusterKey } from './niche.js';
 import { gateStatus, FAMILIES } from './analytics.js';
 import { pMap, sleep, isNum } from './util.js';
 
@@ -39,6 +41,13 @@ export class Engine {
       getClient: () => this.client, ledger: this.ledger, risk: this.risk, getSettings: () => this.s,
       getFeeMeta: (series) => this.feeMeta(series), log: (l, t) => this.logMsg(l, t), getMarkets: () => this.markets, now: () => this.now(),
     });
+    // "proving ground": in live mode, model families that have not yet passed the statistical gate trade on a simulated
+    // (paper) book with real prices, so evidence accumulates and they can earn live money — never real orders.
+    this.shadowRisk = new RiskManager(() => this.shadowSettings());
+    this.shadow = new Executor({
+      getClient: () => this.client, ledger: this.ledgers.paper, risk: this.shadowRisk, getSettings: () => this.shadowSettings(),
+      getFeeMeta: (series) => this.feeMeta(series), log: (l, t) => this.logMsg(l, t.replace(/^PAPER/, 'PROVING (paper)')), getMarkets: () => this.markets, now: () => this.now(),
+    });
     this.markets = new Map();
     this.cands = [];
     this.arbs = [];
@@ -48,6 +57,7 @@ export class Engine {
     this.seriesMeta = new Map();
     this.calibRules = [];
     this.gates = {};
+    this.niche = {}; // Edge Map: per-family sizing multiplier from earned evidence (niche.js)
     this.learned = {}; // per-model trust learned from its own resolved predictions (see learn.js)
     this.logs = [];
     this.handlers = new Map();
@@ -61,8 +71,12 @@ export class Engine {
     this._lastResolve = 0;
     this._lastGate = 0;
     this._lastLearn = 0;
+    this._lastReconcile = 0;
+    this._lastCal = 0;
+    this._calBusy = false;
   }
 
+  shadowSettings() { return this.s.mode === 'live' ? { ...this.s, mode: 'paper', liveArmed: false } : this.s; }
   get ledger() { return this.ledgers[this.s.mode === 'live' ? 'live' : 'paper']; }
 
   on(type, fn) { if (!this.handlers.has(type)) this.handlers.set(type, []); this.handlers.get(type).push(fn); }
@@ -74,7 +88,7 @@ export class Engine {
     this.emit('log', e);
   }
 
-  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo ? '' : this.s.proxy, signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8 }); }
+  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo ? '' : this.s.proxy, signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8, orderApi: this.s.exec?.orderApi || 'auto' }); }
 
   async init() {
     const st = this.store;
@@ -82,10 +96,12 @@ export class Engine {
       const saved = await st.get('kv', `ledger:${mode}`);
       if (saved) this.ledgers[mode] = Ledger.from(saved);
     }
-    this.executor.ledger = this.ledger;
+    this.executor.ledger = this.ledger; this.shadow.ledger = this.ledgers.paper;
     const kill = await st.get('kv', 'kill');
     if (kill?.on) this.risk.kill = kill;
     this.calibRules = (await st.get('kv', 'calibRules'))?.rules || [];
+    const wcal = await st.get('kv', 'weatherCal');
+    if (wcal?.cal && !Object.keys(this.s.weather.cal || {}).length) this.s.weather.cal = wcal.cal;
     for (const [k, v] of await st.entries('series')) this.seriesMeta.set(k, v);
     const preds = await st.all('predictions');
     preds.sort((a, b) => a.ts - b.ts);
@@ -210,6 +226,7 @@ export class Engine {
       for (const c of upd) byT.set(c.ticker, c);
       this.cands = [...byT.values()].sort((a, b) => b.evCons - a.evCons).slice(0, 800);
       await this.executor.manageExits(this.markets, this.predByTicker);
+      if (this.s.mode === 'live') { this.shadow.settleFromMarkets(fresh); this.shadow.tickResting(this.markets); await this.shadow.manageExits(this.markets, this.predByTicker); }
       this.scan.lastHot = this.now();
       await this.autoTrade();
       await this.housekeeping();
@@ -241,6 +258,7 @@ export class Engine {
     const ctx = { sources: this.sources, settings: this.s, cache: this.mcache, now: this.now, calibRules: this.calibRules };
     let pred = null;
     if (cls.family === 'weather' && this.s.models.weather) pred = await predictWeather(m, cls, ctx);
+    else if (cls.family === 'rain' && this.s.models.rain) pred = await predictRain(m, cls, ctx);
     else if (cls.family === 'crypto' && this.s.models.crypto) pred = await predictCrypto(m, cls, ctx);
     else if (cls.family === 'sports' && this.s.models.sports) pred = await predictSports(m, cls, ctx);
     if (!pred && this.s.models.calibration) pred = predictCalibration(m, cls, ctx);
@@ -269,8 +287,10 @@ export class Engine {
         side: b.side, price: b.price, p: ev.post.p, pRaw: raw.p, q: ev.q, se: ev.post.se, seRaw: raw.se, w: ev.post.w, pSide: b.pSide, lcb: b.lcb, fee1: b.fee1, evPoint: b.evPoint, evCons: b.evCons, roi: b.evCons / b.price,
         closeMs: m.closeMs, bid: m.bid, ask: m.ask, askSize: m.askSize, bidSize: m.bidSize, feeMeta: meta, features: raw.features, note: raw.note, tradeable: raw.tradeable !== false, reasons: [...ev.reasons],
       };
+      cand.cluster = clusterKey(cand);
+      cand.nicheMult = this.niche[cand.family]?.mult ?? 1;
       const book = b.side === 'yes' ? m.askSize : m.bidSize;
-      const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity });
+      const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: cand.nicheMult });
       cand.count = sz.count; cand.stake = sz.stake;
       if (!cand.tradeable) cand.reasons.push(raw.note || 'research only');
       if (cand.reasons.length === 0) for (const r of sz.reasons) cand.reasons.push(r);
@@ -293,10 +313,10 @@ export class Engine {
   }
 
   // ------------------------------------------------------------------ trading
-  freshSize(c) {
-    const snap = this.ledger.snapshot(this.markets, this.now());
+  freshSize(c, ledger = this.ledger, risk = this.risk) {
+    const snap = ledger.snapshot(this.markets, this.now());
     const book = c.side === 'yes' ? c.askSize : c.bidSize;
-    return this.risk.size(c, snap, { maxCountBook: isNum(book) ? book : Infinity });
+    return risk.size(c, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: c.nicheMult ?? 1 });
   }
 
   async autoTrade() {
@@ -313,8 +333,16 @@ export class Engine {
       if ((this.recent.get(c.ticker) || 0) > this.now() - 120_000) continue;
       if (this.ledger.positions.has(`${c.ticker}|yes`) || this.ledger.positions.has(`${c.ticker}|no`)) continue; // never hold both sides of one market
       if ((perCat[c.category] || 0) >= maxCat || events.has(c.event)) continue; // spread bets across categories and events
-      const sz = this.freshSize(c);
+      const prove = this.s.mode === 'live' && this.s.edge.requireGate && !c.gatePass; // not yet trusted with real money
+      const sz = this.freshSize(c, prove ? this.ledgers.paper : this.ledger, prove ? this.shadowRisk : this.risk);
       if (!sz.count) continue;
+      if (prove) {
+        if (this.ledgers.paper.positions.has(`${c.ticker}|yes`) || this.ledgers.paper.positions.has(`${c.ticker}|no`)) continue;
+        const pr = await this.shadow.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: true });
+        this.recent.set(c.ticker, this.now());
+        if (pr.ok) { perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
+        continue; // proving-ground trades never use up the live per-cycle allowance
+      }
       const r = await this.executor.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: c.gatePass });
       this.recent.set(c.ticker, this.now());
       if (r.ok) { placed++; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
@@ -346,7 +374,7 @@ export class Engine {
     if (!p || !m) return { ok: false, reason: 'position/market not found' };
     const px = side === 'yes' ? m.bid : isNum(m.ask) ? 1 - m.ask : null;
     if (!isNum(px)) return { ok: false, reason: 'no bid to sell into' };
-    if (this.s.mode === 'live') return { ok: false, reason: 'closing live positions: use Kalshi directly or enable exits via the model' };
+    if (this.s.mode === 'live') { const r = await this.executor.closeLive(ticker, side); this.emit('update'); return r; }
     const { feeDollars } = await import('./fees.js');
     const fee = feeDollars({ price: px, count: p.count, ...this.feeMeta(m.series) });
     this.ledger.sell({ ticker, side, count: p.count, price: px, fee, reason: 'manual-close' });
@@ -360,11 +388,18 @@ export class Engine {
     const t = this.now();
     const snap = this.ledger.snapshot(this.markets, t);
     this.ledger.recordEquity(snap.equity, t);
+    this.risk.noteTrades(this.ledger.closedTrades(), t);
+    if (this.s.mode === 'live') this.shadowRisk.noteTrades(this.ledgers.paper.closedTrades(), t);
     this.risk.checkSystem(snap);
-    if (this.risk.kill.on) { this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill); }
+    if (this.risk.kill.on) {
+      if (this.s.autoTrade && this.s.mode === 'live') await this.executor.cancelAllLive().catch(() => {});
+      this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill);
+    }
+    if (this.s.mode === 'live' && this.s.liveArmed && this.signer && t - this._lastReconcile > 5 * 60_000) { this._lastReconcile = t; await this.executor.reconcileLive().catch((e) => this.logMsg('warn', 'account sync: ' + e.message)); }
     if (t - this._lastResolve > 5 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
     if (t - this._lastGate > 5 * 60_000) { this._lastGate = t; this.refreshGates(); }
     if (t - this._lastLearn > 60_000) { this._lastLearn = t; this.refreshLearn(); }
+    if (t - this._lastCal > 3600_000) { this._lastCal = t; this.autoCalibrateWeather(); } // background, non-blocking
     await this.persist();
   }
 
@@ -389,12 +424,38 @@ export class Engine {
     if (n) this.logMsg('info', `resolved ${n} logged predictions`);
   }
 
+  /**
+   * Refit each city's forecast bias / error from Kalshi's own settled temperatures (every 12h, in the background).
+   * Guarded: needs ≥30 usable days, plausible numbers, and the bias is shrunk toward zero by n/(n+15) so one odd month
+   * cannot drag the model off. Disabled in demo (its history is synthetic) and via weather.autoCalibrate=false.
+   */
+  async autoCalibrateWeather({ force = false } = {}) {
+    if (this.isDemo || this._calBusy || this.s.weather.autoCalibrate === false) return null;
+    const meta = await this.store.get('kv', 'weatherCalMeta');
+    if (!force && meta && this.now() - meta.ts < 12 * 3600_000) return null;
+    this._calBusy = true;
+    try {
+      const { fitWeatherCalibration } = await import('./lab.js');
+      const { cal, detail } = await fitWeatherCalibration(this.client, this.sources, this.s, { days: 60 });
+      const next = { ...(this.s.weather.cal || {}) };
+      let n = 0;
+      for (const [k, v] of Object.entries(cal)) {
+        if (!(v.n >= 30) || Math.abs(v.bias) > 4 || v.sigma < 1 || v.sigma > 6) continue;
+        next[k] = { bias: +(v.bias * (v.n / (v.n + 15))).toFixed(2), sigma: v.sigma, n: v.n, auto: true }; n++;
+      }
+      if (n) { this.s.weather.cal = next; await this.store.put('kv', 'weatherCal', { cal: next, ts: this.now() }); this.logMsg('info', `weather forecast calibration refreshed for ${n} city(ies)`); }
+      await this.store.put('kv', 'weatherCalMeta', { ts: this.now(), detail });
+      this.emit('update');
+      return { cal: next, detail };
+    } catch (e) { this.logMsg('warn', 'weather calibration skipped: ' + e.message); return null; } finally { this._calBusy = false; }
+  }
+
   refreshGates() {
     const preds = this.preds.filter((r) => r.result === 0 || r.result === 1);
     for (const f of FAMILIES) this.gates[f] = gateStatus(f, preds, this.ledgers.paper, this.s);
   }
 
-  refreshLearn() { this.learned = trackRecord(this.preds, this.s.learn); }
+  refreshLearn() { this.learned = trackRecord(this.preds, this.s.learn); this.niche = nicheMap({ learned: this.learned, gates: this.gates, settings: this.s }); }
 
   /** every trade (open, pending, closed) with the data behind it — for the Trades page and exports */
   trades() { return tradeRows(this); }
@@ -409,21 +470,64 @@ export class Engine {
 
   async resetPaper(bankroll) {
     this.ledgers.paper = new Ledger({ bankroll, mode: 'paper' });
-    this.executor.ledger = this.ledger;
+    this.executor.ledger = this.ledger; this.shadow.ledger = this.ledgers.paper;
     this.risk.reset();
     await this.store.del('kv', 'kill');
     await this.persist(true);
     this.emit('update');
   }
+  /** manual kill: stop trading now, pull every resting live order, remember it across restarts */
+  async killSwitch(reason = 'manual') {
+    this.risk.trip(reason); this.s.autoTrade = false;
+    if (this.s.mode === 'live' && this.s.liveArmed && this.signer) await this.executor.cancelAllLive().catch((e) => this.logMsg('error', 'could not cancel orders: ' + e.message));
+    await this.store.put('kv', 'kill', this.risk.kill);
+    this.logMsg('warn', `KILL switch: ${reason}`); this.emit('update');
+  }
   async resetKill() { this.risk.reset(); await this.store.del('kv', 'kill'); this.logMsg('info', 'kill switch reset'); this.emit('update'); }
+  /**
+   * "Does ordering really work with my key?" — Kalshi DEMO only (practice money). Places a 1-contract resting bid at 1¢
+   * (post-only, cannot fill), checks it appears, cancels it, checks it is gone. Returns [{ step, ok, detail }].
+   */
+  async verifyOrderPath() {
+    const steps = [];
+    const add = (step, ok, detail) => { steps.push({ step, ok, detail }); return ok; };
+    if (!this.signer) { add('Key loaded', false, 'Connect your API key first.'); return steps; }
+    if (!this.isDemo && this.s.env !== 'demo') { add('Practice environment', false, 'The order test only runs on Kalshi Demo (practice money), never on a real-money account.'); return steps; }
+    add('Key loaded', true, 'ready to sign requests');
+    let id = null, ticker = null;
+    try {
+      const r = await this.client.get('/markets', { limit: 100, status: 'open' });
+      const m = (r.markets || []).map(normalizeMarket).find((x) => x.status === 'active' || x.status === 'open');
+      if (!m) { add('Find a market', false, 'No open market on the demo exchange right now — try again later.'); return steps; }
+      ticker = m.ticker; add('Find a market', true, m.ticker);
+      const res = await this.client.placeOrder({ ticker, side: 'yes', action: 'buy', count: 1, price: 0.01, tif: 'gtc', postOnly: true, expiresAtS: Math.floor(Date.now() / 1000) + 300, ranges: m.priceRanges });
+      id = res.orderId;
+      if (!add('Place a test order', !!id, id ? `1 contract @ 1¢, order ${String(id).slice(0, 8)}…` : 'exchange accepted the request but returned no order id')) return steps;
+    } catch (e) { add('Place a test order', false, e.message); return steps; }
+    try {
+      const o = await this.client.order(id);
+      const st = String(o?.status ?? 'resting');
+      add('Order is visible on your account', !/cancel|reject/.test(st), `status: ${st}`);
+    } catch (e) { add('Order is visible on your account', false, e.message); }
+    try { await this.client.cancelOrder(id, ticker); add('Cancel the test order', true, 'cancelled — nothing was bought'); }
+    catch (e) { add('Cancel the test order', false, e.message + ' — cancel it by hand on the Kalshi demo site'); }
+    return steps;
+  }
+
   async armLive() {
     if (this.s.mode !== 'live') throw new Error('switch mode to live first');
     if (!this.signer) throw new Error('load an API key first');
-    const b = await this.executor.syncLive();
-    if (this.ledgers.live.startBankroll === 0) { this.ledgers.live = Object.assign(new Ledger({ bankroll: b.balance, mode: 'live' }), { cash: b.balance }); this.executor.ledger = this.ledger; }
+    const b = await this.executor.reconcileLive();
+    if (!b) throw new Error('could not read your Kalshi account');
+    if (this.ledgers.live.startBankroll === 0) {
+      const eq = b.cash + [...this.ledgers.live.positions.values()].reduce((x, p) => x + p.cost, 0);
+      this.ledgers.live = Object.assign(new Ledger({ bankroll: eq, mode: 'live' }), { cash: b.cash, positions: this.ledgers.live.positions });
+      this.executor.ledger = this.ledger;
+    }
     this.s.liveArmed = true;
-    this.logMsg('warn', `LIVE TRADING ARMED on ${this.s.env} — balance $${b.balance.toFixed(2)}`);
+    this.logMsg('warn', `LIVE TRADING ARMED on ${this.s.env} — balance $${b.cash.toFixed(2)}${b.adopted.length ? `, ${b.adopted.length} existing position(s) adopted` : ''}`);
     this.emit('update');
+    return b;
   }
   disarm() { this.s.liveArmed = false; this.logMsg('info', 'live trading disarmed'); this.emit('update'); }
 
@@ -432,19 +536,25 @@ export class Engine {
     const run = async (name, fn) => { const t0 = Date.now(); try { const d = await fn(); out.push({ name, ok: true, ms: Date.now() - t0, detail: d || '' }); } catch (e) { out.push({ name, ok: false, ms: Date.now() - t0, detail: String(e.message || e) }); } };
     await run('Kalshi public markets', async () => { const r = await this.client.get('/markets', { limit: 1, status: 'open' }); return `${r.markets?.length ?? 0} market(s), host ${new URL(this.client.root).host}`; });
     await run('Kalshi historical cutoff', async () => JSON.stringify(await this.client.historicalCutoff()).slice(0, 120));
-    if (this.signer) await run('Kalshi signed request (balance)', async () => { const b = await this.client.balance(); return `balance $${(b.balance_dollars ?? (b.balance || 0) / 100)}`; });
-    else out.push({ name: 'Kalshi signed request (balance)', ok: null, detail: 'no key loaded' });
+    await run('Kalshi exchange status', async () => { const r = await this.client.exchangeStatus(); if (r.trading_active === false || r.exchange_active === false) throw new Error('Kalshi reports trading is currently paused'); return 'open for trading'; });
+    if (this.signer) {
+      await run('Kalshi signed request (balance)', async () => { const b = await this.client.balance(); return `balance $${(b.balance_dollars ?? (b.balance || 0) / 100)}`; });
+      await run('Kalshi positions', async () => `${(await this.client.positionsAll()).length} open position(s) on the account`);
+      await run('Computer clock vs Kalshi', async () => { const k = this.client.skewMs; if (k === null) return 'not measurable from this connection (fine)'; if (Math.abs(k) > 25000) throw new Error(`clock is ${Math.round(k / 1000)}s off — fix your computer clock`); return `${(k / 1000).toFixed(1)}s difference`; });
+    } else out.push({ name: 'Kalshi signed request (balance)', ok: null, detail: 'no key loaded' });
     await run('Open-Meteo ensemble', async () => { const e = await this.sources.ensemble(40.78, -73.97, 'America/New_York', this.s.weather.ensembleModels[0]); return `${e.members.length} members`; });
     await run('Open-Meteo previous-runs', async () => `${(await this.sources.previousRunsDaily(40.78, -73.97, 'America/New_York', 7, 1)).length} days`);
     await run('NWS hourly forecast', async () => `${(await this.sources.nwsHourly(40.78, -73.97)).length} periods`);
     await run('NWS observations', async () => `${(await this.sources.nwsObservations('KNYC', 'America/New_York')).length} obs`);
     await run('ESPN scoreboard', async () => `${(await this.sources.espnScoreboard('basketball/nba')).length} NBA games`);
+    await run('Deribit implied volatility', async () => { const r = await this.sources.impliedVol('BTC'); if (!r) throw new Error('no usable value'); return `BTC DVOL ${(r.iv * 100).toFixed(0)}%`; });
+    if (this.s.sports.oddsApiKey) await run('The Odds API', async () => `${(await this.sources.oddsConsensus('basketball_nba', this.s.sports.oddsApiKey, 1))?.length ?? 0} NBA games with sportsbook consensus`);
     await run('Coinbase spot', async () => `BTC ${(await this.sources.spot('BTC')).price}`);
     return out;
   }
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
+    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, niche: this.niche, pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
   }
 }

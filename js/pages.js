@@ -6,11 +6,12 @@ import { explain } from './explain.js';
 import { flattenTrade, tradeSummary } from './trades.js';
 import { coachSteps } from './coach.js';
 import { execution } from './views1.js';
+import { sourceList } from './datapages.js';
 
 export const c1 = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
 export const pc = (x) => (isNum(x) ? Math.round(x * 100) + '%' : '—');
 export const ago = (ts) => (ts ? fmtDur(Date.now() - ts) + ' ago' : 'never');
-export const FAM = { weather: ['cloud', 'acc', 'Weather'], crypto: ['coin', 'warn', 'Crypto'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Learned rules'], arb: ['swap', 'vio', 'Arbitrage'] };
+export const FAM = { weather: ['cloud', 'acc', 'Weather'], rain: ['cloud', 'acc', 'Rain'], crypto: ['coin', 'warn', 'Crypto'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Learned rules'], arb: ['swap', 'vio', 'Arbitrage'] };
 export const famPill = (f) => pill((FAM[f] || [0, '', f || 'Other'])[2], (FAM[f] || [0, ''])[1]);
 const tone = (p) => (p >= 0.7 ? '' : p >= 0.5 ? 'mid' : 'low');
 
@@ -44,6 +45,7 @@ export function openCand(A, c) {
       h('span', null, 'Model chance'), h('b', null, `${pc(c.pSide)} (raw model ${pc(c.side === 'yes' ? c.pRaw : 1 - c.pRaw)})`), h('span', null, 'Fee'), h('b', null, c1(c.fee1) + ' per contract'),
       h('span', null, 'Edge'), h('b', null, `${(c.evPoint * 100).toFixed(1)}¢ expected · ${(c.evCons * 100).toFixed(1)}¢ with safety margin`), h('span', null, 'Suggested size'), h('b', null, c.count ? `${c.count} contracts · ${fmtUsd(c.stake)}` : 'none'),
       h('span', null, 'Closes'), h('b', null, c.closeMs ? new Date(c.closeMs).toLocaleString() : '—')),
+    h('details', { class: 'help', open: true }, h('summary', null, icon('info', 16), 'Where this prediction comes from'), h('div', { class: 'inner' }, sourceList(c, e.getState().health))),
     c.reasons.length ? note('Not trading this yet: ' + c.reasons.join(' · '), 'warn') : note(live ? 'Passes every rule. A real order goes out only if live trading is armed.' : 'Passes every rule — auto-trade will take it on the next scan, or you can buy it now.', 'good'),
   ), (close) => [btn('Close', close), btn(live ? 'Buy (real money)' : 'Buy (simulated)', async () => { const r = await e.manual(c.ticker); toast(r.ok ? 'Order placed' : 'Not placed: ' + r.reason, r.ok ? 'good' : 'bad'); if (r.ok) close(); }, { kind: live ? 'danger' : 'primary', disabled: !c.count })]);
 }

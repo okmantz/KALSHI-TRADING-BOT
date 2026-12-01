@@ -59,47 +59,74 @@ export const DEFAULTS = {
     maxOrderUsd: 25, // absolute cap while going live
     minOrderUsd: 1,
     maxOpenPositions: 40,
+    maxClusterPct: 0.05, // one city-day / coin-day / game is ONE bet in disguise — cap them together
+    maxDailyDeployPct: 0.6, // dollars sent to the exchange per day, as a share of the day's starting equity (unattended safety)
+    ddThrottle: 0.6, // shrink bets as drawdown approaches the kill line (0 = off)
+    ddThrottleFloor: 0.25,
+    streakPause: 6, // pause after this many losing trades in a row (0 = off)
+    streakPauseMin: 60,
   },
+
+  niche: { enabled: true, minEvents: 15, probationMult: 0.4, blockBelowK: 0.12, blockMinN: 25 },
 
   exec: {
     style: 'taker', // taker (IOC at ask) | maker (post-only at bid+1c)
     allowMultiLeg: false, // structural arbitrage baskets in live mode
+    orderApi: 'auto', // auto | v2 | legacy — Kalshi retired the legacy order endpoint in 2026, so auto means V2
     exitMargin: 0.03, // sell early if bid exceeds fair value by this much
     minHoldSec: 90, // never sell a position younger than this (stops churn on quote jitter)
     maxPerCycle: 3, // new orders per scan
     maxPerCategoryPerCycle: 2, // spread bets across weather / crypto / sports / etc.
   },
 
-  models: { weather: true, crypto: true, sports: true, calibration: true, arbitrage: true },
+  models: { weather: true, rain: true, crypto: true, sports: true, calibration: true, arbitrage: true },
 
+  alerts: { webhookUrl: '' }, // Discord / Slack / ntfy.sh / JSON webhook for trade + safety alerts
   weather: {
     ensembleModels: ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps'],
     sigmaByLeadDays: [1.0, 2.0, 2.8, 3.5, 4.2],
     cal: {}, // per-city { bias, sigma } produced by the weather backtest
     allowUnverifiedStations: false,
+    autoCalibrate: true, // refit each city's forecast bias/error from Kalshi's own settled results (every 12h, shrunk toward zero)
     sigmaMult: 1, // >1 = assume forecasts are less accurate (more cautious), <1 = more confident
   },
-  crypto: { tailDof: 5, volMult: 1.0 },
-  sports: { sigmaScale: 1.0 },
+  crypto: { tailDof: 5, volMult: 1.0, useImplied: true }, // useImplied: blend in Deribit's implied-vol index (BTC/ETH)
+  sports: { sigmaScale: 1.0, oddsApiKey: '', oddsTtlMin: 20 }, // oddsApiKey: optional free key from the-odds-api.com → sportsbook consensus
 };
 
 /** One-tap trading styles. Each only sets values that already exist in the settings; nothing is hidden. */
 export const PRESETS = {
-  safe: { label: 'Safe', blurb: 'Fewer, higher-confidence bets. Smaller sizes.', edge: { minEdge: 0.05, minWinProb: 0.75, minPrice: 0.10 }, risk: { kellyFraction: 0.15, maxTradePct: 0.015, maxOpenPositions: 20 }, scan: { maxSpread: 0.06 }, exec: { maxPerCycle: 2 } },
-  balanced: { label: 'Balanced', blurb: 'Good mix of win rate and volume. Recommended.', edge: { minEdge: 0.04, minWinProb: 0.60, minPrice: 0.04 }, risk: { kellyFraction: 0.25, maxTradePct: 0.02, maxOpenPositions: 40 }, scan: { maxSpread: 0.10 }, exec: { maxPerCycle: 3 } },
-  active: { label: 'Active', blurb: 'More bets, including lower-probability ones. Bigger swings.', edge: { minEdge: 0.03, minWinProb: 0.45, minPrice: 0.04 }, risk: { kellyFraction: 0.30, maxTradePct: 0.03, maxOpenPositions: 60 }, scan: { maxSpread: 0.12 }, exec: { maxPerCycle: 5 } },
+  safe: {
+    label: 'Safe', blurb: 'Capital protection first. Few, high-confidence bets; small sizes; stands down early.',
+    edge: { minEdge: 0.05, minWinProb: 0.75, minPrice: 0.10 },
+    risk: { kellyFraction: 0.15, maxTradePct: 0.015, maxOpenPositions: 20, maxClusterPct: 0.03, maxTotalPct: 0.35, maxCategoryPct: 0.15, dailyLossPct: 0.03, maxDrawdownPct: 0.10, maxDailyDeployPct: 0.35, ddThrottle: 0.8, streakPause: 4, streakPauseMin: 120 },
+    scan: { maxSpread: 0.06 }, exec: { maxPerCycle: 2 }, niche: { probationMult: 0.25, minEvents: 20 },
+  },
+  balanced: {
+    label: 'Balanced', blurb: 'Good mix of win rate and volume. Recommended starting point.',
+    edge: { minEdge: 0.04, minWinProb: 0.60, minPrice: 0.04 },
+    risk: { kellyFraction: 0.25, maxTradePct: 0.02, maxOpenPositions: 40, maxClusterPct: 0.05, maxTotalPct: 0.50, maxCategoryPct: 0.20, dailyLossPct: 0.05, maxDrawdownPct: 0.15, maxDailyDeployPct: 0.6, ddThrottle: 0.6, streakPause: 6, streakPauseMin: 60 },
+    scan: { maxSpread: 0.10 }, exec: { maxPerCycle: 3 }, niche: { probationMult: 0.4, minEvents: 15 },
+  },
+  active: {
+    label: 'Active', blurb: 'More bets, including lower-probability ones. Bigger swings, wider limits.',
+    edge: { minEdge: 0.03, minWinProb: 0.45, minPrice: 0.04 },
+    risk: { kellyFraction: 0.33, maxTradePct: 0.03, maxOpenPositions: 60, maxClusterPct: 0.08, maxTotalPct: 0.70, maxCategoryPct: 0.30, dailyLossPct: 0.08, maxDrawdownPct: 0.22, maxDailyDeployPct: 1.2, ddThrottle: 0.45, streakPause: 8, streakPauseMin: 45 },
+    scan: { maxSpread: 0.12 }, exec: { maxPerCycle: 5 }, niche: { probationMult: 0.6, minEvents: 12 },
+  },
 };
+const PRESET_SECTIONS = ['edge', 'risk', 'scan', 'exec', 'niche'];
 export function applyPreset(s, name) {
   const p = PRESETS[name];
   if (!p) return s;
-  for (const sec of ['edge', 'risk', 'scan', 'exec']) Object.assign(s[sec], p[sec]);
+  for (const sec of PRESET_SECTIONS) Object.assign(s[sec], p[sec]);
   s.style = name;
   return s;
 }
 /** which preset do the current numbers match? → name or 'custom' */
 export function detectPreset(s) {
   for (const [k, p] of Object.entries(PRESETS)) {
-    if (['edge', 'risk', 'scan', 'exec'].every((sec) => Object.entries(p[sec]).every(([f, v]) => Math.abs((s[sec]?.[f] ?? NaN) - v) < 1e-9))) return k;
+    if (PRESET_SECTIONS.every((sec) => Object.entries(p[sec]).every(([f, v]) => Math.abs((s[sec]?.[f] ?? NaN) - v) < 1e-9))) return k;
   }
   return 'custom';
 }
@@ -114,12 +141,13 @@ function deepMerge(base, over) {
 }
 
 const LS_KEY = 'kqe.settings.v1';
-const KEY_LS = 'kqe.privatekey';
+/** each account (and the guest) keeps its own settings: '' = pre-account data on this device */
+const nsKey = (ns) => (ns ? `${LS_KEY}.${ns}` : LS_KEY);
 
-export function loadSettings() {
+export function loadSettings(ns = '') {
   try {
     if (typeof localStorage === 'undefined') return structuredClone(DEFAULTS);
-    const raw = localStorage.getItem(LS_KEY);
+    const raw = localStorage.getItem(nsKey(ns));
     const s = deepMerge(DEFAULTS, raw ? JSON.parse(raw) : {});
     s.liveArmed = false; // never persist armed state across sessions
     return s;
@@ -127,12 +155,10 @@ export function loadSettings() {
     return structuredClone(DEFAULTS);
   }
 }
-export function saveSettings(s) {
+export function saveSettings(s, ns = '') {
   try {
-    const copy = { ...s, liveArmed: false };
-    localStorage.setItem(LS_KEY, JSON.stringify(copy));
+    const copy = { ...s, liveArmed: false, keyId: '', rememberKey: false }; // credentials live only in the encrypted vault
+    localStorage.setItem(nsKey(ns), JSON.stringify(copy));
   } catch { /* storage unavailable */ }
 }
-export function loadStoredKey() { try { return localStorage.getItem(KEY_LS) || ''; } catch { return ''; } }
-export function saveStoredKey(pem) { try { pem ? localStorage.setItem(KEY_LS, pem) : localStorage.removeItem(KEY_LS); } catch { /* ignore */ } }
 export { deepMerge };

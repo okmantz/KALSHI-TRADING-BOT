@@ -1,17 +1,22 @@
 {
   "name": "kalshi-quant-engine",
-  "version": "3.0.0",
-  "description": "Statistically-gated quantitative trading research + execution engine for Kalshi prediction markets (static site + headless runner + built-in simulated exchange)",
+  "version": "4.0.0",
+  "description": "Kalshi prediction-market trading engine: dashboard (static site) + 24/7 headless runner + built-in simulated exchange",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20.12"
+  },
   "scripts": {
-    "test": "node tests/run.mjs",
+    "test": "node tests/run.mjs && node tests/engine2.mjs",
     "selftest": "node cli/selftest.mjs",
     "check": "node scripts/check.mjs",
     "ui-test": "node tests/ui-smoke.mjs",
     "serve": "python3 -m http.server 8080",
     "bot": "node cli/run.mjs",
-    "demo": "node cli/demo.mjs"
+    "demo": "node cli/demo.mjs",
+    "setup": "node scripts/setup.mjs",
+    "check:connection": "node cli/run.mjs --check",
+    "manual": "node scripts/build-manual.mjs"
   },
   "license": "MIT"
 }

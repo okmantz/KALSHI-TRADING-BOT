@@ -3,9 +3,8 @@ import { h, card, kpi, pill, btn, note, help, empty, segmented, tabbed, table, c
 import { fmtUsd, fmtPct, fmtDur, isNum } from './util.js';
 import { FAMILIES } from './analytics.js';
 import { scanner, portfolio, execution } from './views1.js';
-import { predictions, lab, backtest, analytics, settings as advancedSettings } from './views2.js';
+import { predictions, lab, backtest, analytics } from './views2.js';
 import { runSelfTest } from './selftest.js';
-import { saveStoredKey, loadStoredKey } from './config.js';
 
 const c1 = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
 const ago = (ts) => (ts ? fmtDur(Date.now() - ts) + ' ago' : 'never');
@@ -87,51 +86,6 @@ export function selftestView(A) {
   return { el: root };
 }
 const testRow = (r) => h('div', { class: 'testrow' }, h('span', { class: r.ok ? 'ok' : 'bad' }, icon(r.ok ? 'check' : 'x', 18)), h('div', null, h('b', null, r.name), h('small', null, `${r.group} · ${r.detail || ''}`)));
-
-// ------------------------------------------------------------------ Connect (Kalshi account)
-export function connect(A) {
-  const root = h('div', { class: 'stack' });
-  const real = A.real, s = real.s;
-  const diag = h('div');
-  const keyId = h('input', { value: s.keyId || '', placeholder: 'API key ID', autocomplete: 'off', spellcheck: 'false' });
-  const pem = h('textarea', { rows: 5, placeholder: '-----BEGIN RSA PRIVATE KEY-----\n…\n-----END RSA PRIVATE KEY-----', spellcheck: 'false' });
-  if (s.rememberKey) pem.value = loadStoredKey();
-  const status = h('div');
-  const paintStatus = () => status.replaceChildren(real.signer ? pill('Key loaded', 'pos') : pill('No key — market data only'));
-  paintStatus();
-  const envSel = h('select', { onChange: (ev) => { s.env = ev.target.value; A.save(); real.applySettings(); } }, [['prod', 'Production — real money'], ['demo', 'Kalshi demo — practice money']].map(([v, l]) => h('option', { value: v, selected: s.env === v || (v === 'prod' && s.env === 'prod_legacy') || (v === 'demo' && s.env === 'demo_legacy') }, l)));
-  let remember = !!s.rememberKey;
-  const file = h('input', { type: 'file', accept: '.pem,.key,.txt', onChange: async (ev) => { const f = ev.target.files[0]; if (f) pem.value = await f.text(); } });
-  root.append(
-    card('Connect your Kalshi account', h('div', { class: 'stack' },
-      note('Optional. Market data and Paper trading need no account. A key is only needed to see your real balance and positions or place real orders. Your key is read in this browser and only used to sign requests — it is never uploaded anywhere.'),
-      help('How do I get an API key?', h('p', null, '1. Log in at kalshi.com → Account & security → API Keys → Create Key.'), h('p', null, '2. Copy the Key ID and download the private key (.pem) — Kalshi shows it once.'), h('p', null, '3. Paste both below. Tip: first create a key on the Kalshi demo site (demo.kalshi.co) and choose "Kalshi demo" to practice with fake money through the real order flow.')),
-      h('div', { class: 'form' }, field('Environment', envSel), field('API key ID', keyId)),
-      field('Private key (PEM)', pem), h('div', { class: 'rowx' }, h('span', { class: 'muted' }, 'or upload the file:'), file),
-      toggle(remember, (v) => { remember = v; }, 'Remember key on this device (stored in this browser — less safe on shared computers)'),
-      h('div', { class: 'rowx' },
-        btn('Save & connect', async () => {
-          try { await real.setSigner(keyId.value.trim(), pem.value); s.keyId = keyId.value.trim(); s.rememberKey = remember; saveStoredKey(remember ? pem.value : ''); A.save(); paintStatus(); toast('Key loaded. Testing connection…', 'good'); test(); } catch (er) { toast(er.message || String(er), 'bad'); }
-        }, { kind: 'primary', ico: 'link' }),
-        btn('Test connection', test, { ico: 'shield' }),
-        btn('Forget key', async () => { await real.setSigner('', ''); pem.value = ''; keyId.value = ''; s.keyId = ''; saveStoredKey(''); A.save(); paintStatus(); diag.replaceChildren(); })),
-      status, diag,
-      help('Browser says "failed to fetch" / CORS error?', h('p', null, 'Kalshi market data works directly from a browser. If authenticated calls are blocked, deploy worker/cors-proxy.js to a free Cloudflare Worker and paste its URL in Advanced settings → CORS proxy. The proxy only forwards requests; your key never reaches it.')))));
-  async function test() {
-    diag.replaceChildren(h('p', { class: 'muted' }, 'Testing…'));
-    const r = await real.diagnostics();
-    diag.replaceChildren(table('diag', [{ k: 'ok', label: '', hideLabel: true, r: (x) => h('span', { class: x.ok === true ? 'dot-ok' : x.ok === false ? 'dot-bad' : 'dot-na' }) }, { k: 'name', label: 'Check' }, { k: 'ms', label: 'ms', align: 'r' }, { k: 'detail', label: 'Result', wide: true, r: (x) => h('span', { class: x.ok === false ? 'neg' : 'muted' }, x.detail) }], r));
-  }
-  return { el: root };
-}
-
-// ------------------------------------------------------------------ Settings = connect + advanced
-export function settingsPage(A) {
-  const adv = advancedSettings({ ...A, engine: A.real, s: A.real.s });
-  adv.el.firstElementChild?.remove(); // old raw credentials card — replaced by the Connect wizard
-  const c = connect(A);
-  return { el: h('div', { class: 'stack' }, c.el, h('div', { class: 'stack' }, adv.el)), update: null };
-}
 
 // ------------------------------------------------------------------ tabbed pages
 function tabPage(id, items) {

@@ -2,6 +2,7 @@
 // Nothing here is invented: every sentence is a template over fields the prediction carried (features, prices, fees).
 
 import { isNum } from './util.js';
+import { sourcesFor } from './provenance.js';
 
 const pct = (x) => (isNum(x) ? Math.round(x * 100) + '%' : '—');
 const cents = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
@@ -18,8 +19,10 @@ export function dataLines(c) {
       if (f.src) lines.push(`Data: ${String(f.src).replace(/\(\d+\)/g, '').split('+').join(', ')} via Open-Meteo / NWS.`);
       return lines;
     }
+    case 'rain':
+      return [`Rain on ${f.date} in ${f.city}: ${f.wet} of ${f.members} weather-model runs (GFS, ECMWF, ICON ensembles) put the day's total at ${f.thr}" or more. The raw ensemble share is treated as over-confident and blended with the market price.`];
     case 'crypto':
-      return [`${f.coin} is ${usd(f.spot)} right now (${f.src || 'Coinbase'}) with ${f.hoursLeft}h left; recent volatility is about ${isNum(f.annVol) ? Math.round(f.annVol * 100) : '—'}% a year. This market needs the price ${Number.isFinite(f.lo) && Number.isFinite(f.hi) ? `between ${usd(f.lo)} and ${usd(f.hi)}` : Number.isFinite(f.lo) ? `above ${usd(f.lo)}` : `below ${usd(f.hi)}`}.`];
+      return [`${f.coin} is ${usd(f.spot)} right now (${f.src || 'Coinbase'}) with ${f.hoursLeft}h left; volatility used is about ${isNum(f.annVol) ? Math.round(f.annVol * 100) : '—'}% a year${isNum(f.impliedVol) ? ` (options market expects ${Math.round(f.impliedVol * 100)}%, recent trading ${Math.round(f.realisedVol * 100)}%)` : ''}. This market needs the price ${Number.isFinite(f.lo) && Number.isFinite(f.hi) ? `between ${usd(f.lo)} and ${usd(f.hi)}` : Number.isFinite(f.lo) ? `above ${usd(f.lo)}` : `below ${usd(f.hi)}`}.`];
     case 'sports':
       return [`${f.game} (${f.league}) — ${f.state === 'in' ? 'live' : f.state === 'post' ? 'final' : 'not started'}, score ${f.score}${f.detail ? `, ${f.detail}` : ''}. Win chance comes from the score, time left and pre-game odds (${f.prior || 'default'}) via ESPN.`];
     case 'calibration':
@@ -48,6 +51,6 @@ export function buildWhy(c, { avg, fee, count } = {}) {
     headline: ex.headline, text: ex.lines.join(' '),
     modelWinProb: c.pSide, modelYes: c.p, modelRaw: c.pRaw, marketMid: c.q, bid: c.bid, ask: c.ask,
     price: avg ?? c.price, feePerContract: isNum(fee) && count ? fee / count : c.fee1, edgePoint: c.evPoint, edgeSafe: c.evCons,
-    family: c.family, features: c.features || {}, note: c.note || '',
+    family: c.family, features: c.features || {}, note: c.note || '', sources: sourcesFor(c).map((x) => ({ role: x.role, name: x.name, url: x.url, used: x.used })),
   };
 }

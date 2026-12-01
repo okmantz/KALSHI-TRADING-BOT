@@ -11,10 +11,11 @@ export class RiskManager {
     this.getSettings = getSettings;
     this.kill = { on: false, reason: '', ts: 0 };
     this.dayHalt = { day: '', on: false, reason: '' };
+    this.pause = { until: 0, reason: '' }; // temporary cool-off after a losing streak (not a kill switch)
   }
 
   trip(reason) { if (!this.kill.on) this.kill = { on: true, reason, ts: Date.now() }; }
-  reset() { this.kill = { on: false, reason: '', ts: 0 }; this.dayHalt = { day: '', on: false, reason: '' }; }
+  reset() { this.kill = { on: false, reason: '', ts: 0 }; this.dayHalt = { day: '', on: false, reason: '' }; this.pause = { until: 0, reason: '' }; }
 
   /** system-level checks; call every cycle with a ledger snapshot */
   checkSystem(snap) {
@@ -29,14 +30,37 @@ export class RiskManager {
     }
     if (this.kill.on) return { ok: false, reason: 'KILL SWITCH: ' + this.kill.reason };
     if (this.dayHalt.on) return { ok: false, reason: this.dayHalt.reason };
+    if (this.pause.until > Date.now()) return { ok: false, reason: this.pause.reason };
     return { ok: true };
+  }
+
+  /** closed trades (oldest→newest). N losses in a row → stand down for a while: a cold streak is when overconfident models hurt most */
+  noteTrades(rows, now = Date.now()) {
+    const r = this.getSettings().risk;
+    const N = r.streakPause ?? 0;
+    if (!N || this.pause.until > now || rows.length < N) return;
+    const tail = rows.slice(-N);
+    if (tail.every((t) => t.pnl < 0) && tail[tail.length - 1].closedAt > (this._streakSeen || 0)) {
+      this._streakSeen = tail[tail.length - 1].closedAt;
+      const mins = r.streakPauseMin ?? 60;
+      this.pause = { until: now + mins * 60_000, reason: `cooling off ${mins} min after ${N} losing trades in a row` };
+    }
+  }
+
+  /** drawdown throttle: the deeper the hole, the smaller the bets (1 at the peak → `floor` as we approach the kill line) */
+  throttle(snap) {
+    const r = this.getSettings().risk;
+    const k = r.ddThrottle ?? 0;
+    if (!k || !(snap.peak > 0)) return 1;
+    const dd = Math.max(0, (snap.peak - snap.equity) / snap.peak);
+    return Math.min(1, Math.max(r.ddThrottleFloor ?? 0.25, 1 - k * (dd / Math.max(r.maxDrawdownPct, 1e-6))));
   }
 
   /**
    * Size an order for a candidate. cand: { side, price, fee1, lcb, ticker, event, category }.
    * snap: ledger snapshot. Returns { count, stake, reasons }.
    */
-  size(cand, snap, { maxCountBook = Infinity } = {}) {
+  size(cand, snap, { maxCountBook = Infinity, mult = 1 } = {}) {
     const s = this.getSettings();
     const r = s.risk;
     const reasons = [];
@@ -44,11 +68,15 @@ export class RiskManager {
     const cost = cand.price + cand.fee1;
     let stake = kellyStake({ lcb: cand.lcb, cost, bankroll, fraction: r.kellyFraction });
     if (stake <= 0) reasons.push('Kelly stake ≤ 0');
+    const thr = this.throttle(snap);
+    stake *= mult * thr; // evidence multiplier (niche.js) × drawdown throttle
+    if (mult <= 0) reasons.push('this model has not beaten the market yet — sized to zero');
     const caps = [
       ['per-trade cap', r.maxTradePct * bankroll],
       ['order $ cap', r.maxOrderUsd],
       ['market cap', r.maxMarketPct * bankroll - (snap.exposure.byTicker[cand.ticker] || 0)],
       ['event cap', r.maxEventPct * bankroll - (snap.exposure.byEvent[cand.event] || 0)],
+      ...(cand.cluster && r.maxClusterPct ? [['correlated-group cap', r.maxClusterPct * bankroll - ((snap.exposure.byCluster || {})[cand.cluster] || 0)]] : []),
       ['category cap', r.maxCategoryPct * bankroll - (snap.exposure.byCategory[cand.category] || 0)],
       ['total exposure cap', r.maxTotalPct * bankroll - snap.exposure.total],
       ['cash', snap.cash],

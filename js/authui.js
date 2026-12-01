@@ -1,0 +1,65 @@
+// authui.js — the sign-in / create-account screen. Resolves with { session } (signed in) or { guest: true }.
+import { h, icon } from './ui.js';
+import { passwordStrength, validEmail } from './accounts.js';
+
+export const logoSvg = '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22l7-8 5 4 10-12"/><path d="M21 6h6v6" /></svg>';
+
+export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
+  return new Promise((resolve) => {
+    let mode = accounts.hasAccounts() ? 'in' : 'up';
+    const root = h('div', { class: 'auth' });
+    const finish = (r) => { root.classList.add('leaving'); setTimeout(() => { root.remove(); resolve(r); }, 220); };
+
+    function paint() {
+      const err = h('div', { class: 'autherr', role: 'alert', 'aria-live': 'polite' });
+      const email = h('input', { type: 'email', autocomplete: 'username', placeholder: 'you@example.com', required: true, inputmode: 'email', autocapitalize: 'off', spellcheck: 'false' });
+      const pw = h('input', { type: 'password', autocomplete: mode === 'up' ? 'new-password' : 'current-password', placeholder: mode === 'up' ? 'At least 10 characters' : 'Your password', required: true });
+      const pw2 = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'Repeat password' });
+      const meter = h('div', { class: 'meter' }, h('i'), h('i'), h('i'), h('i'));
+      const mlabel = h('small', { class: 'mlabel' }, '');
+      let remember = false;
+      const eye = h('button', { type: 'button', class: 'eye', 'aria-label': 'Show password', onClick: () => { const show = pw.type === 'password'; pw.type = show ? 'text' : 'password'; if (mode === 'up') pw2.type = pw.type; eye.replaceChildren(icon(show ? 'eyeoff' : 'eye', 18)); } }, icon('eye', 18));
+      pw.addEventListener('input', () => {
+        if (mode !== 'up') return;
+        const st = passwordStrength(pw.value);
+        [...meter.children].forEach((b, i) => { b.className = pw.value && i < st.score ? 's' + st.score : ''; });
+        mlabel.textContent = pw.value ? `${st.label}${st.hints.length ? ' — ' + st.hints.join(' · ') : ''}` : '';
+      });
+      const submit = h('button', { class: 'btn primary lg', type: 'submit' }, mode === 'up' ? 'Create account' : 'Sign in');
+      const form = h('form', { class: 'authform', onSubmit: async (ev) => {
+        ev.preventDefault(); err.textContent = '';
+        if (!validEmail(email.value)) { err.textContent = 'Enter a valid email address.'; return email.focus(); }
+        if (mode === 'up' && pw.value !== pw2.value) { err.textContent = 'The two passwords do not match.'; return pw2.focus(); }
+        submit.disabled = true; submit.classList.add('busy');
+        try {
+          const session = mode === 'up' ? await accounts.create(email.value, pw.value, { adoptLegacy: hasLegacy }) : await accounts.signIn(email.value, pw.value, { remember });
+          finish({ session, fresh: mode === 'up' });
+        } catch (e) { err.textContent = e.message || String(e); submit.disabled = false; submit.classList.remove('busy'); }
+      } },
+      h('label', { class: 'f' }, 'Email', email),
+      h('label', { class: 'f' }, 'Password', h('div', { class: 'pwwrap' }, pw, eye), mode === 'up' ? h('div', { class: 'strength' }, meter, mlabel) : null),
+      mode === 'up' ? h('label', { class: 'f' }, 'Confirm password', pw2) : null,
+      mode === 'in' ? h('label', { class: 'chk' }, h('input', { type: 'checkbox', onChange: (e) => { remember = e.target.checked; } }), 'Keep me signed in on this device') : null,
+      err, submit);
+
+      const restore = h('label', { class: 'linkbtn' }, 'Restore from a backup file', h('input', { type: 'file', accept: '.json,application/json', hidden: true, onChange: async (ev) => {
+        const f = ev.target.files[0]; if (!f) return;
+        try { await accounts.importAccount(await f.text()); mode = 'in'; paint(); root.querySelector('.autherr').textContent = 'Backup restored — sign in with that account\'s password.'; } catch (e) { root.querySelector('.autherr').textContent = e.message; }
+      } }));
+
+      root.replaceChildren(h('div', { class: 'authbg' }), h('div', { class: 'authcard' },
+        h('div', { class: 'authbrand' }, h('span', { class: 'logo', html: logoSvg }), h('div', null, h('b', null, 'Kalshi Quant'), h('small', null, 'Prediction-market engine'))),
+        h('h1', null, mode === 'up' ? 'Create your account' : 'Welcome back'),
+        h('p', { class: 'lead' }, mode === 'up' ? 'Your account lives on this device. Your Kalshi key is locked inside it with your password — nobody else, including us, can read it.' : 'Sign in to open your bot, settings and Kalshi connection.'),
+        h('div', { class: 'seg authseg' }, [['in', 'Sign in'], ['up', 'Create account']].map(([m, l]) => h('button', { type: 'button', class: mode === m ? 'on' : '', onClick: () => { mode = m; paint(); } }, l))),
+        form,
+        h('div', { class: 'authfoot' },
+          canGuest ? h('button', { type: 'button', class: 'linkbtn', onClick: () => finish({ guest: true }) }, 'Explore without an account (demo & paper only)') : null,
+          restore),
+        h('p', { class: 'authfine' }, icon('lock', 14), 'Encrypted on this device with AES-256. A forgotten password cannot be recovered — you would simply create a new Kalshi key.')));
+      setTimeout(() => email.focus(), 60);
+    }
+    paint();
+    document.body.append(root);
+  });
+}

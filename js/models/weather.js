@@ -33,6 +33,42 @@ export const CITIES = {
   DAL: { name: 'Dallas', lat: 32.8998, lon: -97.0403, station: 'KDFW', tz: 'America/Chicago', verified: false, codes: ['DAL', 'DFW'], words: ['dallas'] },
 };
 
+/**
+ * Kalshi settles each temperature market on ONE named NWS station, and the same city often has several airports
+ * (Chicago: Midway vs O'Hare; New York: Central Park vs LaGuardia vs JFK). Trading the wrong station is a guaranteed bias,
+ * so every market's own rules text is checked: it must name the station we model (match), must not name a different one
+ * (mismatch → research only), and if it names neither we fall back to the city's `verified` flag (unknown).
+ */
+const STATION_WORDS = {
+  NYC: { yes: ['central park', 'knyc'], no: ['laguardia', 'la guardia', 'kjfk', 'jfk', 'klga'] },
+  CHI: { yes: ['midway', 'kmdw'], no: ["o'hare", 'ohare', 'kord'] },
+  MIA: { yes: ['miami international', 'kmia'], no: ['opa-locka', 'fort lauderdale'] },
+  AUS: { yes: ['bergstrom', 'kaus'], no: [] },
+  LAX: { yes: ['los angeles international', 'klax', 'lax'], no: ['downtown los angeles', 'burbank', 'long beach'] },
+  DEN: { yes: ['denver international', 'kden'], no: ['centennial', 'boulder'] },
+  PHIL: { yes: ['philadelphia international', 'kphl'], no: [] },
+  HOU: { yes: ['hobby', 'khou'], no: ['bush intercontinental', 'kiah'] },
+  DC: { yes: ['reagan', 'kdca'], no: ['dulles', 'kiad', 'baltimore'] },
+  ATL: { yes: ['hartsfield', 'katl'], no: [] },
+  BOS: { yes: ['logan', 'kbos'], no: [] },
+  SEA: { yes: ['seattle-tacoma', 'sea-tac', 'ksea'], no: ['boeing field'] },
+  SFO: { yes: ['san francisco international', 'ksfo'], no: ['downtown san francisco', 'oakland'] },
+  LV: { yes: ['harry reid', 'mccarran', 'klas'], no: [] },
+  PHX: { yes: ['sky harbor', 'kphx'], no: [] },
+  NOLA: { yes: ['armstrong', 'kmsy'], no: [] },
+  OKC: { yes: ['will rogers', 'kokc'], no: [] },
+  SATX: { yes: ['san antonio international', 'ksat'], no: [] },
+  MSP: { yes: ['minneapolis', 'st. paul', 'kmsp'], no: [] },
+  DAL: { yes: ['dallas/fort worth', 'dallas-fort worth', 'dfw', 'kdfw'], no: ['love field', 'kdal'] },
+};
+export function stationCheck(m, city) {
+  const w = STATION_WORDS[city.key] || { yes: [city.station.toLowerCase()], no: [] };
+  const t = ` ${m.rules || ''} ${m.subtitle || ''} ${m.title || ''} `.toLowerCase();
+  if (w.no.some((x) => t.includes(x))) return 'mismatch';
+  if (w.yes.some((x) => t.includes(x))) return 'match';
+  return 'unknown';
+}
+
 export function findCity(m) {
   const code = (m.series || '').toUpperCase().replace(/^KX(HIGH|LOW)T?/, '');
   for (const [k, c] of Object.entries(CITIES)) if (c.codes.includes(code)) return { key: k, ...c };
@@ -151,10 +187,11 @@ export async function predictWeather(m, cls, ctx) {
   const variants = [];
   for (const sg of [0.75, 1.4]) for (const sh of [-0.8, 0.8]) variants.push(probRange(intCdf(fcUse, sigma * sg, bias + sh, dir), range));
   const se = Math.max(0.02, (Math.max(p, ...variants) - Math.min(p, ...variants)) / 3);
-  const tradeable = city.verified || ctx.settings.weather.allowUnverifiedStations;
+  const sc = stationCheck(m, city);
+  const tradeable = sc !== 'mismatch' && (sc === 'match' || city.verified || ctx.settings.weather.allowUnverifiedStations);
   return {
     family: 'weather', p, se, tradeable,
-    note: tradeable ? '' : `Station for ${city.name} not verified against Kalshi rules — research only`,
-    features: { city: city.key, date, dir, lead: fc.lead, ensMean: +fc.mu.toFixed(2), ensSd: +(fc.spread || 0).toFixed(2), sigma: +sigma.toFixed(2), bias, calibrated, obs: fc.obsInt, src: fc.sources.join('+') },
+    note: tradeable ? '' : sc === 'mismatch' ? `This market's rules name a different station than the one we model for ${city.name} — research only` : `Station for ${city.name} not confirmed by this market's rules — research only`,
+    features: { city: city.key, date, dir, lead: fc.lead, ensMean: +fc.mu.toFixed(2), ensSd: +(fc.spread || 0).toFixed(2), sigma: +sigma.toFixed(2), bias, calibrated, obs: fc.obsInt, src: fc.sources.join('+'), station: city.station, stationCheck: sc, lat: city.lat, lon: city.lon },
   };
 }

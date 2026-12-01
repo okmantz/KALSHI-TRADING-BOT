@@ -1,0 +1,162 @@
+// manual.js — the user manual, written once. The in-app Guide renders it; `npm run manual` writes docs/USER-MANUAL.md from it
+// (a test fails if the file is out of date). Numbers in the style table come straight from PRESETS so they cannot drift.
+import { PRESETS } from './config.js';
+
+const pc = (x, d = 0) => (x * 100).toFixed(d) + '%';
+const P = PRESETS;
+const row = (label, f) => [label, f(P.safe), f(P.balanced), f(P.active)];
+
+export const MANUAL = [
+  { id: 'what', title: 'What this app is', blocks: [
+    { t: 'p', x: 'Kalshi Quant is a trading assistant for Kalshi, the US-regulated prediction market. It scans open markets, prices each one with its own models (weather forecasts, crypto prices and volatility, live sports data), compares that price with what Kalshi is asking, and bets only when the model says the market is wrong by enough to cover fees and uncertainty.' },
+    { t: 'p', x: 'It runs three ways: **Demo** (a simulated exchange, no account needed), **Paper** (real Kalshi prices, simulated money) and **Live** (real orders on your Kalshi account).' },
+    { t: 'warn', x: 'Trading can lose money. Nothing in this app guarantees or implies a profit. Demo results come from a simulator and prove only that the machinery works. The honest test is Paper mode on real markets — the app keeps score of its own accuracy so you can judge it.' },
+  ] },
+  { id: 'quick', title: 'Quick start (10 minutes)', blocks: [
+    { t: 'ol', items: [
+      '**Try the demo.** On the first screen choose "Explore without an account" → "Try the demo". Press Start and watch it find and take simulated trades.',
+      '**Create your account.** Email + password. Everything is stored encrypted on your device.',
+      '**Connect Kalshi.** Settings → Account → Connect Kalshi. Start with a **practice** account (Kalshi Demo) — the wizard walks you through every click.',
+      '**Pick a style.** Safe, Balanced or Active (see below). Balanced is a good start.',
+      '**Run in Paper mode for a while.** Let it collect results. The Strategies and Sources pages show how accurate each model has been.',
+      '**Go live only when you are ready.** Practice money first, then real money with a small per-order cap.',
+    ] },
+  ] },
+  { id: 'account', title: 'Your account', blocks: [
+    { t: 'p', x: 'There is no company server. Your account is a locked vault on this device: your password is stretched with PBKDF2 (600,000 rounds) into an AES-256 key that encrypts your Kalshi key. The password itself is never stored.' },
+    { t: 'ul', items: [
+      '**Forgot your password?** It cannot be recovered. Create a new account and a new Kalshi key (delete the old key on Kalshi).',
+      '**Another device?** Settings → Account → Download account backup, then "Restore from a backup file" on the sign-in screen of the new device. The backup is still encrypted by your password.',
+      '**Shared computer?** Do not tick "Keep me signed in", and sign out when finished.',
+    ] },
+  ] },
+  { id: 'connect', title: 'Connecting your Kalshi account', blocks: [
+    { t: 'p', x: 'The bot talks to Kalshi with an **API key**: a Key ID plus a private key file (.pem). It can place and cancel orders and read your balance. It cannot withdraw money.' },
+    { t: 'ol', items: [
+      'Settings → Account → **Connect Kalshi**.',
+      'Choose **Practice** (kalshi demo site, fake money) or **Real money**. The two are separate logins with separate keys.',
+      'On Kalshi: Account → API Keys → Create new key. Download the .pem file straight away — Kalshi shows it once.',
+      'Drop the .pem file in the wizard and paste the Key ID.',
+      'The wizard tests the connection (your balance, open positions, clock). On practice accounts it can also send and cancel a 1¢ test order so you see ordering really works.',
+    ] },
+    { t: 'tip', x: 'Always start on the practice account. If the test order succeeds there, the same code path places real orders on a real account.' },
+  ] },
+  { id: 'styles', title: 'Safe, Balanced and Active', blocks: [
+    { t: 'p', x: 'One choice sets dozens of limits. You can still fine-tune each one in Settings.' },
+    { t: 'table', head: ['', 'Safe', 'Balanced', 'Active'], rows: [
+      row('Bets only if model win chance ≥', (p) => pc(p.edge.minWinProb)),
+      row('Minimum edge after fees', (p) => (p.edge.minEdge * 100).toFixed(0) + '¢'),
+      row('Share of the "ideal" bet used (Kelly)', (p) => pc(p.risk.kellyFraction)),
+      row('Largest single bet', (p) => pc(p.risk.maxTradePct, 1) + ' of balance'),
+      row('Most in one weather day / coin / game', (p) => pc(p.risk.maxClusterPct)),
+      row('Most money at risk at once', (p) => pc(p.risk.maxTotalPct)),
+      row('Daily loss limit', (p) => pc(p.risk.dailyLossPct)),
+      row('Kill-switch drawdown', (p) => pc(p.risk.maxDrawdownPct)),
+      row('Pauses after losing trades in a row', (p) => String(p.risk.streakPause)),
+      row('Size for a not-yet-proven strategy', (p) => pc(p.niche.probationMult) + ' of normal'),
+    ] },
+    { t: 'p', x: '**Which one?** Safe if protecting your balance matters most and you accept fewer trades. Balanced for most people. Active only if you are comfortable with large swings — it takes lower-probability bets and bigger positions.' },
+  ] },
+  { id: 'markets', title: 'What the bot trades', blocks: [
+    { t: 'table', head: ['Market', 'How it is priced', 'Data sources'], rows: [
+      ['Daily high / low temperature', 'Share of ~100 forecast-model runs landing in each bracket, corrected for each city\'s known forecast bias, then locked in by readings already taken today.', 'Open-Meteo ensembles (GFS, ECMWF, ICON), NWS forecast and station observations, Kalshi settled results'],
+      ['Will it rain?', 'Share of model runs whose rainfall total reaches the threshold, widened because raw rain forecasts are over-confident.', 'Open-Meteo precipitation ensembles, NWS'],
+      ['Bitcoin & Ethereum price ranges', 'Probability the price finishes above/below a level, from current price, recent volatility and what the options market expects.', 'Coinbase, Kraken, Deribit volatility index'],
+      ['Sports games', 'Live score + clock win probability; before the game, the average of sportsbook prices with their margin removed.', 'ESPN, The Odds API (optional free key)'],
+      ['Mispriced price bands', 'Patterns in Kalshi\'s own settled history that held up out-of-sample.', 'Kalshi history (Strategy Lab)'],
+      ['Arbitrage', 'Sets of outcomes whose combined price is below what they must pay.', 'Kalshi order books'],
+    ] },
+    { t: 'p', x: 'Every market is only traded if its rules text matches what the model measures (for example, the exact weather station). If the rules name a different station, the bot skips it.' },
+  ] },
+  { id: 'decide', title: 'How the bot decides', blocks: [
+    { t: 'ol', items: [
+      '**Price it.** Models turn data into a probability and a standard error.',
+      '**Shrink toward the market.** The market price carries information. The bot blends its own number with the market price, leaning on itself only as much as it has earned.',
+      '**Demand a safety margin.** It uses a conservative lower bound on its edge, subtracts fees, and requires the result to clear your minimum edge and minimum win chance.',
+      '**Size it.** A fraction of the Kelly bet, capped per trade, per market, per event, per category and per "cluster" (all temperature and rain bets for one city-day move together, so they share one cap).',
+      '**Scale by evidence (Edge Map).** Each strategy is "On probation" (small size) until it has enough settled predictions, "Developing" while its record is positive, "Proven" once it beats the market with statistical significance, and "Blocked" (zero size) if it is no better than the market price.',
+      '**Throttle on losses.** The deeper the drawdown, the smaller the bets. A losing streak pauses trading. A daily loss limit and a drawdown kill switch stop everything.',
+    ] },
+    { t: 'tip', x: 'In Live mode a strategy that has not yet passed the statistical gate trades on a **proving ground**: simulated trades at real prices that build its track record. Real orders start only once it passes. This is why a brand-new live account may place no real orders for a while — by design.' },
+  ] },
+  { id: 'live', title: 'Going live, safely', blocks: [
+    { t: 'ul', items: [
+      'Pick **Live** mode, then press **ARM** on the Trades page. Until armed, no order is ever sent.',
+      'Set **Max dollars per order** (Settings → Risk limits). It is an absolute cap — nothing larger is ever sent.',
+      'A **daily deployment cap** limits how much new money the bot can commit in one day.',
+      'The bot refuses to trade while Kalshi reports the exchange paused, or if your computer clock is more than 25 seconds off (Kalshi would reject the orders anyway).',
+      'It reconciles with your real Kalshi balance and positions every few minutes, so what you see matches your account.',
+      'The **kill switch** stops trading, cancels every resting order and stays tripped (even after a restart) until you reset it.',
+    ] },
+    { t: 'warn', x: 'Start with an amount you can afford to lose entirely. Raise it only after weeks of results you understand.' },
+  ] },
+  { id: 'always', title: 'Running 24/7 while you are away', blocks: [
+    { t: 'p', x: 'A browser tab only trades while it is open and the computer is awake. For true 24/7 trading run the **headless runner** on an always-on machine. It uses the same engine, with no browser.' },
+    { t: 'ol', items: [
+      'Get the project onto a small always-on computer: a cheap cloud server (about $5/month), a Raspberry Pi or a spare PC. Node.js 20.12 or newer is required.',
+      'Run `npm run setup`. It asks for your Key ID, key file, style and mode, saves a private `.env` file, and tests the connection.',
+      'Start it: `npm run bot`. To keep it running and restart after reboots, use Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.service`) or pm2 (`deploy/pm2.config.cjs`).',
+      'Paste a Discord, Slack or ntfy.sh address into `KQE_WEBHOOK_URL` to get phone alerts for trades, errors, and the kill switch.',
+      'Set `KQE_STATUS_PORT` to check health at `/healthz`, or the full status at `/status` with your token.',
+    ] },
+    { t: 'tip', x: 'For real-money trading the runner needs both `KQE_MODE=live` and `KQE_ARM_LIVE=I_UNDERSTAND`. Leave the second line out and it only watches.' },
+  ] },
+  { id: 'screens', title: 'Reading the screens', blocks: [
+    { t: 'ul', items: [
+      '**Home** — your balance, today\'s result, best opportunities, safety gate and data-feed health.',
+      '**Markets** — everything the bot has priced, with the reason it is or is not tradeable.',
+      '**Trades** — open positions, history, and the ARM / kill-switch controls. Tap any trade to see why it was taken.',
+      '**Strategies** — each bot\'s accuracy against the market, the Edge Map, the Strategy Lab and backtests.',
+      '**Sources** — where every number comes from, with links you can open, and whether each feed is working right now.',
+      '**Settings** — account, Kalshi connection, style, risk, scanning, execution, backup.',
+    ] },
+  ] },
+  { id: 'trouble', title: 'Troubleshooting', blocks: [
+    { t: 'table', head: ['Problem', 'What to do'], rows: [
+      ['"Kalshi rejected the key"', 'The Key ID and private key must be from the same key, created on the same site (practice vs real) as the account type you chose.'],
+      ['"Failed to fetch" / network error', 'The browser could not reach Kalshi or a data feed. Try another network. If only signed requests fail, add a free CORS helper: deploy `worker/cors-proxy.js` to a Cloudflare Worker and paste its address in Settings → Connection.'],
+      ['"Clock is off"', 'Turn on automatic time on your computer. Kalshi rejects requests more than 30 seconds out.'],
+      ['It is not placing any real orders', 'Normal at first: strategies must pass the statistical gate (Home → Safety gate). Until then they trade on the paper proving ground. Also check: Live mode, ARMED, auto-trade on, kill switch clear, exchange open.'],
+      ['It placed fewer trades than I expected', 'Safe is deliberately selective. Open Markets to see the reason each market was skipped, or use the Coach button → "Why isn\'t it trading?".'],
+      ['Kill switch tripped', 'The reason is shown on the Trades page. Read it, then reset it when you are comfortable.'],
+    ] },
+  ] },
+  { id: 'glossary', title: 'Glossary', blocks: [
+    { t: 'table', head: ['Term', 'Meaning'], rows: [
+      ['Edge', 'How much better the true chance is than the price you pay, after fees. Shown in cents per contract.'],
+      ['Kelly', 'A formula for the ideal bet size given your edge. The bot uses a fraction of it because estimates are imperfect.'],
+      ['Brier skill', 'Accuracy of a model\'s probabilities compared with the market\'s. Above zero means it beat the market price.'],
+      ['Drawdown', 'How far your balance has fallen from its highest point.'],
+      ['Cluster', 'Bets that win or lose together, such as every temperature bracket for one city on one day.'],
+      ['Maker / taker', 'Taker orders fill instantly and pay a higher fee. Maker orders wait at a price and pay less.'],
+      ['IOC', 'Immediate-or-cancel: fill what is available right now, cancel the rest.'],
+    ] },
+  ] },
+  { id: 'honest', title: 'Honest limits', blocks: [
+    { t: 'ul', items: [
+      'Prediction markets are competitive. A model that looks good on history can fail on new data; that is why the bot measures itself and starts small.',
+      'Forecast and price feeds are public and free; they can be late, wrong or down. The bot marks each feed\'s health and skips markets it cannot price.',
+      'This is research software, not financial advice. You are responsible for your account and for following the laws and Kalshi rules that apply to you.',
+    ] },
+  ] },
+];
+
+// ---------------------------------------------------------------- markdown (for docs/USER-MANUAL.md)
+const md = (s) => s; // content already uses **bold** and `code`
+export function manualMarkdown() {
+  const out = ['# Kalshi Quant — User Manual', '', '> Generated from `js/manual.js` by `npm run manual`. Edit that file, not this one. The same text is in the app under **Guide**.', ''];
+  out.push('## Contents', '', ...MANUAL.map((s, i) => `${i + 1}. [${s.title}](#${slug(s.title)})`), '');
+  for (const sec of MANUAL) {
+    out.push(`## ${sec.title}`, '');
+    for (const b of sec.blocks) {
+      if (b.t === 'p') out.push(md(b.x), '');
+      else if (b.t === 'ul') out.push(...b.items.map((x) => `- ${md(x)}`), '');
+      else if (b.t === 'ol') out.push(...b.items.map((x, i) => `${i + 1}. ${md(x)}`), '');
+      else if (b.t === 'tip') out.push(`> **Tip:** ${md(b.x)}`, '');
+      else if (b.t === 'warn') out.push(`> **Important:** ${md(b.x)}`, '');
+      else if (b.t === 'table') out.push(`| ${b.head.join(' | ')} |`, `| ${b.head.map(() => '---').join(' | ')} |`, ...b.rows.map((r) => `| ${r.map((c) => String(c).replace(/\|/g, '\\|')).join(' | ')} |`), '');
+    }
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+}
+export const slug = (t) => t.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim().replace(/ +/g, '-');

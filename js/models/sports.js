@@ -57,7 +57,7 @@ function priorMargin(g, L, sigmaTotal) {
   if (isNum(o.homeML) && isNum(o.awayML) && o.homeML !== 0 && o.awayML !== 0) {
     const imp = (ml) => (ml < 0 ? -ml / (-ml + 100) : 100 / (ml + 100));
     const ph = imp(o.homeML), pa = imp(o.awayML);
-    return { m: sigmaTotal * normInv(clamp(ph / (ph + pa), 0.01, 0.99)), src: 'ML' };
+    return { m: sigmaTotal * normInv(clamp(ph / (ph + pa), 0.01, 0.99)), src: o.consensus ? 'consensus' : 'ML' };
   }
   const mm = /([A-Z]{2,5})\s*([+-]?\d+(?:\.\d+)?)/.exec(o.details || '');
   if (mm) {
@@ -122,13 +122,34 @@ export function soccerProbs(g, scale = 1) {
   return { home: ph / s, draw: pd / s, away: pa / s, rem };
 }
 
+export const ODDS_KEYS = {
+  NBA: 'basketball_nba', WNBA: 'basketball_wnba', NCAAMB: 'basketball_ncaab', NCAAB: 'basketball_ncaab', NFL: 'americanfootball_nfl', NCAAF: 'americanfootball_ncaaf', NHL: 'icehockey_nhl', MLB: 'baseball_mlb',
+  EPL: 'soccer_epl', MLS: 'soccer_usa_mls', UCL: 'soccer_uefa_champs_league', LALIGA: 'soccer_spain_la_liga', BUNDESLIGA: 'soccer_germany_bundesliga', SERIEA: 'soccer_italy_serie_a', LIGUE1: 'soccer_france_ligue_one',
+};
+const mlFromP = (p) => { p = clamp(p, 0.01, 0.99); return p >= 0.5 ? -Math.round((100 * p) / (1 - p)) : Math.round((100 * (1 - p)) / p); };
+
+/** sportsbook consensus for this game (or null) — the single best free pregame predictor, so it replaces ESPN's one-book line */
+async function consensusFor(g, cls, ctx) {
+  const key = ctx.settings.sports.oddsApiKey, sk = ODDS_KEYS[cls.league];
+  if (!key || !sk) return null;
+  const evs = await ctx.sources.oddsConsensus(sk, key, ctx.settings.sports.oddsTtlMin || 20).catch(() => null);
+  if (!evs) return null;
+  const hit = (t, name) => tokens(t).some((tok) => norm(name).includes(tok) || tok.includes(norm(name)));
+  return evs.find((e) => hit(g.home, e.home) && hit(g.away, e.away)) || null;
+}
+
 export async function predictSports(m, cls, ctx) {
   const L = LEAGUES[cls.league];
   if (!L) return null;
   const games = await ctx.sources.espnScoreboard(L.path, L.q || '').catch(() => null);
   if (!games) return null;
-  const g = matchGame(m, games);
+  let g = matchGame(m, games);
   if (!g) return null;
+  const cons = await consensusFor(g, cls, ctx);
+  if (cons) {
+    const homeP = cons.drawP > 0 ? cons.homeP : cons.homeP / (cons.homeP + cons.awayP);
+    g = { ...g, odds: { ...g.odds, homeML: mlFromP(homeP), awayML: mlFromP(cons.drawP > 0 ? cons.awayP : 1 - homeP), consensus: cons } };
+  }
   const side = yesSide(m, g);
   if (!side) return null;
   const scale = ctx.settings.sports.sigmaScale;
@@ -137,6 +158,11 @@ export async function predictSports(m, cls, ctx) {
 
   if (L.kind === 'soccer') {
     const pr = soccerProbs(g, scale);
+    const c = g.odds.consensus;
+    if (c && g.state === 'pre') {
+      const pc = side === 'tie' ? c.drawP : side === 'home' ? c.homeP : c.awayP;
+      return { family: 'sports', p: clamp(pc, 0.01, 0.99), se: 0.035, tradeable: true, note: `pregame sportsbook consensus (${c.books} books)`, features: { ...feat, rem: pr.rem, prior: 'consensus', books: c.books } };
+    }
     const p = side === 'tie' ? pr.draw : side === 'home' ? pr.home : pr.away;
     if (g.state === 'pre' && !isNum(g.odds.homeML)) return { family: 'sports', p, se: 0.08, tradeable: false, note: 'soccer pregame prior only — research', features: { ...feat, rem: pr.rem } };
     return { family: 'sports', p, se: final ? 0.01 : 0.03 + 0.05 * Math.sqrt(pr.rem / 90), tradeable: g.state !== 'pre', note: '', features: { ...feat, rem: pr.rem } };
@@ -166,10 +192,11 @@ export async function predictSports(m, cls, ctx) {
 
   const preNoOdds = g.state === 'pre' && mm.priorSrc === 'home-adv';
   if (preNoOdds) se = Math.max(se, 0.07);
+  if (mm.priorSrc === 'consensus' && g.state === 'pre') se = Math.min(se, 0.035); // book consensus is well calibrated before the game starts
   return {
     family: 'sports', p: clamp(p, 0.001, 0.999), se,
     tradeable: !(g.state === 'pre' && se > 0.05),
     note: g.state === 'pre' ? `pregame (${mm.priorSrc})` : final ? 'game final — stale-quote candidate' : '',
-    features: { ...feat, rem: +mm.rem.toFixed(1), mu: +mm.mu.toFixed(2), s: +mm.s.toFixed(2), prior: mm.priorSrc },
+    features: { ...feat, rem: +mm.rem.toFixed(1), mu: +mm.mu.toFixed(2), s: +mm.s.toFixed(2), prior: mm.priorSrc, books: g.odds.consensus?.books },
   };
 }

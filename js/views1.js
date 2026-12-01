@@ -60,7 +60,7 @@ export function scanner(A) {
   const region = h('div');
   const arbRegion = h('div');
   const bar = h('div', { class: 'bar-row' },
-    h('label', { class: 'f' }, 'Model', h('select', { onChange: (e) => { F.family = e.target.value; render(); } }, ['all', 'weather', 'crypto', 'sports', 'calibration'].map((v) => h('option', { value: v, selected: F.family === v }, v)))),
+    h('label', { class: 'f' }, 'Model', h('select', { onChange: (e) => { F.family = e.target.value; render(); } }, ['all', 'weather', 'rain', 'crypto', 'sports', 'calibration'].map((v) => h('option', { value: v, selected: F.family === v }, v)))),
     h('label', { class: 'f' }, 'Show', h('select', { onChange: (e) => { F.status = e.target.value; render(); } }, [['actionable', 'ready + watch'], ['ready', 'ready only'], ['all', 'everything priced']].map(([v, l]) => h('option', { value: v, selected: F.status === v }, l)))),
     h('label', { class: 'f' }, 'Search', h('input', { value: F.q, placeholder: 'ticker / title', onInput: (e) => { F.q = e.target.value.toLowerCase(); render(); } })),
     h('span', { class: 'sp' }), btn('Scan now', () => A.engine.scanFull(), { kind: 'primary' }),
@@ -196,7 +196,7 @@ export function execution(A) {
         card('Circuit breakers', h('div', null,
           st.kill.on ? note(`KILL SWITCH TRIPPED: ${st.kill.reason}`, 'bad') : st.dayHalt.on ? note('Day halt: ' + st.dayHalt.reason, 'warn') : note('All breakers clear.', 'good'),
           h('div', { class: 'bars' }, meter('Daily loss', dayLoss, r.dailyLossPct), meter('Drawdown', dd, r.maxDrawdownPct), meter('Exposure', exp, r.maxTotalPct)),
-          h('div', { class: 'bar-row', style: { marginTop: '12px' } }, btn('Trip kill switch', () => { e.risk.trip('manual'); s.autoTrade = false; e.store.put('kv', 'kill', e.risk.kill); A.top(); renderStatus(); }, { kind: 'danger' }), btn('Reset kill switch', async () => { await e.resetKill(); renderStatus(); }, { disabled: !st.kill.on })))),
+          h('div', { class: 'bar-row', style: { marginTop: '12px' } }, btn('Trip kill switch', async () => { await e.killSwitch('manual'); A.top(); renderStatus(); }, { kind: 'danger' }), btn('Reset kill switch', async () => { await e.resetKill(); renderStatus(); }, { disabled: !st.kill.on })))),
       ),
       h('div', { class: 'grid g2', style: { marginTop: '14px' } },
         card('Statistical gate (live eligibility)', table('gate', [

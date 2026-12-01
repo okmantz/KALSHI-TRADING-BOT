@@ -10,7 +10,10 @@ import { reliabilityChart } from './ui.js';
 import { coachSteps, coachSearch, whyNoTrades, fmtK } from './coach.js';
 import { flattenTrade } from './trades.js';
 import { predictions, lab, backtest, analytics } from './views2.js';
-import { selftestView, connect } from './views3.js';
+import { selftestView } from './views3.js';
+import { connectCard } from './connect.js';
+import { accountCard } from './accountui.js';
+import { edgeMapView } from './datapages.js';
 import { FAM, famPill, pc, openTrade } from './pages.js';
 
 const getP = (o, p) => p.split('.').reduce((a, k) => a?.[k], o);
@@ -30,6 +33,8 @@ const pctFmt = (d = 0) => (v) => v.toFixed(d) + '%';
 export const STRATS = {
   weather: { icon: 'cloud', name: 'Weather', model: 'weather', fam: 'weather', blurb: 'Predicts the daily high/low temperature for major US cities from several professional weather-model forecasts (GFS, ECMWF, ICON) plus the National Weather Service, then bets when the market disagrees.', data: 'Open-Meteo ensembles · NWS forecast & live observations',
     tune: (A) => [slider(A, { label: 'Forecast caution', path: 'weather.sigmaMult', min: 0.6, max: 2, step: 0.05, fmt: (v) => v.toFixed(2) + '×', hint: 'Higher = assume forecasts are less accurate → fewer, safer weather bets.' }), toggle(!!A.engine.s.weather.allowUnverifiedStations, (v) => { A.engine.s.weather.allowUnverifiedStations = v; A.save(); A.engine.applySettings(); }, 'Also trade cities whose official weather station I have not verified (risky)')] },
+  rain: { icon: 'cloud', name: 'Rain', model: 'rain', fam: 'rain', blurb: 'Prices "will it rain?" markets from the share of ~100 professional weather-model runs that put measurable rain on the day, blended with the market price and scaled by how well it has actually scored.', data: 'Open-Meteo ensembles (GFS · ECMWF · ICON)',
+    tune: () => [note('Tradeable only when a market\'s own rules state the 0.01-inch measurable-rain definition. Otherwise it is tracked as research so it can earn trust first.')] },
   crypto: { icon: 'coin', name: 'Crypto', model: 'crypto', fam: 'crypto', blurb: 'Prices Bitcoin, Ethereum and other coin markets from the live price and recent volatility (with fat tails), and bets when the market price is out of line.', data: 'Coinbase / Kraken spot & candles',
     tune: (A) => [slider(A, { label: 'Volatility assumption', path: 'crypto.volMult', min: 0.6, max: 2, step: 0.05, fmt: (v) => v.toFixed(2) + '×', hint: 'Higher = expect bigger price swings → less certain, fewer bets.' }), slider(A, { label: 'Tail risk (lower = more crash/spike risk)', path: 'crypto.tailDof', min: 3, max: 10, step: 1, fmt: (v) => String(v) })] },
   sports: { icon: 'ball', name: 'Sports', model: 'sports', fam: 'sports', blurb: 'Tracks live scores and the clock for NBA, NFL, NHL, MLB, college and soccer, turns them into a win probability, and bets when Kalshi prices lag the scoreboard.', data: 'ESPN live scoreboard & odds',
@@ -119,6 +124,7 @@ function strategyOverview(A) {
 export function strategiesPage(A) {
   const items = [
     { id: 'over', label: 'My strategies', render: () => strategyOverview(A) },
+    { id: 'edge', label: 'Edge Map', render: () => edgeMapView(A) },
     { id: 'perf', label: 'Performance', render: () => analytics(A) },
     { id: 'models', label: 'Model accuracy', render: () => predictions(A) },
     { id: 'lab', label: 'Strategy Lab', render: () => lab(A) },
@@ -143,8 +149,9 @@ export function settingsPage(A) {
   const paintStyles = () => { const cur = detectPreset(s); styleCards.replaceChildren(...Object.entries(PRESETS).map(([k, p]) => h('button', { type: 'button', class: 'stylecard' + (cur === k ? ' on' : ''), onClick: () => { applyPreset(s, k); commit(); paintStyles(); toast(`${p.label} style applied`, 'good'); } }, h('b', null, p.label), h('small', null, p.blurb)))); };
   paintStyles();
   const sections = [
-    { id: 'account', title: 'Account & connection', ico: 'key', blurb: 'Optional. Demo and Paper never need an account.', rows: [
-      { label: 'connect kalshi account api key', kw: 'connect kalshi account api key id private key pem login real balance environment production demo', el: connect(A).el },
+    { id: 'account', title: 'Account & Kalshi', ico: 'key', blurb: 'Your sign-in and your Kalshi connection. Demo and Paper never need a Kalshi key.', rows: [
+      { label: 'your account sign in password backup', kw: 'your account sign in sign out password backup email delete guest', el: accountCard(A) },
+      { label: 'connect kalshi account api key', kw: 'connect kalshi account api key id private key pem login real balance environment production demo test order', el: connectCard(A) },
       srow('Paper money', 'Starting balance for simulated trading.', h('div', { class: 'rowx' }, num('paperBankroll', { min: 10, w: '130px' }), btn('Reset', async () => { if (confirm('Erase the paper account and start over?')) { await e.resetPaper(s.paperBankroll); toast('Paper account reset', 'good'); } }, { kind: 'sm' })), 'bankroll reset starting balance'),
       srow('CORS proxy (advanced)', 'Only if the browser blocks signed Kalshi requests.', h('input', { value: real.s.proxy || '', placeholder: 'https://your-worker.workers.dev', onChange: (ev) => { real.s.proxy = ev.target.value.trim(); A.save(); real.applySettings(); } }), 'proxy cors worker blocked failed fetch'),
     ] },
@@ -181,6 +188,10 @@ export function settingsPage(A) {
       srow('Sell early when overpriced by', 'Sell a bet early if the market pays this much above the bot\'s fair value.', sl({ label: 'Early-sell margin', path: 'exec.exitMargin', min: 1, max: 15, step: 0.5, scale: 100, fmt: (v) => v.toFixed(1) + '¢' }), 'exit sell early'),
       srow('Minimum hold time (seconds)', 'Stops the bot from flipping a bet on noise.', num('exec.minHoldSec', { min: 0, w: '110px' }), 'hold churn'),
       srow('Require statistical gate for live', 'A model must prove itself before real money. Keep on.', sw('edge.requireGate'), 'gate live safety'),
+    ] },
+    { id: 'alerts', title: 'Phone alerts', ico: 'bolt', blurb: 'Get a message when the bot trades, hits a problem or trips a safety stop.', rows: [
+      srow('Alert address', 'A Discord or Slack webhook, or an ntfy.sh topic address (free phone push: install the ntfy app and subscribe to your topic). Works while this page is open; for always-on alerts use the 24/7 runner.', h('input', { value: real.s.alerts?.webhookUrl || '', placeholder: 'https://ntfy.sh/your-secret-topic', autocomplete: 'off', spellcheck: 'false', onChange: (ev) => { real.s.alerts = { ...real.s.alerts, webhookUrl: ev.target.value.trim() }; A.notifier.url = real.s.alerts.webhookUrl; A.save(); } }), 'alerts notifications webhook discord slack ntfy phone push'),
+      srow('Send a test alert', '', btn('Send test', async () => { if (!A.notifier.url) return toast('Add an alert address first', 'bad'); A.notifier.push('info', 'Test alert — it works.'); await A.notifier.flush(); toast('Test sent (check your phone)', 'good'); }, { kind: 'sm', ico: 'bolt' }), 'test alert'),
     ] },
     { id: 'look', title: 'Appearance', ico: 'sun', blurb: '', rows: [srow('Theme', 'Dark or light.', btn(document.documentElement.dataset.theme === 'light' ? 'Switch to dark' : 'Switch to light', () => { A.theme(); A.nav('settings'); }, { kind: 'sm', ico: document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun' }), 'dark light theme night')] },
     { id: 'data', title: 'Data & backup', ico: 'download', blurb: '', rows: [

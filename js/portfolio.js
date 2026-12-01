@@ -34,7 +34,7 @@ export class Ledger {
     const key = `${ticker}|${side}`;
     const p = this.positions.get(key) || { ticker, side, count: 0, cost: 0, fees: 0, openedAt: ts, ...meta };
     p.count += count; p.cost += cost; p.fees += fee;
-    Object.assign(p, { event: meta.event ?? p.event, category: meta.category ?? p.category, family: meta.family ?? p.family, title: meta.title ?? p.title, closeMs: meta.closeMs ?? p.closeMs, p0: p.p0 ?? meta.p0, ev0: p.ev0 ?? meta.ev0, why: p.why ?? meta.why, basket: p.basket ?? meta.basket, mode: this.mode });
+    Object.assign(p, { event: meta.event ?? p.event, category: meta.category ?? p.category, family: meta.family ?? p.family, title: meta.title ?? p.title, closeMs: meta.closeMs ?? p.closeMs, p0: p.p0 ?? meta.p0, ev0: p.ev0 ?? meta.ev0, why: p.why ?? meta.why, basket: p.basket ?? meta.basket, cluster: p.cluster ?? meta.cluster, mode: this.mode });
     this.positions.set(key, p);
     const f = { id: uid('f'), ts, type: 'buy', ticker, side, count, price, fee, family: p.family, category: p.category };
     this.fills.push(f);
@@ -87,13 +87,14 @@ export class Ledger {
 
   snapshot(marketsByTicker = new Map(), now = Date.now()) {
     let mtm = 0;
-    const exposure = { total: 0, byEvent: {}, byCategory: {}, byTicker: {} };
+    const exposure = { total: 0, byEvent: {}, byCategory: {}, byTicker: {}, byCluster: {} };
     for (const p of this.positions.values()) {
       mtm += this.markValue(p, marketsByTicker.get(p.ticker));
       exposure.total += p.cost;
       exposure.byEvent[p.event] = (exposure.byEvent[p.event] || 0) + p.cost;
       exposure.byCategory[p.category] = (exposure.byCategory[p.category] || 0) + p.cost;
       exposure.byTicker[p.ticker] = (exposure.byTicker[p.ticker] || 0) + p.cost;
+      if (p.cluster) exposure.byCluster[p.cluster] = (exposure.byCluster[p.cluster] || 0) + p.cost;
     }
     const equity = this.cash + mtm;
     const k = dayKey(now);

@@ -51,7 +51,7 @@ export function gateStatus(family, preds, ledger, settings) {
   return { family, pass: reasons.length === 0, reasons, score: sc, paper };
 }
 
-export const FAMILIES = ['weather', 'crypto', 'sports', 'calibration'];
+export const FAMILIES = ['weather', 'rain', 'crypto', 'sports', 'calibration'];
 
 export function calibrationCurve(preds, bins = 10) {
   return reliability(preds.filter((x) => (x.result === 0 || x.result === 1) && isNum(x.p)).map((x) => ({ p: x.p, y: x.result })), bins);

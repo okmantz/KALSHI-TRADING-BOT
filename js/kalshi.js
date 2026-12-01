@@ -16,8 +16,10 @@ export class KalshiError extends Error {
 }
 
 export class KalshiClient {
-  constructor({ env = 'prod', proxy = '', signer = null, fetchImpl = null, rps = 8 } = {}) {
+  constructor({ env = 'prod', proxy = '', signer = null, fetchImpl = null, rps = 8, orderApi = 'auto' } = {}) {
     this.env = env;
+    this.orderApi = orderApi; // 'auto' (V2, fall back to legacy only if V2 does not exist) | 'v2' | 'legacy'
+    this.skewMs = null; // our clock minus Kalshi's, learned from the Date header when the host exposes it
     this.proxy = (proxy || '').replace(/\/+$/, '');
     this.signer = signer;
     this.fetch = fetchImpl || ((...a) => globalThis.fetch(...a));
@@ -57,12 +59,18 @@ export class KalshiClient {
         this.stats.errors++;
         this.stats.lastError = String(e);
         throw new KalshiError(
-          `Network/CORS failure calling ${new URL(url).host}. If this is a browser CORS block, deploy worker/cors-proxy.js and set it as Proxy URL in Settings. (${e})`,
+          `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' ? ' If this is a browser CORS block, deploy worker/cors-proxy.js and set it as the proxy URL in Settings.' : ' Check this machine\'s internet connection and that outbound HTTPS is allowed.'} (${e})`,
           0,
         );
       }
       this.stats.last = Date.now();
-      if (res.status === 429 && attempt < retries) { attempt++; await sleep(800 * attempt * attempt); continue; }
+      try { const d = Date.parse(res.headers?.get?.('date') || ''); if (Number.isFinite(d)) this.skewMs = Date.now() - d; } catch { /* header not exposed */ }
+      if (res.status === 429 && attempt < retries) {
+        attempt++;
+        const ra = Number(res.headers?.get?.('retry-after'));
+        await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra, 20) * 1000 : 800 * attempt * attempt);
+        continue;
+      }
       if (res.status >= 500 && attempt < 1) { attempt++; await sleep(600); continue; }
       const text = await res.text();
       let json = null;
@@ -118,13 +126,129 @@ export class KalshiClient {
     return this.get(path, { start_ts: startTs, end_ts: endTs, period_interval: period }).then((r) => r.candlesticks || []);
   }
 
+  // ----- exchange state (public) -----
+  /** { exchange_active, trading_active } — false means no orders can be matched right now */
+  exchangeStatus() { return this.get('/exchange/status'); }
+
   // ----- signed endpoints -----
   balance() { return this.get('/portfolio/balance', null, { auth: true }); }
-  positions() { return this.get('/portfolio/positions', { limit: 1000 }, { auth: true }); }
+  positions(params = {}) { return this.get('/portfolio/positions', { limit: 1000, ...params }, { auth: true }); }
+  /** every unsettled position, paged */
+  async positionsAll() {
+    const out = [];
+    let cursor = '';
+    for (let i = 0; i < 10; i++) {
+      const r = await this.positions({ cursor: cursor || undefined });
+      out.push(...normalizePositions(r));
+      cursor = r.cursor;
+      if (!cursor) break;
+    }
+    return out;
+  }
   orders(params = { status: 'resting' }) { return this.get('/portfolio/orders', params, { auth: true }); }
   fills(params = {}) { return this.get('/portfolio/fills', params, { auth: true }); }
-  createOrder(o) { return this.request('POST', '/portfolio/orders', { body: o, auth: true, retries: 0 }); }
-  cancelOrder(id) { return this.request('DELETE', `/portfolio/orders/${encodeURIComponent(id)}`, { auth: true, retries: 0 }); }
+
+  /**
+   * Place a limit order for `count` contracts of `side` ('yes'|'no') at `price` (that side's own price, dollars).
+   * action: 'buy' | 'sell'. tif: 'ioc' | 'gtc'. Uses Kalshi's V2 order endpoint (the legacy one was retired in 2026);
+   * a YES bid/ask is the only thing the V2 book knows, so NO orders are expressed from the YES side:
+   *   buy YES = bid @p · sell YES = ask @p · buy NO @p = ask @(1-p) · sell NO @p = bid @(1-p)
+   * Returns a normalised result { orderId, clientOrderId, filled, remaining, avgPrice (this side), fee, raw, api }.
+   */
+  async placeOrder({ ticker, side, action = 'buy', count, price, tif = 'ioc', postOnly = false, reduceOnly = false, expiresAtS = null, clientOrderId, ranges = null }) {
+    const n = Math.floor(count);
+    if (!(n >= 1)) throw new KalshiError('order count must be at least 1', 400);
+    if (!(price > 0 && price < 1)) throw new KalshiError('order price must be between 0 and 1', 400);
+    const cid = clientOrderId || newClientId();
+    const useV2 = this.orderApi !== 'legacy' && this._v2 !== false;
+    if (useV2) {
+      const bidSide = (action === 'buy') === (side === 'yes');
+      const yesPx = side === 'yes' ? price : 1 - price;
+      const px = snapPrice(yesPx, ranges, bidSide ? 'down' : 'up'); // never pay more / sell for less than asked
+      const body = {
+        ticker, side: bidSide ? 'bid' : 'ask', count: n.toFixed(2), price: px.toFixed(4),
+        time_in_force: tif === 'gtc' ? 'good_till_canceled' : 'immediate_or_cancel',
+        self_trade_prevention_type: 'taker_at_cross', client_order_id: cid,
+      };
+      if (postOnly) body.post_only = true;
+      if (reduceOnly && tif !== 'gtc') body.reduce_only = true;
+      if (tif === 'gtc' && expiresAtS) body.expiration_time = Math.floor(expiresAtS);
+      try {
+        const r = await this.request('POST', '/portfolio/events/orders', { body, auth: true, retries: 0 });
+        return normalizeV2Order(r, { side, yesPx: px, cid });
+      } catch (e) {
+        if (!(e instanceof KalshiError) || this.orderApi !== 'auto' || ![404, 405, 501].includes(e.status)) throw e;
+        this._v2 = false; // this host has no V2 orders — use the legacy shape from now on
+      }
+    }
+    const body = { ticker, side, action, count: n, type: 'limit', client_order_id: cid, [side === 'yes' ? 'yes_price' : 'no_price']: Math.min(99, Math.max(1, Math.round(price * 100))) };
+    if (tif === 'gtc') { body.time_in_force = 'good_till_canceled'; if (expiresAtS) body.expiration_ts = Math.floor(expiresAtS); } else body.time_in_force = 'immediate_or_cancel';
+    if (postOnly) body.post_only = true;
+    if (reduceOnly) body.reduce_only = true;
+    const r = await this.request('POST', '/portfolio/orders', { body, auth: true, retries: 0 });
+    return normalizeLegacyOrder(r.order || r, cid);
+  }
+  /** back-compat shim: raw legacy-shaped body → normalised result */
+  createOrder(o) {
+    const side = o.side, price = (side === 'yes' ? o.yes_price : o.no_price) / 100;
+    return this.placeOrder({ ticker: o.ticker, side, action: o.action || 'buy', count: o.count, price, tif: o.time_in_force === 'good_till_canceled' ? 'gtc' : 'ioc', postOnly: !!o.post_only, expiresAtS: o.expiration_ts, clientOrderId: o.client_order_id });
+  }
+  cancelOrder(id, ticker) {
+    if (this.orderApi !== 'legacy' && this._v2 !== false) return this.request('DELETE', `/portfolio/events/orders/${encodeURIComponent(id)}`, { params: ticker ? { market_ticker: ticker } : undefined, auth: true, retries: 0 });
+    return this.request('DELETE', `/portfolio/orders/${encodeURIComponent(id)}`, { auth: true, retries: 0 });
+  }
+}
+
+const newClientId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `kqe-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+/**
+ * Valid prices on a market form a grid (Market.price_ranges = [{start,end,step}] in dollars). Snap to it without ever
+ * moving the price in the direction that would cost us money: 'down' for bids, 'up' for asks. Cent grid if unknown.
+ */
+export function snapPrice(p, ranges, dir = 'nearest') {
+  const EPS = 1e-9;
+  let step = 0.01, start = 0;
+  if (Array.isArray(ranges) && ranges.length) {
+    const r = ranges.find((x) => p >= num(x.start) - EPS && p <= num(x.end) + EPS) || ranges[0];
+    if (isNum(num(r.step)) && num(r.step) > 0) { step = num(r.step); start = num(r.start, 0) || 0; }
+  }
+  const k = (p - start) / step;
+  const f = dir === 'down' ? Math.floor(k + EPS) : dir === 'up' ? Math.ceil(k - EPS) : Math.round(k);
+  const out = start + f * step;
+  return Math.min(0.99, Math.max(0.01, +out.toFixed(4)));
+}
+
+/** V2 create response → normalised. average_fill_price is quoted from the YES side, so a NO fill converts. */
+export function normalizeV2Order(r, { side, yesPx, cid }) {
+  const filled = num(r.fill_count, 0), remaining = num(r.remaining_count, 0);
+  const avgYes = num(r.average_fill_price, NaN);
+  const avgPrice = isNum(avgYes) ? (side === 'yes' ? avgYes : 1 - avgYes) : null;
+  const feePer = num(r.average_fee_paid, 0);
+  return { orderId: r.order_id, clientOrderId: r.client_order_id || cid, filled, remaining, avgPrice, fee: feePer * filled, raw: r, api: 'v2', limitYes: yesPx };
+}
+export function normalizeLegacyOrder(o, cid) {
+  const f = parseFill(o);
+  return { orderId: o.order_id, clientOrderId: o.client_order_id || cid, filled: f.count, remaining: num(o.remaining_count_fp, num(o.remaining_count, 0)), avgPrice: f.count ? f.cost / f.count : null, fee: f.fees, raw: o, api: 'legacy', status: o.status };
+}
+/** fill count / cost / fees from a GET-order object (authoritative; works for both sides) */
+export function parseFill(o) {
+  if (!o) return { count: 0, cost: 0, fees: 0 };
+  const count = num(o.fill_count_fp, num(o.fill_count, 0));
+  const cost = num(o.taker_fill_cost_dollars, num(o.taker_fill_cost, 0) / 100) + num(o.maker_fill_cost_dollars, num(o.maker_fill_cost, 0) / 100);
+  const fees = num(o.taker_fees_dollars, num(o.taker_fees, 0) / 100) + num(o.maker_fees_dollars, num(o.maker_fees, 0) / 100);
+  return { count, cost, fees };
+}
+
+/** /portfolio/positions → [{ ticker, side, count, exposure, fees, realized }]  (position_fp > 0 = YES, < 0 = NO) */
+export function normalizePositions(resp) {
+  const out = [];
+  for (const p of resp?.market_positions || []) {
+    const pos = num(p.position_fp, num(p.position, 0));
+    if (!pos) continue;
+    const side = p.side ? p.side : pos > 0 ? 'yes' : 'no';
+    out.push({ ticker: p.ticker, side, count: Math.abs(pos), exposure: num(p.market_exposure_dollars, num(p.market_exposure, 0) / 100), fees: num(p.fees_paid_dollars, num(p.fees_paid, 0) / 100), realized: num(p.realized_pnl_dollars, num(p.realized_pnl, 0) / 100) });
+  }
+  return out;
 }
 
 // ---------- normalisation ----------
@@ -182,6 +306,7 @@ export function normalizeMarket(m) {
     volume: num(m.volume_fp, num(m.volume, 0)),
     volume24h: num(m.volume_24h_fp, num(m.volume_24h, 0)),
     openInterest: num(m.open_interest_fp, num(m.open_interest, 0)),
+    priceRanges: Array.isArray(m.price_ranges) ? m.price_ranges.map((r) => ({ start: num(r.start), end: num(r.end), step: num(r.step) })) : null,
     result: m.result || '',
     expirationValue: m.expiration_value ?? null,
     marketType: m.market_type || 'binary',

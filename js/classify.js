@@ -21,13 +21,14 @@ const LEAGUES = {
 };
 export { LEAGUES };
 
-const COIN_RE = /^KX(BTC|ETH|SOL|XRP|DOGE)(D|U|H|15M|)$/;
+const COIN_RE = /^KX(BTC|ETH|SOL|XRP|DOGE|ADA|LINK|AVAX|LTC|DOT)(D|U|H|15M|)$/;
 
 export function classify(m) {
   const s = (m.series || '').toUpperCase();
   const t = `${m.title} ${m.yesSub}`.toLowerCase();
   let g;
   if (/^KX(HIGH|LOW)/.test(s)) return { family: 'weather', category: 'Weather', dir: /^KXLOW/.test(s) ? 'low' : 'high' };
+  if (/^KXRAIN[A-Z]+$/.test(s) && !/^KXRAINM/.test(s)) return { family: 'rain', category: 'Weather', rainKind: 'daily' };
   if ((g = COIN_RE.exec(s))) return { family: 'crypto', category: 'Crypto', coin: g[1] };
   if ((g = /^KX([A-Z0-9]+?)(GAME|SPREAD|WINNER)$/.exec(s)) && LEAGUES[g[1]]) return { family: 'sports', category: 'Sports', league: g[1], market: g[2] === 'SPREAD' ? 'spread' : 'winner' };
   if (/^KX(CPI|PAYROLL|FED|GDP|UNRATE|JOBS|INFL|RATE|FOMC|PCE)/.test(s) || /\b(cpi|inflation|unemployment|fed funds|gdp|payrolls)\b/.test(t)) return { family: 'other', category: 'Economics' };

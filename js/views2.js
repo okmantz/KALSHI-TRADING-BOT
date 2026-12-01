@@ -4,7 +4,7 @@ import { fmtUsd, fmtPct, fmtNum, fmtDur, isNum } from './util.js';
 import { FAMILIES, scoreFamily, calibrationCurve, groupStats, dailySharpe, drawdownSeries } from './analytics.js';
 import { collectSnapshots, toTrades, bucketTable, walkForward, deployableRules, fitWeatherCalibration, weatherPnlBacktest, replayLog, sweepReplay } from './lab.js';
 import { CITIES } from './models/weather.js';
-import { DEFAULTS, saveStoredKey, loadStoredKey } from './config.js';
+import { DEFAULTS } from './config.js';
 
 const FAM_TONE = { weather: 'acc', crypto: 'warn', sports: 'pos', calibration: 'vio', arb: 'vio' };
 const famPill = (f) => pill(f, FAM_TONE[f] || '');
@@ -215,51 +215,4 @@ export function analytics(A) {
   };
   render();
   return { el: root, update: render };
-}
-
-// ------------------------------------------------------------------ Settings
-export function settings(A) {
-  const e = A.engine, s = e.s;
-  const root = h('div');
-  const get = (p) => p.split('.').reduce((o, k) => o?.[k], s);
-  const set = (p, v) => { const ks = p.split('.'); const last = ks.pop(); ks.reduce((o, k) => o[k], s)[last] = v; A.save(); e.applySettings(); };
-  const num = (label, path, { pct = false, step = 'any', min, max, hint } = {}) => h('label', { class: 'f', title: hint || '' }, label + (pct && !label.includes('(') ? ' (%)' : ''),
-    h('input', { type: 'number', step, min, max, value: pct ? +(get(path) * 100).toFixed(4) : get(path), onChange: (ev) => { const v = parseFloat(ev.target.value); if (Number.isFinite(v)) set(path, pct ? v / 100 : v); } }));
-  const chk = (label, path) => h('label', { class: 'f row' }, h('input', { type: 'checkbox', checked: !!get(path), onChange: (ev) => set(path, ev.target.checked) }), label);
-  const diag = h('div');
-  const keyId = h('input', { value: s.keyId || '', placeholder: 'API key ID (uuid)', style: { width: '100%' } });
-  const pem = h('textarea', { rows: 4, placeholder: '-----BEGIN RSA PRIVATE KEY-----  … paste your Kalshi private key. Stays in this tab\'s memory unless you tick "remember".' });
-  if (s.rememberKey) pem.value = loadStoredKey();
-  const remember = h('input', { type: 'checkbox', checked: s.rememberKey });
-  const keyState = h('span', { class: 'pill' }, e.signer ? 'key loaded' : 'no key');
-  root.append(
-    card('Connection & credentials', h('div', null,
-      note('Market data needs no key. A key is only needed for balance, positions and live orders. The private key is parsed in your browser (WebCrypto) and never leaves it except as request signatures. Prefer a dedicated key; use Demo first.'),
-      h('div', { class: 'form' },
-        h('label', { class: 'f' }, 'Environment', h('select', { onChange: (ev) => set('env', ev.target.value) }, [['prod', 'Production (external-api.kalshi.com)'], ['prod_legacy', 'Production (api.elections.kalshi.com)'], ['demo', 'Demo (external-api.demo.kalshi.co)'], ['demo_legacy', 'Demo (demo-api.kalshi.co)']].map(([v, l]) => h('option', { value: v, selected: s.env === v }, l)))),
-        h('label', { class: 'f' }, 'CORS proxy URL (optional)', h('input', { value: s.proxy, placeholder: 'https://kalshi-proxy.you.workers.dev', onChange: (ev) => set('proxy', ev.target.value.trim()) }))),
-      h('div', { style: { marginTop: '12px' } }, h('label', { class: 'f' }, 'API key ID', keyId), h('label', { class: 'f', style: { marginTop: '8px' } }, 'Private key (PEM)', pem)),
-      h('div', { class: 'bar-row', style: { marginTop: '10px' } },
-        h('label', { class: 'f row' }, remember, 'Remember key in this browser (localStorage — less safe)'),
-        btn('Load key', async () => { try { await e.setSigner(keyId.value.trim(), pem.value); s.keyId = keyId.value.trim(); s.rememberKey = remember.checked; saveStoredKey(s.rememberKey ? pem.value : ''); A.save(); keyState.textContent = 'key loaded'; toast('Key accepted (not yet verified with the exchange — run the connection test)', 'good'); } catch (er) { toast(er.message, 'bad'); } }, { kind: 'primary' }),
-        btn('Forget key', async () => { await e.setSigner('', ''); pem.value = ''; saveStoredKey(''); keyState.textContent = 'no key'; }), keyState,
-        btn('Run connection test', async () => { diag.replaceChildren(h('span', { class: 'muted' }, 'Testing…')); const r = await e.diagnostics(); diag.replaceChildren(table('diag', [{ k: 'ok', label: '', r: (x) => h('span', { class: x.ok === true ? 'dot-ok' : x.ok === false ? 'dot-bad' : 'dot-na' }) }, { k: 'name', label: 'Check' }, { k: 'ms', label: 'ms', align: 'r' }, { k: 'detail', label: 'Result', r: (x) => h('span', { class: x.ok === false ? 'neg' : 'muted' }, x.detail) }], r)); })),
-      diag)),
-    card('Mode & bankroll', h('div', { class: 'form' }, num('Paper bankroll ($)', 'paperBankroll', { min: 10 }),
-      h('label', { class: 'f' }, 'Reset paper account', btn('Reset to bankroll above', async () => { if (confirm('Erase the paper ledger and clear the kill switch?')) { await e.resetPaper(s.paperBankroll); toast('Paper account reset', 'good'); } }, { kind: 'danger' })))),
-    card('Scanning', h('div', { class: 'form' }, num('Max pages (×1000 markets)', 'scan.maxPages', { min: 1, max: 20 }), num('Look-ahead window (hours)', 'scan.horizonHours', { min: 1, max: 720 }), num('Full scan every (s)', 'scan.fullEverySec', { min: 30 }), num('Hot refresh every (s)', 'scan.hotEverySec', { min: 5 }), num('Max bid-ask spread (¢)', 'scan.maxSpread', { pct: true, step: 1, hint: 'in cents' }), num('Min displayed size (contracts)', 'scan.minAskSize', { min: 1 }), chk('Include combo (MVE) markets', 'scan.includeCombos'))),
-    card('Edge requirements', h('div', null, h('div', { class: 'form' }, num('Min conservative edge (¢/contract)', 'edge.minEdge', { pct: true, step: 0.5, hint: 'lower-bound probability − price − fee' }), num('Confidence z (one-sided)', 'edge.zConf', { step: 0.01, hint: '1.28 ≈ 90%, 1.64 ≈ 95%' }), num('Prior strength (pseudo-obs)', 'edge.priorStrength', { min: 1 }), num('Min price (¢)', 'edge.minPrice', { pct: true, step: 1 }), num('Max price (¢)', 'edge.maxPrice', { pct: true, step: 1 }), chk('Require statistical gate for live orders', 'edge.requireGate')),
-      h('hr', { class: 's' }), h('div', { class: 'form' }, num('Gate: min settled events', 'gate.minEvents', { min: 5 }), num('Gate: min t-stat', 'gate.minT', { step: 0.05 }), num('Gate: min paper trades', 'gate.minPaperTrades', { min: 1 }), num('Gate: min paper ROI (%)', 'gate.minRoi', { pct: true, step: 0.5 })))),
-    card('Risk', h('div', { class: 'form' }, num('Kelly fraction', 'risk.kellyFraction', { step: 0.05, min: 0, max: 1 }), num('Max per trade (% bankroll)', 'risk.maxTradePct', { pct: true, step: 0.25 }), num('Max per market (%)', 'risk.maxMarketPct', { pct: true, step: 0.25 }), num('Max per event (%) — correlated brackets', 'risk.maxEventPct', { pct: true, step: 0.25 }), num('Max per category (%)', 'risk.maxCategoryPct', { pct: true, step: 1 }), num('Max total exposure (%)', 'risk.maxTotalPct', { pct: true, step: 1 }), num('Daily loss limit (%)', 'risk.dailyLossPct', { pct: true, step: 0.5 }), num('Max drawdown kill (%)', 'risk.maxDrawdownPct', { pct: true, step: 0.5 }), num('Absolute order cap ($)', 'risk.maxOrderUsd', { min: 1 }), num('Min order ($)', 'risk.minOrderUsd', { min: 0.5 }), num('Max open positions', 'risk.maxOpenPositions', { min: 1 }))),
-    card('Execution & models', h('div', null, h('div', { class: 'form' },
-      h('label', { class: 'f' }, 'Order style', h('select', { onChange: (ev) => set('exec.style', ev.target.value) }, [['taker', 'Taker — IOC at the ask (pays fee)'], ['maker', 'Maker — post-only at bid+1¢ (no fee on most series, may not fill)']].map(([v, l]) => h('option', { value: v, selected: s.exec.style === v }, l)))),
-      num('Exit when bid exceeds fair by (¢)', 'exec.exitMargin', { pct: true, step: 0.5 }), chk('Allow multi-leg arbitrage baskets in LIVE mode', 'exec.allowMultiLeg')),
-      h('hr', { class: 's' }), h('div', { class: 'bar-row' }, chk('Weather', 'models.weather'), chk('Crypto', 'models.crypto'), chk('Sports', 'models.sports'), chk('Calibration rules', 'models.calibration'), chk('Arbitrage', 'models.arbitrage'), chk('Allow unverified weather stations', 'weather.allowUnverifiedStations')),
-      h('div', { class: 'form' }, num('Crypto vol multiplier', 'crypto.volMult', { step: 0.05 }), num('Crypto tail d.o.f.', 'crypto.tailDof', { min: 3 }), num('Sports σ scale', 'sports.sigmaScale', { step: 0.05 })))),
-    card('Data', h('div', { class: 'bar-row' },
-      btn('Export full backup (JSON)', async () => { const dump = { settings: { ...s }, ledgers: e.ledgers, predictions: e.preds, calibRules: e.calibRules }; download('kalshi-quant-backup.json', JSON.stringify(dump), 'application/json'); }),
-      btn('Clear prediction log', async () => { if (confirm('Delete all logged predictions? Model scorecards restart from zero.')) { await e.store.clear('predictions'); e.preds = []; e.lastLogged.clear(); e.refreshGates(); toast('Cleared'); } }, { kind: 'danger' }),
-      btn('Restore defaults', () => { if (confirm('Reset all settings to defaults?')) { Object.assign(s, structuredClone(DEFAULTS)); A.save(); e.applySettings(); A.nav('settings'); } }))),
-  );
-  return { el: root };
 }

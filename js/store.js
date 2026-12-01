@@ -79,13 +79,13 @@ class IdbStore {
   async flush() {}
 }
 
-export async function openStore({ file } = {}) {
+export async function openStore({ file, ns = '' } = {}) {
   if (file) {
     const fs = await import('node:fs');
     return new FileStore(file, fs);
   }
   if (typeof indexedDB !== 'undefined') {
-    try { return await IdbStore.open(); } catch (e) { console.warn('IndexedDB unavailable, using memory store', e); }
+    try { return await IdbStore.open(ns ? `kalshi-quant-engine-${ns}` : 'kalshi-quant-engine'); } catch (e) { console.warn('IndexedDB unavailable, using memory store', e); }
   }
   return new MemStore();
 }

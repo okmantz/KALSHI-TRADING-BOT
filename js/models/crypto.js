@@ -26,10 +26,21 @@ export async function volPerRootSec(coin, ctx) {
   if (v5 === null) return null;
   const s5 = Math.sqrt(v5 / 300);
   const s60 = v60 === null ? s5 : Math.sqrt(v60 / 3600);
-  const val = 0.6 * s5 + 0.4 * s60;
-  ctx.cache.set(key, { t: ctx.now(), val });
-  return val;
+  const realised = 0.6 * s5 + 0.4 * s60;
+  // The options market's own forecast of volatility (Deribit DVOL) is a premium input realised vol cannot see: it moves
+  // before price does around scheduled events. Blend it in (BTC/ETH); fall back to realised alone if the feed is down.
+  let val = realised, iv = null;
+  if (ctx.settings.crypto.useImplied !== false) {
+    try {
+      const r = await ctx.sources.impliedVol(coin);
+      if (r) { iv = r.iv; const impl = r.iv / Math.sqrt(31536000); val = (1 - IV_WEIGHT) * realised + IV_WEIGHT * Math.max(impl, realised * 0.6); }
+    } catch { /* feed optional */ }
+  }
+  const out = { val, realised, iv };
+  ctx.cache.set(key, { t: ctx.now(), val: out });
+  return out;
 }
+const IV_WEIGHT = 0.4;
 
 export function probCrypto({ S0, lo, hi, T, sigma, nu = 5 }) {
   const sd = sigma * Math.sqrt(T);
@@ -43,7 +54,8 @@ export async function predictCrypto(m, cls, ctx) {
   if (!range || !m.closeMs) return null;
   const T = (m.closeMs - ctx.now()) / 1000;
   if (T < 20 || T > 48 * 3600) return null;
-  const [spot, sig0] = await Promise.all([ctx.sources.spot(cls.coin), volPerRootSec(cls.coin, ctx)]);
+  const [spot, volInfo] = await Promise.all([ctx.sources.spot(cls.coin), volPerRootSec(cls.coin, ctx)]);
+  const sig0 = volInfo?.val;
   if (!sig0 || !Number.isFinite(spot.price)) return null;
   const age = (ctx.now() - spot.ts) / 1000;
   const sigma = sig0 * ctx.settings.crypto.volMult;
@@ -55,6 +67,6 @@ export async function predictCrypto(m, cls, ctx) {
   return {
     family: 'crypto', p, se, tradeable: age < 20,
     note: age < 20 ? '' : 'spot price stale',
-    features: { coin: cls.coin, spot: spot.price, src: spot.src, hoursLeft: +(T / 3600).toFixed(2), annVol: +(sigma * Math.sqrt(31536000)).toFixed(3), lo: range[0], hi: range[1] },
+    features: { coin: cls.coin, spot: spot.price, src: spot.src, hoursLeft: +(T / 3600).toFixed(2), annVol: +(sigma * Math.sqrt(31536000)).toFixed(3), realisedVol: +(volInfo.realised * Math.sqrt(31536000)).toFixed(3), impliedVol: volInfo.iv ? +volInfo.iv.toFixed(3) : null, lo: range[0], hi: range[1] },
   };
 }

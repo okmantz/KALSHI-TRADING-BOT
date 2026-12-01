@@ -1,0 +1,16 @@
+# docker compose up -d      (reads .env; state survives restarts in the "bot-data" volume)
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      KALSHI_PRIVATE_KEY_FILE: /run/secrets/kalshi_key
+    secrets: [kalshi_key]
+    volumes: [bot-data:/data]
+    ports: ["127.0.0.1:8787:8787"]
+secrets:
+  kalshi_key:
+    file: ./kalshi-key.pem
+volumes:
+  bot-data:

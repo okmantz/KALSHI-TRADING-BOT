@@ -21,17 +21,34 @@ let browser;
 try { browser = await chromium.launch({ ...(chromePath ? { executablePath: chromePath } : {}), args: ['--no-sandbox'] }); }
 catch (e) { console.log('ui-smoke: no browser available — skipped (' + String(e.message).split('\n')[0] + ')'); srv.kill(); process.exit(0); }
 
-const PAGES = ['home', 'markets', 'trades', 'strategies', 'settings'];
+const PAGES = ['home', 'markets', 'trades', 'strategies', 'data', 'settings', 'guide'];
+import { generateKeyPairSync } from 'node:crypto';
+const PEM = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
 for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', { width: 1440, height: 900 }]]) {
   console.log(`\n[${label} ${vp.width}px]`);
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 2 });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`${label} pageerror: ${e.message}`));
-  page.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text() + (m.location().url || ''))) errors.push(`${label} console: ${m.text()}`); });
+  // requests to the outside world are blocked on purpose here, so their ERR_FAILED console lines are expected
+  page.on('console', (m) => { if (m.type() === 'error' && !/favicon|404/.test(m.text() + (m.location().url || '')) && !(/ERR_FAILED/.test(m.text()) && !(m.location().url || '').startsWith(`http://127.0.0.1:${PORT}`))) errors.push(`${label} console: ${m.text()}`); });
   await page.route('**/*', (route) => (route.request().url().startsWith(`http://127.0.0.1:${PORT}`) ? route.continue() : route.abort()));
   await page.goto(`http://127.0.0.1:${PORT}/`);
-  await page.waitForSelector('.welcome', { timeout: 8000 });
-  check(true, 'onboarding shown');
+  // ---- accounts: sign-up screen, validation, create, welcome
+  await page.waitForSelector('.auth', { timeout: 8000 });
+  check(true, 'sign-in / create-account screen shown');
+  await page.screenshot({ path: `${shots}/${label}-00-auth.png` });
+  await page.fill('.authform input[type=email]', 'owen@example.com');
+  await page.fill('.authform input[autocomplete=new-password] >> nth=0', 'weak');
+  await page.fill('.authform input[autocomplete=new-password] >> nth=1', 'weak');
+  await page.click('.authform button[type=submit]');
+  await page.waitForFunction(() => /stronger/.test(document.querySelector('.autherr')?.textContent || ''), null, { timeout: 8000 });
+  check(true, 'weak password is rejected with a clear message');
+  await page.fill('.authform input[autocomplete=new-password] >> nth=0', 'Corr3ct-horse-battery!');
+  await page.fill('.authform input[autocomplete=new-password] >> nth=1', 'Corr3ct-horse-battery!');
+  await page.screenshot({ path: `${shots}/${label}-00b-auth-filled.png` });
+  await page.click('.authform button[type=submit]');
+  await page.waitForSelector('.welcome', { timeout: 15000 });
+  check(true, 'account created, onboarding shown');
   await page.screenshot({ path: `${shots}/${label}-0-welcome.png` });
   await page.click('.choice.rec'); // Try the demo
   await page.waitForSelector('.shell', { timeout: 8000 });
@@ -48,6 +65,56 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
     check(overflow <= 2, `page "${p}" has no horizontal overflow (${overflow}px)`);
     await page.screenshot({ path: `${shots}/${label}-${i++}-${p}.png` });
   }
+  // ---- new screens
+  await page.evaluate(() => { location.hash = 'strategies'; }); await page.waitForTimeout(300);
+  await page.click('.tabs button:has-text("Edge Map")');
+  check((await page.textContent('main')).includes('Bet size') || (await page.textContent('main')).includes('Start the engine'), 'Edge Map tab renders');
+  await page.screenshot({ path: `${shots}/${label}-edgemap.png` });
+  await page.evaluate(() => { location.hash = 'data'; }); await page.waitForTimeout(500);
+  check((await page.textContent('main')).includes('Open-Meteo') && (await page.textContent('main')).includes('Deribit'), 'Sources page lists the feeds');
+  await page.evaluate(() => { location.hash = 'guide'; }); await page.waitForTimeout(400);
+  await page.fill('main input[type=search]', 'kill switch');
+  check((await page.textContent('main')).includes('Going live, safely'), 'guide search finds the live-safety section');
+  await page.fill('main input[type=search]', '');
+  await page.evaluate(() => { location.hash = 'settings'; }); await page.waitForTimeout(500);
+  check((await page.textContent('main')).includes('owen@example.com'), 'settings shows the signed-in account');
+  await page.click('main button:has-text("Connect Kalshi")');
+  await page.waitForSelector('.wiz');
+  await page.screenshot({ path: `${shots}/${label}-wizard-1.png` });
+  await page.click('.optcard:has-text("Practice account")');
+  await page.click('.wizfoot button:has-text("Continue")');
+  check((await page.textContent('.wiz')).includes('Create an API key'), 'wizard: key-creation instructions');
+  await page.click('.wizfoot button:has-text("Continue")');
+  check(await page.isDisabled('.wizfoot button:has-text("Save key")'), 'wizard: cannot continue without a key');
+  await page.fill('.wiz input[placeholder^="Key ID"]', 'abcd1234-ef56-7890-abcd-1234567890ab');
+  await page.fill('.wiz textarea', PEM);
+  check(!(await page.isDisabled('.wizfoot button:has-text("Save key")')), 'wizard: valid key enables Save');
+  await page.screenshot({ path: `${shots}/${label}-wizard-3.png` });
+  await page.click('.wizfoot button:has-text("Save key")');
+  await page.waitForSelector('.testlist', { timeout: 20000 });
+  check(true, 'wizard: connection test ran (offline here, so it reports the failure clearly)');
+  await page.screenshot({ path: `${shots}/${label}-wizard-4.png` });
+  check(await page.isDisabled('.wizfoot button:has-text("Continue")'), 'wizard: cannot continue past a failed test');
+  await page.keyboard.press('Escape');
+  const vault = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kqe.vault')).map((k) => localStorage.getItem(k)).join('|'));
+  check(vault.length > 100 && !vault.includes('BEGIN') && !vault.includes('abcd1234'), 'Kalshi key is stored encrypted, never in plain text');
+  check(!(await page.evaluate(() => Object.values(localStorage).some((v) => /BEGIN [A-Z ]*PRIVATE KEY/.test(v)))), 'no private key in localStorage');
+  // sign out → sign in again restores the account and its key
+  await page.evaluate(() => { window.KQE.accounts.signOut(); });
+  await page.reload();
+  await page.waitForSelector('.auth');
+  await page.fill('.authform input[type=email]', 'owen@example.com');
+  await page.fill('.authform input[type=password]', 'wrong-password!1');
+  await page.click('.authform button[type=submit]');
+  await page.waitForFunction(() => /incorrect/.test(document.querySelector('.autherr')?.textContent || ''), null, { timeout: 8000 });
+  check(true, 'wrong password is rejected');
+  await page.fill('.authform input[type=password]', 'Corr3ct-horse-battery!');
+  await page.click('.authform button[type=submit]');
+  await page.waitForSelector('.shell, .welcome', { timeout: 15000 });
+  await page.waitForTimeout(800);
+  check(await page.evaluate(() => !!window.KQE.real.signer && window.KQE.real.s.keyId.startsWith('abcd1234')), 'signing back in restores the encrypted Kalshi key');
+  await page.screenshot({ path: `${shots}/${label}-signedin.png` });
+  if (await page.$('.welcome')) { await page.click('.choice.rec'); await page.waitForSelector('.shell'); }
   // self-test button
   await page.evaluate(() => { location.hash = 'strategies'; });
   await page.waitForTimeout(300);

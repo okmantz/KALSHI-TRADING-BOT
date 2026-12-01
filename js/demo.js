@@ -280,9 +280,11 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
   }
 
   // ------------------------------------------------------------------ simulated trading account
-  const acct = { cash: 1000, orders: new Map(), seq: 1, positions: new Map() };
+  const demoExchange = { active: true, trading: true };
+  const acct = { cash: 1000, orders: new Map(), seq: 1, positions: new Map(), costs: new Map() };
   const orderJson = (o) => ({
     order_id: o.id, client_order_id: o.cid, ticker: o.ticker, side: o.side, action: o.action, type: 'limit', status: o.status, initial_count: o.count, fill_count: o.filled, remaining_count: o.status === 'resting' ? o.count - o.filled : 0,
+    fill_count_fp: o.filled.toFixed(2), remaining_count_fp: (o.status === 'resting' ? o.count - o.filled : 0).toFixed(2), initial_count_fp: o.count.toFixed(2),
     taker_fill_cost_dollars: d4(o.takerCost), maker_fill_cost_dollars: d4(o.makerCost), taker_fees_dollars: d4(o.takerFee), maker_fees_dollars: d4(o.makerFee), created_time: new Date(o.ts).toISOString(),
   });
   function placeOrder(b, t) {
@@ -291,7 +293,7 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     const q = quote(f.mk, f.ev, t);
     if (q.settled) return [409, { error: { message: 'market closed' } }];
     const side = b.side, buy = b.action === 'buy';
-    const limit = ((side === 'yes' ? b.yes_price : b.no_price) ?? NaN) / 100;
+    const limit = b.limit ?? ((side === 'yes' ? b.yes_price : b.no_price) ?? NaN) / 100;
     if (!(b.count >= 1) || !(limit > 0 && limit < 1)) return [400, { error: { message: 'invalid count or price' } }];
     const bestAsk = side === 'yes' ? q.ask : 1 - q.bid, bestBid = side === 'yes' ? q.bid : 1 - q.ask;
     const px = buy ? bestAsk : bestBid;
@@ -312,10 +314,28 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     acct.orders.set(o.id, o);
     return [201, { order: orderJson(o) }];
   }
+  /** V2 (single YES-book) request → our internal buy/sell yes/no order, then back into the V2 response shape */
+  function placeOrderV2(b, t) {
+    if (!b.ticker || !['bid', 'ask'].includes(b.side) || !(+b.count >= 1) || !(+b.price > 0 && +b.price < 1)) return [400, { error: { message: 'invalid V2 order' } }];
+    if (!b.time_in_force || !b.self_trade_prevention_type) return [400, { error: { message: 'time_in_force and self_trade_prevention_type are required' } }];
+    const yp = +b.price, n = Math.floor(+b.count);
+    const hasYes = (acct.positions.get(`${b.ticker}|yes`) || 0) > 0, hasNo = (acct.positions.get(`${b.ticker}|no`) || 0) > 0;
+    let side, action, limit;
+    if (b.side === 'bid') { if (b.reduce_only && hasNo) { side = 'no'; action = 'sell'; limit = 1 - yp; } else { side = 'yes'; action = 'buy'; limit = yp; } }
+    else if (b.reduce_only && hasYes) { side = 'yes'; action = 'sell'; limit = yp; } else if (b.reduce_only) return [400, { error: { message: 'reduce_only with nothing to reduce' } }]; else { side = 'no'; action = 'buy'; limit = 1 - yp; }
+    const [st, body] = placeOrder({ ticker: b.ticker, side, action, count: n, limit, client_order_id: b.client_order_id, post_only: !!b.post_only }, t);
+    if (st >= 400) return [st, body];
+    const o = body.order, filled = o.fill_count, px = filled ? (o.taker_fill_cost_dollars + o.maker_fill_cost_dollars) / filled : null;
+    const fee = o.taker_fees_dollars + o.maker_fees_dollars;
+    const rest = o.status === 'resting' ? n - filled : 0;
+    return [201, { order_id: o.order_id, client_order_id: o.client_order_id, fill_count: filled.toFixed(2), remaining_count: rest.toFixed(2), ...(filled ? { average_fill_price: d4(side === 'yes' ? px : 1 - px), average_fee_paid: d4(fee / filled) } : {}), ts_ms: t }];
+  }
   function applyFill(o, n, px, fee, taker) {
     const key = `${o.ticker}|${o.side}`, sgn = o.action === 'buy' ? 1 : -1;
     acct.cash += o.action === 'buy' ? -(n * px + fee) : n * px - fee;
-    acct.positions.set(key, (acct.positions.get(key) || 0) + sgn * n);
+    const had = acct.positions.get(key) || 0, c0 = acct.costs.get(key) || 0;
+    acct.costs.set(key, o.action === 'buy' ? c0 + n * px + fee : had > 0 ? c0 * Math.max(0, 1 - n / had) : 0);
+    acct.positions.set(key, had + sgn * n);
     o.filled += n;
     if (taker) { o.takerCost += n * px; o.takerFee += fee; } else { o.makerCost += n * px; o.makerFee += fee; }
   }
@@ -436,13 +456,22 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     }
     if (method === 'GET' && p === '/historical/cutoff') return [200, { market_settled_ts: new Date(t - 90 * DAY).toISOString() }];
     if (method === 'GET' && p === '/portfolio/balance') return [200, { balance: Math.round(acct.cash * 100), balance_dollars: d4(acct.cash), portfolio_value: 0 }];
-    if (method === 'GET' && p === '/portfolio/positions') return [200, { market_positions: [...acct.positions].map(([k, v]) => ({ ticker: k.split('|')[0], side: k.split('|')[1], position: v })), cursor: '' }];
+    if (method === 'GET' && p === '/exchange/status') return [200, { exchange_active: demoExchange.active, trading_active: demoExchange.trading }];
+    if (method === 'GET' && p === '/portfolio/positions') return [200, { market_positions: [...acct.positions].filter(([, v]) => v > 0).map(([k, v]) => { const [tk, sd] = k.split('|'); return { ticker: tk, position_fp: ((sd === 'no' ? -1 : 1) * v).toFixed(2), market_exposure_dollars: d4(acct.costs.get(k) || 0), total_traded_dollars: d4(acct.costs.get(k) || 0), fees_paid_dollars: '0.0000', realized_pnl_dollars: '0.0000' }; }), event_positions: [], cursor: '' }];
     if (method === 'GET' && p === '/portfolio/orders') return [200, { orders: [...acct.orders.values()].filter((o) => o.status === 'resting').map(orderJson), cursor: '' }];
     if (method === 'GET' && (m = /^\/portfolio\/orders\/([^/]+)$/.exec(p))) {
       const o = acct.orders.get(decodeURIComponent(m[1]));
       if (!o) return [404, { error: { message: 'order not found' } }];
       refreshOrder(o, t);
       return [200, { order: orderJson(o) }];
+    }
+    if (method === 'POST' && p === '/portfolio/events/orders') return placeOrderV2(JSON.parse(bodyText || '{}'), t);
+    if (method === 'DELETE' && (m = /^\/portfolio\/events\/orders\/([^/]+)$/.exec(p))) {
+      const o = acct.orders.get(decodeURIComponent(m[1]));
+      if (!o) return [404, { error: { message: 'order not found' } }];
+      const left = o.status === 'resting' ? o.count - o.filled : 0;
+      o.status = 'canceled';
+      return [200, { order_id: o.id, client_order_id: o.cid, reduced_by: left.toFixed(2), ts_ms: t }];
     }
     if (method === 'POST' && p === '/portfolio/orders') return placeOrder(JSON.parse(bodyText || '{}'), t);
     if (method === 'DELETE' && (m = /^\/portfolio\/orders\/([^/]+)$/.exec(p))) {
@@ -464,6 +493,11 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
       if (/observations/.test(u.pathname)) return [200, { features: [] }];
     }
     if (u.host === 'site.api.espn.com') return [200, espn(u.pathname, t)];
+    if (u.host === 'www.deribit.com') { // simulated DVOL = the simulated true vol, in percent (what the real index publishes)
+      const cur = u.searchParams.get('currency'), c = COINS[cur];
+      if (!c) return [400, { error: 'unknown currency' }];
+      return [200, { result: { data: [[t - 3600_000, 0, 0, 0, c.vol * 100]], continuation: null } }];
+    }
     if (u.host === 'api.exchange.coinbase.com') { const r = coinbase(url, t); return r ? [200, r] : [404, { message: 'unknown product' }]; }
     return [404, { message: 'demo world: host not simulated: ' + u.host }];
   }
@@ -477,7 +511,7 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
 
   return {
     fetchImpl, seed, schedule: DEMO_SCHEDULE,
-    account: acct,
+    account: acct, exchange: demoExchange,
     /** every simulated event open right now (for tests / the UI) */
     events: (t = now()) => activeEvents(t),
     /** look a simulated market up by ticker (settled or open) */

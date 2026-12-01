@@ -1,0 +1,64 @@
+// provenance.js — "where did this prediction come from?" for every market the bot prices.
+// Pure data: each entry names the feed, what it contributed, a link a person can open to check it, and whether the
+// bot actually used it for THIS prediction. Live feed health (last success, latency) is merged in by the UI.
+
+const tick = (s) => String(s || '').toLowerCase();
+
+/** [{ key, role, name, url, detail, used }]  key matches a Sources.health entry where one exists */
+export function sourcesFor(c) {
+  const f = c.features || {};
+  const out = [];
+  const kalshi = { key: 'kalshi', role: 'Prices & rules', name: 'Kalshi', url: `https://kalshi.com/markets/${tick(c.series)}`, detail: 'Order book, price grid and the settlement rules that decide what pays.', used: true };
+  switch (c.family) {
+    case 'weather':
+      out.push(
+        { key: 'open-meteo-ensemble', role: 'Forecast', name: `Open-Meteo ensembles${f.src ? ` (${String(f.src).replace(/\(\d+\)/g, '').split('+').filter((x) => x !== 'NWS').join(', ')})` : ''}`, url: 'https://open-meteo.com/en/docs/ensemble-api', detail: 'Dozens of GFS / ECMWF / ICON model runs for the same day; their spread is the forecast uncertainty.', used: true },
+        { key: 'nws', role: 'Forecast', name: 'National Weather Service hourly forecast', url: f.lat ? `https://forecast.weather.gov/MapClick.php?lat=${f.lat}&lon=${f.lon}` : 'https://forecast.weather.gov', detail: 'The official US forecast, blended with the ensembles.', used: /NWS/.test(f.src || '') },
+        { key: 'nws-obs', role: 'Live observation', name: `NWS station ${f.station || ''} observations`, url: f.station ? `https://www.weather.gov/wrh/timeseries?site=${f.station}` : 'https://www.weather.gov', detail: 'Temperatures already recorded today at the settlement station lock in part of the answer.', used: f.obs !== null && f.obs !== undefined },
+        { key: 'nws-climate', role: 'Settlement source', name: 'NWS Daily Climate Report', url: 'https://www.weather.gov/wrh/climate', detail: `Kalshi settles on this report. Station check: ${f.stationCheck === 'match' ? "the market's rules name this station" : f.stationCheck === 'mismatch' ? 'the rules name a DIFFERENT station — not traded' : 'rules do not name a station; city on the verified list'}.`, used: true },
+        { key: 'open-meteo-prev', role: 'Calibration', name: 'Open-Meteo previous-runs archive + Kalshi settled results', url: 'https://open-meteo.com/en/docs/previous-runs-api', detail: f.calibrated ? `This city's forecast bias and error were fitted from past forecasts versus Kalshi's own settled temperatures.` : 'Not fitted for this city yet — using default forecast error by lead time.', used: !!f.calibrated },
+      );
+      break;
+    case 'rain':
+      out.push({ key: 'open-meteo-ensemble', role: 'Forecast', name: `Open-Meteo precipitation ensembles${f.src ? ` (${String(f.src).replace(/\(\d+\)/g, '').split('+').join(', ')})` : ''}`, url: 'https://open-meteo.com/en/docs/ensemble-api', detail: `${f.wet ?? '—'} of ${f.members ?? '—'} model runs put the day's total at or above ${f.thr ?? 0.01}".`, used: true },
+        { key: 'nws-climate', role: 'Settlement source', name: 'NWS Daily Climate Report', url: 'https://www.weather.gov/wrh/climate', detail: 'Rain markets settle on recorded precipitation; the rules text decides the exact threshold.', used: true });
+      break;
+    case 'crypto':
+      out.push(
+        { key: f.src === 'kraken' ? 'kraken' : 'coinbase', role: 'Live price', name: f.src === 'kraken' ? 'Kraken' : 'Coinbase Exchange', url: f.src === 'kraken' ? 'https://www.kraken.com/prices' : `https://exchange.coinbase.com/trade/${f.coin}-USD`, detail: 'Spot price and 5-minute / hourly candles for realised volatility.', used: true },
+        { key: 'deribit', role: 'Implied volatility', name: 'Deribit volatility index (DVOL)', url: `https://www.deribit.com/statistics/${f.coin || 'BTC'}/volatility-index`, detail: 'What the options market expects — blended with realised volatility so the model sees events before price does.', used: f.impliedVol !== null && f.impliedVol !== undefined },
+      );
+      break;
+    case 'sports':
+      out.push(
+        { key: 'espn', role: 'Live score & clock', name: 'ESPN scoreboard', url: `https://www.espn.com/${tick(f.league).replace('ncaamb', 'mens-college-basketball')}/scoreboard`, detail: 'Score, period and game clock turn into a win probability.', used: true },
+        { key: 'odds-api', role: 'Sportsbook consensus', name: 'The Odds API (average of US books, margin removed)', url: 'https://the-odds-api.com', detail: f.prior === 'consensus' ? `Pre-game price from ${f.books} bookmakers.` : 'Not used — add a free key in Settings → Data sources for a sharper pre-game line.', used: f.prior === 'consensus' },
+      );
+      break;
+    case 'calibration':
+      out.push({ key: 'lab', role: 'Your own history', name: 'Strategy Lab rule', url: '#strategies', detail: `Price band "${f.rule}" held up out-of-sample on ${f.n} settled markets.`, used: true });
+      break;
+    default: break;
+  }
+  out.push(kalshi);
+  return out;
+}
+
+/** merge live feed health into a source list */
+export function withHealth(list, health = {}) {
+  return list.map((s) => ({ ...s, health: health[s.key] || null }));
+}
+
+/** the full catalogue for the Data page: every feed the bot can use, what it is for, and its link */
+export const FEEDS = [
+  { key: 'open-meteo-ensemble', name: 'Open-Meteo ensembles', feeds: 'Weather · Rain', url: 'https://open-meteo.com/en/docs/ensemble-api', cost: 'Free', detail: 'GFS, ECMWF IFS and ICON ensemble members — the same model runs professional forecasters use.' },
+  { key: 'open-meteo-prev', name: 'Open-Meteo previous runs', feeds: 'Weather calibration', url: 'https://open-meteo.com/en/docs/previous-runs-api', cost: 'Free', detail: 'What the forecast said yesterday vs what happened — used to measure each city\'s forecast bias and error.' },
+  { key: 'nws', name: 'NWS hourly forecast', feeds: 'Weather', url: 'https://www.weather.gov/documentation/services-web-api', cost: 'Free', detail: 'The official US National Weather Service forecast.' },
+  { key: 'nws-obs', name: 'NWS station observations', feeds: 'Weather', url: 'https://www.weather.gov/documentation/services-web-api', cost: 'Free', detail: 'Live readings at the exact station Kalshi settles on.' },
+  { key: 'coinbase', name: 'Coinbase Exchange', feeds: 'Crypto', url: 'https://docs.cdp.coinbase.com/exchange/introduction/welcome', cost: 'Free', detail: 'Spot price and candles.' },
+  { key: 'kraken', name: 'Kraken', feeds: 'Crypto (backup)', url: 'https://docs.kraken.com/api/', cost: 'Free', detail: 'Fallback price feed if Coinbase is unreachable.' },
+  { key: 'deribit', name: 'Deribit DVOL', feeds: 'Crypto', url: 'https://www.deribit.com/statistics/BTC/volatility-index', cost: 'Free', detail: 'Implied volatility from the BTC / ETH options market.' },
+  { key: 'espn', name: 'ESPN scoreboard', feeds: 'Sports', url: 'https://www.espn.com', cost: 'Free', detail: 'Live scores, clocks and a pre-game line.' },
+  { key: 'odds-api', name: 'The Odds API', feeds: 'Sports (optional)', url: 'https://the-odds-api.com', cost: 'Free tier, your own key', detail: 'Consensus of many sportsbooks, margin removed — the best free pre-game probability.' },
+  { key: 'kalshi', name: 'Kalshi API', feeds: 'Everything', url: 'https://docs.kalshi.com', cost: 'Free', detail: 'Markets, order books, rules, your balance and orders.' },
+];

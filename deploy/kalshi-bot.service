@@ -1,0 +1,22 @@
+# systemd unit for a Linux server / Raspberry Pi.
+#   sudo cp deploy/kalshi-bot.service /etc/systemd/system/ && sudo systemctl enable --now kalshi-bot
+#   journalctl -u kalshi-bot -f        (live log)
+# Edit User= and WorkingDirectory= to match where you unzipped the project.
+[Unit]
+Description=Kalshi trading bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=kalshi
+WorkingDirectory=/home/kalshi/kalshi-trading-bot
+ExecStart=/usr/bin/node cli/run.mjs
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/kalshi/kalshi-trading-bot
+
+[Install]
+WantedBy=multi-user.target
