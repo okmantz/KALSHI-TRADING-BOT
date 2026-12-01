@@ -42,11 +42,21 @@ export async function volPerRootSec(coin, ctx) {
 }
 const IV_WEIGHT = 0.4;
 
-export function probCrypto({ S0, lo, hi, T, sigma, nu = 5 }) {
-  const sd = sigma * Math.sqrt(T);
+/** P(lo ≤ S_T < hi) for a log-return with standard deviation `sd` and Student-t(nu) tails (zero expected price change) */
+export function probLogT({ S0, lo, hi, sd, nu = 5 }) {
   const mu = -0.5 * sd * sd;
   const F = (x) => (x === Infinity ? 1 : x <= 0 ? 0 : tStdCdf((Math.log(x / S0) - mu) / sd, nu));
   return Math.min(1, Math.max(0, F(hi) - F(lo)));
+}
+export function probCrypto({ S0, lo, hi, T, sigma, nu = 5 }) { return probLogT({ S0, lo, hi, sd: sigma * Math.sqrt(T), nu }); }
+
+/**
+ * Kalshi crypto markets settle on a ~60-second average of the benchmark index, not the last tick. Averaging a random walk over the
+ * final `tau` seconds removes part of its variance: Var(avg) ≈ σ²·(T − 2τ/3). Returns the effective time to use in σ√T.
+ */
+export function effectiveSeconds(T, tau) {
+  if (!(tau > 0)) return T;
+  return T >= tau ? T - (2 * tau) / 3 : T / 3;
 }
 
 export async function predictCrypto(m, cls, ctx) {
@@ -60,7 +70,8 @@ export async function predictCrypto(m, cls, ctx) {
   const age = (ctx.now() - spot.ts) / 1000;
   const sigma = sig0 * ctx.settings.crypto.volMult;
   const nu = ctx.settings.crypto.tailDof;
-  const args = { S0: spot.price, lo: range[0], hi: range[1], T, nu };
+  const Teff = effectiveSeconds(T, ctx.settings.crypto.settleAvgSec ?? 0);
+  const args = { S0: spot.price, lo: range[0], hi: range[1], T: Teff, nu };
   const p = probCrypto({ ...args, sigma });
   const a = probCrypto({ ...args, sigma: sigma * 0.8 }), b = probCrypto({ ...args, sigma: sigma * 1.3 });
   const se = Math.max(0.02, (Math.max(p, a, b) - Math.min(p, a, b)) / 3 + (T > 6 * 3600 ? 0.02 : 0));
