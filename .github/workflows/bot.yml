@@ -1,0 +1,63 @@
+# 24/7 trading with NO server and NO phone: GitHub runs the bot for you, free (public repos).
+#
+# It is OFF until you turn it on: Settings → Secrets and variables → Actions → Variables → New variable  KQE_ENABLED = true
+# Full step-by-step (secrets, paper vs live, how to watch it): docs/ALWAYS-ON.md
+#
+# How it works: every 15 minutes GitHub starts a run; a run trades for ~55 minutes, saves its state (ledger, learning,
+# kill switch) to the Actions cache, and exits. Runs never overlap — the next one waits its turn and restores that state.
+name: Bot (24/7 on GitHub)
+on:
+  schedule: [{ cron: '*/15 * * * *' }]
+  workflow_dispatch:
+concurrency:
+  group: kalshi-bot
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  trade:
+    if: ${{ vars.KQE_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      KALSHI_ENV: ${{ vars.KALSHI_ENV || (vars.KQE_MODE == 'live' && 'demo' || 'prod') }}  # paper trades on real prices (prod, read-only); live defaults to Kalshi's practice exchange until you say otherwise
+      KALSHI_KEY_ID: ${{ secrets.KALSHI_KEY_ID }}
+      KALSHI_PRIVATE_KEY: ${{ secrets.KALSHI_PRIVATE_KEY }}
+      KQE_MODE: ${{ vars.KQE_MODE || 'paper' }}
+      KQE_ARM_LIVE: ${{ secrets.KQE_ARM_LIVE }}
+      KQE_STYLE: ${{ vars.KQE_STYLE }}
+      KQE_AUTOTRADE: ${{ vars.KQE_AUTOTRADE || '1' }}
+      KQE_BANKROLL: ${{ vars.KQE_BANKROLL }}
+      KQE_GROWTH: ${{ vars.KQE_GROWTH }}
+      KQE_GROWTH_THRESHOLD: ${{ vars.KQE_GROWTH_THRESHOLD }}
+      KQE_MAX_ORDER_USD: ${{ vars.KQE_MAX_ORDER_USD }}
+      KQE_WEBHOOK_URL: ${{ secrets.KQE_WEBHOOK_URL }}
+      KQE_ODDS_API_KEY: ${{ secrets.KQE_ODDS_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Restore saved state
+        uses: actions/cache/restore@v4
+        with:
+          path: kqe-state.json
+          key: kqe-state-${{ github.run_id }}
+          restore-keys: kqe-state-
+      - name: Connection check (does not stop the bot)
+        continue-on-error: true
+        run: node cli/run.mjs --check --state kqe-state.json
+      - name: Trade for ~55 minutes
+        run: node cli/run.mjs --minutes 55 --state kqe-state.json
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: kqe-state.json
+          key: kqe-state-${{ github.run_id }}
+      - name: Status summary
+        if: always()
+        run: |
+          echo "### Bot status" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f kqe-state.json.heartbeat ]; then
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"; cat kqe-state.json.heartbeat >> "$GITHUB_STEP_SUMMARY"; echo >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else echo "No heartbeat was written (the run stopped early — read the log above)." >> "$GITHUB_STEP_SUMMARY"; fi
