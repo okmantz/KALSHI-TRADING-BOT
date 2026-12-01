@@ -18,7 +18,8 @@ import { RiskManager } from './risk.js';
 import { Ledger } from './portfolio.js';
 import { Executor } from './executor.js';
 import { findArbs } from './arb.js';
-import { nicheMap, clusterKey, subOf, subNiche } from './niche.js';
+import { nicheMap, clusterKey, subOf, subNiche, turboEvidence } from './niche.js';
+import { realismByFamily, breakerTripped, realismMult } from './realism.js';
 import { effectiveSettings, growthWeight } from './config.js';
 import { feeDollars } from './fees.js';
 import { gateStatus, FAMILIES } from './analytics.js';
@@ -65,6 +66,10 @@ export class Engine {
     this.niche = {}; // Edge Map: per-family sizing multiplier from earned evidence (niche.js)
     this.learned = {}; // per-model trust learned from its own resolved predictions (see learn.js)
     this.learnedSub = {}; // the same, per city / coin / league / index (Edge Map level 2)
+    this.realism = {}; // per family: how much of the predicted profit the settled trades really earned (realism.js)
+    this.famPause = {}; // families stood down for being significantly worse than predicted: { family: { until, since, reason } }
+    this.seen = new Map(); // ticker → how many separate looks it has looked tradeable on (confirmation, see confirmed())
+    this._sysEv = 0.4; // average evidence across families — scales the Turbo loss limits the system-level checks use
     this.logs = [];
     this.handlers = new Map();
     this.mcache = new Map();
@@ -84,8 +89,10 @@ export class Engine {
 
   shadowSettings() { return this.s.mode === 'live' ? { ...this.s, mode: 'paper', liveArmed: false } : this.s; }
   /** the settings the engine actually trades with right now: yours, with small-account Turbo blended in while equity is small */
-  eff() { return effectiveSettings(this.s, this._eq); }
-  shadowEff() { return effectiveSettings(this.shadowSettings(), this._eqShadow); }
+  eff() { return effectiveSettings(this.s, this._eq, this._sysEv); }
+  shadowEff() { return effectiveSettings(this.shadowSettings(), this._eqShadow, this._sysEv); }
+  /** settings for ONE candidate: Turbo's lot is scaled by how much its model family (and city/coin/league) has earned */
+  candSettings(ev, shadow = false) { return shadow ? effectiveSettings(this.shadowSettings(), this._eqShadow, ev) : effectiveSettings(this.s, this._eq, ev); }
   /** refresh the equity figures that decide whether Turbo is on */
   _syncEquity() {
     const t = this.now();
@@ -116,6 +123,7 @@ export class Engine {
     this.executor.ledger = this.ledger; this.shadow.ledger = this.ledgers.paper;
     const kill = await st.get('kv', 'kill');
     if (kill?.on) this.risk.kill = kill;
+    this.famPause = (await st.get('kv', 'famPause')) || {};
     this.calibRules = (await st.get('kv', 'calibRules'))?.rules || [];
     const wcal = await st.get('kv', 'weatherCal');
     if (wcal?.cal && !Object.keys(this.s.weather.cal || {}).length) this.s.weather.cal = wcal.cal;
@@ -301,7 +309,9 @@ export class Engine {
       // a city / coin / league with its own track record is trusted by THAT record; otherwise by its family's
       const rec = subRec && subRec.n >= (this.s.learn?.minResolved ?? 15) ? subRec : this.learned[fam0];
       const pred = this.s.learn?.enabled ? { ...raw, p: trust(raw.p, midPrice(m), rec, this.s.learn) } : raw;
-      const ev = evaluateMarket(m, pred, S, meta);
+      // an unproven family may not claim as big an edge over the market as a proven one (edge.js caps the disagreement)
+      const proven = this.niche[fam0]?.status === 'proven';
+      const ev = evaluateMarket(m, pred, S, meta, 20, { maxDisagree: proven ? S.edge.maxDisagreeProven : S.edge.maxDisagree });
       if (!ev.best) return;
       const b = ev.best;
       this.predByTicker.set(m.ticker, { p: ev.post.p, se: ev.post.se, ts: this.now() });
@@ -314,9 +324,14 @@ export class Engine {
       cand.cluster = clusterKey(cand);
       const sn = subNiche({ learnedSub: this.learnedSub, family: cand.family, sub, settings: S });
       cand.subStatus = sn.status;
-      cand.nicheMult = (this.niche[cand.family]?.mult ?? 1) * sn.mult;
+      const rz = this.realismFor(cand.family); // how much of the predicted profit this family's settled trades really earned
+      cand.realism = rz.mult;
+      cand.turboEv = rz.paused ? 0 : turboEvidence(this.niche[cand.family], sn);
+      cand.nicheMult = (this.niche[cand.family]?.mult ?? 1) * sn.mult * (rz.paused ? 0 : 1);
+      const Sc = this.candSettings(cand.turboEv); // Turbo's lot, scaled by what THIS family has earned
       const book = b.side === 'yes' ? m.askSize : m.bidSize;
-      const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: cand.nicheMult, feeFn: this.feeFnFor(cand, S) });
+      const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: cand.nicheMult, feeFn: this.feeFnFor(cand, Sc), settings: Sc, realism: rz.mult });
+      if (rz.paused) cand.reasons.push(`${cand.family} model stood down until ${new Date(rz.until).toISOString().slice(11, 16)}Z — ${rz.reason}`);
       if (sn.status === 'blocked') cand.reasons.push(`${sub} (${cand.family}) has not beaten the market over ${sn.n} settled predictions — sized to zero`);
       cand.count = sz.count; cand.stake = sz.stake;
       if (!cand.tradeable) cand.reasons.push(raw.note || 'research only');
@@ -324,6 +339,7 @@ export class Engine {
       if (!cand.count && !cand.reasons.length) cand.reasons.push('size is zero');
       cand.gatePass = !!this.gates[cand.family]?.pass;
       cand.status = cand.reasons.length === 0 ? 'ready' : b.evCons > 0 ? 'watch' : 'no-edge';
+      this.noteSeen(cand);
       out.push(cand);
     }, 8);
     return out;
@@ -349,7 +365,35 @@ export class Engine {
   freshSize(c, ledger = this.ledger, risk = this.risk) {
     const snap = ledger.snapshot(this.markets, this.now());
     const book = c.side === 'yes' ? c.askSize : c.bidSize;
-    return risk.size(c, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: c.nicheMult ?? 1, feeFn: this.feeFnFor(c, ledger === this.ledger ? this.eff() : this.shadowEff()) });
+    const Sc = this.candSettings(c.turboEv ?? 1, ledger !== this.ledger);
+    return risk.size(c, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: c.nicheMult ?? 1, feeFn: this.feeFnFor(c, Sc), settings: Sc, realism: c.realism ?? 1 });
+  }
+
+  /** realised-edge multiplier for a model family, and whether it is currently stood down (see realism.js) */
+  realismFor(fam) {
+    const cfg = this.s.realism || {};
+    if (cfg.enabled === false) return { mult: 1, paused: false };
+    const p = this.famPause[fam], t = this.now();
+    if (p && p.until > t) return { mult: 0, paused: true, until: p.until, reason: p.reason };
+    let mult = realismMult(this.realism, fam, cfg);
+    if (p && (this.realism[fam]?.n ?? 0) < 8) mult *= 0.5; // restarting after a stand-down: half size until it has fresh evidence
+    return { mult, paused: false };
+  }
+
+  /**
+   * Confirmation: a bet must look tradeable on `confirmScans` separate looks, at least `confirmGapSec` apart, with the price
+   * not drifting more than `confirmDrift` between them. A single glitchy quote or stale feed then cannot trigger an order.
+   */
+  noteSeen(c) {
+    const t = this.now();
+    if (c.status !== 'ready') { this.seen.delete(c.ticker); return; }
+    const X = this.s.exec, e = this.seen.get(c.ticker);
+    if (!e || e.side !== c.side || t - e.last > 6 * 60_000 || Math.abs(c.price - e.px) > (X.confirmDrift ?? 0.03)) { this.seen.set(c.ticker, { side: c.side, px: c.price, first: t, last: t, n: 1 }); return; }
+    if (t - e.last >= (X.confirmGapSec ?? 15) * 1000) { e.n++; e.last = t; e.px = c.price; }
+  }
+  confirmed(c) {
+    const need = this.s.exec.confirmScans ?? 1;
+    return need <= 1 || (this.seen.get(c.ticker)?.n ?? 0) >= need;
   }
 
   async autoTrade() {
@@ -367,6 +411,7 @@ export class Engine {
     let placed = 0;
     for (const c of ready) {
       if (placed >= maxN) break;
+      if (!this.confirmed(c)) continue; // not yet seen tradeable on enough separate looks
       if ((this.recent.get(c.ticker) || 0) > this.now() - 120_000) continue;
       if (this.ledger.positions.has(`${c.ticker}|yes`) || this.ledger.positions.has(`${c.ticker}|no`)) continue; // never hold both sides of one market
       if ((perCat[c.category] || 0) >= maxCat || events.has(c.event)) continue; // spread bets across categories and events
@@ -399,7 +444,8 @@ export class Engine {
     const base = c.evCons * c.pSide;
     if (!(w > 0)) return base;
     const hours = Math.max(0.25, ((c.closeMs || this.now()) - this.now()) / 3600_000);
-    return base / Math.max(0.3, 1 + w * (Math.sqrt(hours) - 1));
+    // capital that turns over faster compounds faster — but only as a tie-breaker (×1.33 at best, ×0.67 at worst), never over a better edge
+    return base / Math.min(1.5, Math.max(0.75, 1 + w * 0.25 * (Math.sqrt(hours) - 1)));
   }
 
   /**
@@ -540,6 +586,36 @@ export class Engine {
     this.learned = trackRecord(this.preds, this.s.learn);
     this.learnedSub = trackRecord(this.preds, this.s.learn, (r) => (r.sub ? `${r.family}|${r.sub}` : null));
     this.niche = nicheMap({ learned: this.learned, gates: this.gates, settings: this.s });
+    this.refreshRealism();
+  }
+
+  /** realised-vs-predicted profit per family, the circuit breaker that stands a significantly overconfident family down, and the Edge Map annotations */
+  refreshRealism() {
+    const cfg = this.s.realism || {}, t = this.now();
+    if (cfg.enabled === false) { this.realism = {}; this._sysEv = 1; return; }
+    const rows = [...this.ledgers.live.closedTrades(), ...this.ledgers.paper.closedTrades()];
+    const since = Object.fromEntries(Object.entries(this.famPause).map(([f, p]) => [f, p.since || 0]));
+    this.realism = realismByFamily(rows, cfg, since);
+    let changed = false;
+    for (const [fam, rec] of Object.entries(this.realism)) {
+      const p = this.famPause[fam];
+      if (p && p.until > t) continue;
+      const why = breakerTripped(rec, cfg);
+      if (!why) continue;
+      this.famPause[fam] = { until: t + (cfg.pauseHours ?? 12) * 3600_000, since: rec.lastClosedAt, reason: why, at: t };
+      changed = true;
+      this.logMsg('warn', `${fam} model stood down for ${cfg.pauseHours ?? 12}h — ${why}`);
+    }
+    if (changed) this.store.put('kv', 'famPause', this.famPause);
+    let sum = 0, k = 0;
+    for (const [fam, e] of Object.entries(this.niche)) {
+      const rz = this.realismFor(fam), rec = this.realism[fam];
+      if (rz.paused) { this.niche[fam] = { ...e, status: 'stood-down', why: `Stood down: ${rz.reason}. It sits out until ${new Date(rz.until).toISOString().slice(0, 16)}Z, then restarts at half size.` }; }
+      this.niche[fam].effMult = this.niche[fam].mult * (rz.paused ? 0 : Math.min(1, rz.mult)); // shown on the Edge Map: roughly how much of normal size this family gets
+      if (rec) this.niche[fam].realism = { n: rec.n, rho: rec.rho, z: rec.z };
+      if (this.s.models[fam] !== false) { sum += turboEvidence(this.niche[fam]); k++; }
+    }
+    this._sysEv = k ? sum / k : 0.4;
   }
 
   /** every trade (open, pending, closed) with the data behind it — for the Trades page and exports */
@@ -640,6 +716,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
+    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
   }
 }

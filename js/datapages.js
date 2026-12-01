@@ -59,7 +59,7 @@ export function sourcesPage(A) {
 }
 
 // ------------------------------------------------------------------ Edge Map (Strategies tab)
-const STATUS = { probation: ['On probation', 'warn'], developing: ['Developing', 'acc'], proven: ['Proven', 'pos'], blocked: ['Blocked', 'neg'], off: ['Not scaled', ''] };
+const STATUS = { probation: ['On probation', 'warn'], developing: ['Developing', 'acc'], proven: ['Proven', 'pos'], blocked: ['Blocked', 'neg'], 'stood-down': ['Stood down', 'neg'], off: ['Not scaled', ''] };
 /** second level of the Edge Map: each city / coin / league / index scored on its own settled predictions */
 function subNicheCard(learnedSub) {
   const rows = Object.entries(learnedSub).map(([key, v]) => ({ key, fam: key.split('|')[0], sub: key.split('|')[1], n: v.n, k: v.k })).filter((r) => r.n >= 5).sort((a, b) => b.k - a.k);
@@ -81,10 +81,10 @@ export function edgeMapView(A) {
         const [lab, tone] = STATUS[r.status] || [r.status, ''];
         return h('div', { class: 'edgecard ' + r.status },
           h('div', { class: 'rowx' }, h('b', null, (FAMS.find((f) => f[0] === r.family) || [0, r.family])[1]), h('span', { class: 'sp' }), pill(lab, tone)),
-          h('div', { class: 'mult' }, h('span', null, 'Bet size'), h('b', null, `${Math.round(r.mult * 100)}%`), h('small', null, 'of normal')),
-          h('div', { class: 'trustbar' }, h('i', { style: { width: Math.min(100, Math.round(r.mult * 80)) + '%' } })),
+          h('div', { class: 'mult' }, h('span', null, 'Bet size'), h('b', null, `${Math.round((r.effMult ?? r.mult) * 100)}%`), h('small', null, 'of normal')),
+          h('div', { class: 'trustbar' }, h('i', { style: { width: Math.min(100, Math.round((r.effMult ?? r.mult) * 80)) + '%' } })),
           h('p', { class: 'hint' }, r.why),
-          h('div', { class: 'kv' }, h('span', null, 'Settled predictions'), h('b', null, String(r.n)), h('span', null, 'Trust vs market'), h('b', null, isNum(r.k) ? fmtPct(r.k, 0) : '—'), h('span', null, 'Brier skill'), h('b', null, isNum(r.skill) ? fmtPct(r.skill, 1) : '—'), r.paper ? [h('span', null, 'Paper trades'), h('b', null, `${r.paper.n} · ROI ${fmtPct(r.paper.roi, 1)}`)] : null));
+          h('div', { class: 'kv' }, h('span', null, 'Settled predictions'), h('b', null, String(r.n)), h('span', null, 'Trust vs market'), h('b', null, isNum(r.k) ? fmtPct(r.k, 0) : '—'), h('span', null, 'Brier skill'), h('b', null, isNum(r.skill) ? fmtPct(r.skill, 1) : '—'), r.paper ? [h('span', null, 'Paper trades'), h('b', null, `${r.paper.n} · ROI ${fmtPct(r.paper.roi, 1)}`)] : null, r.realism ? [h('span', null, 'Edge that showed up'), h('b', null, `${Math.round(r.realism.rho * 100)}% (${r.realism.n} trades)`)] : null));
       }) : [h('p', { class: 'muted' }, 'Start the engine to build the map.')]),
       subNicheCard(e.getState().learnedSub || {}));
   };

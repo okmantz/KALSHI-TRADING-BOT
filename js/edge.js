@@ -41,11 +41,15 @@ export function kellyStake({ lcb, cost, bankroll, fraction }) {
  * Evaluate both sides of a market. Returns the best side plus a verdict.
  * pred: { p, se } raw model output; cfg: settings.edge; feeMeta: { feeType, multiplier }.
  */
-export function evaluateMarket(m, pred, settings, feeMeta = {}, refCount = 20) {
+export function evaluateMarket(m, pred, settings, feeMeta = {}, refCount = 20, { maxDisagree = null } = {}) {
   const cfg = settings.edge;
   const style = settings.exec.style;
   const q = midPrice(m);
   const post = posterior(pred.p, pred.se, q, cfg.priorStrength);
+  // A model may not claim to know more than `maxDisagree` better than the market. Giant claimed edges are overwhelmingly model error
+  // (a wrong station, a stale feed, a bad assumption), and Kelly sizing turns them into the biggest bets — so they are capped, not obeyed.
+  const D = maxDisagree ?? cfg.maxDisagree;
+  if (isNum(q) && isNum(D) && D > 0 && Math.abs(post.p - q) > D) { post.p = clamp(post.p, q - D, q + D); post.capped = true; }
   const role = style === 'maker' ? 'maker' : 'taker';
   const sides = [];
   for (const side of ['yes', 'no']) {

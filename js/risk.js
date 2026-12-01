@@ -48,8 +48,8 @@ export class RiskManager {
   }
 
   /** drawdown throttle: the deeper the hole, the smaller the bets (1 at the peak → `floor` as we approach the kill line) */
-  throttle(snap) {
-    const r = this.getSettings().risk;
+  throttle(snap, settings = null) {
+    const r = (settings || this.getSettings()).risk;
     const k = r.ddThrottle ?? 0;
     if (!k || !(snap.peak > 0)) return 1;
     const dd = Math.max(0, (snap.peak - snap.equity) / snap.peak);
@@ -60,15 +60,21 @@ export class RiskManager {
    * Size an order for a candidate. cand: { side, price, fee1, lcb, ticker, event, category }.
    * snap: ledger snapshot. Returns { count, stake, reasons }.
    */
-  size(cand, snap, { maxCountBook = Infinity, mult = 1, feeFn = null } = {}) {
-    const s = this.getSettings();
+  size(cand, snap, { maxCountBook = Infinity, mult = 1, feeFn = null, settings = null, realism = 1 } = {}) {
+    const s = settings || this.getSettings(); // `settings` lets the engine size one candidate with its own evidence-scaled Turbo lot
     const r = s.risk;
     const reasons = [];
     const bankroll = Math.max(snap.equity, 0);
     const cost = cand.price + cand.fee1;
-    let stake = kellyStake({ lcb: cand.lcb, cost, bankroll, fraction: r.kellyFraction });
-    if (stake <= 0) reasons.push('Kelly stake ≤ 0');
-    const thr = this.throttle(snap);
+    // Realised-edge shrink (realism.js): only `realism` × the claimed edge is believed, and Kelly is computed on THAT. A marginal
+    // edge disappears (it no longer covers the fee), a large one stays sizeable — far better than scaling every stake by the same factor.
+    const rho = Math.min(1.1, Math.max(0, Number.isFinite(realism) ? realism : 1));
+    // (the point-estimate edge is what gets shrunk; the safety margin between it and the lower bound stays as it was)
+    const point = Number.isFinite(cand.pSide) && cand.pSide >= cand.lcb ? cand.pSide : cand.lcb;
+    const lcbEff = rho < 1 && point > cand.price ? cand.price + rho * (point - cand.price) - (point - cand.lcb) : cand.lcb;
+    let stake = kellyStake({ lcb: lcbEff, cost, bankroll, fraction: r.kellyFraction });
+    if (stake <= 0) reasons.push(rho < 1 && cand.lcb > cost ? 'Kelly stake ≤ 0 (the edge, discounted to what has actually shown up, no longer covers the fee)' : 'Kelly stake ≤ 0');
+    const thr = this.throttle(snap, s);
     stake *= mult * thr; // evidence multiplier (niche.js) × drawdown throttle
     if (mult <= 0) reasons.push('this model has not beaten the market yet — sized to zero');
     const caps = [
@@ -81,13 +87,18 @@ export class RiskManager {
       ['total exposure cap', r.maxTotalPct * bankroll - snap.exposure.total],
       ['cash', snap.cash],
     ];
+    let capRoom = Infinity;
     for (const [name, room] of caps) {
+      capRoom = Math.min(capRoom, room);
       if (room < stake) { if (room < r.minOrderUsd) reasons.push(`${name} exhausted`); stake = Math.min(stake, Math.max(room, 0)); }
     }
     if (snap.openCount >= r.maxOpenPositions && !snap.exposure.byTicker[cand.ticker]) { reasons.push('max open positions'); stake = 0; }
-    const maxSpend = stake;
+    let maxSpend = stake;
     let feeBlocked = false;
     let count = Math.floor(stake / cost);
+    // Small-account Turbo only: when Kelly asks for nearly one whole contract (≥ 45%), buy that one — if every cap still has room for it. Without this a
+    // $50 account's Kelly stake rounds down to zero on almost every bet and it never trades. Bounded by the lot caps; the exact-fee check below still applies.
+    if (count === 0 && s._lot > 0 && stake >= 0.45 * cost && capRoom >= cost && snap.cash >= cost && stake > 0) { count = 1; maxSpend = cost * 1.03; }
     count = Math.min(count, Math.floor(maxCountBook));
     // Kalshi rounds each order's fee UP to the next cent, so a 1–5 contract order pays proportionally more than the per-contract
     // estimate used to rank it. Re-price with the real fee and shrink the order until the edge and the dollar caps still hold.
@@ -95,7 +106,7 @@ export class RiskManager {
       const floorEdge = (s.edge?.minEdge ?? 0) * 0.75;
       while (count > 0) {
         const total = count * cand.price + feeFn(count);
-        if (total <= maxSpend + 1e-9 && cand.lcb - total / count >= floorEdge) break;
+        if (total <= maxSpend + 1e-9 && lcbEff - total / count >= floorEdge) break;
         count--;
       }
       if (count === 0) { feeBlocked = true; reasons.push('fee rounding eats the edge on an order this small'); }

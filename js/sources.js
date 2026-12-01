@@ -2,7 +2,7 @@
 //   Open-Meteo ensemble + previous-runs APIs   (weather model ensembles, archived forecasts)
 //   api.weather.gov (NWS)                      (hourly forecast, station observations — settlement source family)
 //   ESPN public scoreboard JSON                (live scores, clock, pregame odds)
-//   Coinbase Exchange public API, Kraken       (crypto spot + candles)
+//   Coinbase Exchange, Kraken, Bitstamp, Gemini (crypto spot: a multi-venue consensus, like the index Kalshi settles on; candles from Coinbase/Kraken)
 //   Deribit public API                         (BTC/ETH implied volatility index — what the options market expects)
 //   The Odds API (optional, needs a free key)  (sportsbook consensus moneylines, de-vigged)
 //   Yahoo Finance chart endpoint               (S&P 500 / Nasdaq / Dow / oil / gold + VIX-type implied-vol indices; runner only — no browser CORS)
@@ -21,7 +21,7 @@ export class Sources {
     this.health = {};
   }
 
-  async json(name, url, ttlMs = 60_000, { timeoutMs = 12_000, headers } = {}) {
+  async json(name, url, ttlMs = 60_000, { timeoutMs = 12_000, headers, quiet = false } = {}) {
     ttlMs = Math.min(ttlMs, this.maxTtlMs);
     const hit = this.cache.get(url);
     if (hit && this.now() - hit.t < ttlMs) return hit.v;
@@ -39,7 +39,7 @@ export class Sources {
         return v;
       } catch (e) {
         this.cache.delete(url);
-        this.health[name] = { ok: false, err: String(e?.message || e), ts: this.now() };
+        if (!quiet) this.health[name] = { ok: false, err: String(e?.message || e), ts: this.now() };
         throw e;
       } finally { if (to) clearTimeout(to); }
     })();
@@ -124,17 +124,43 @@ export class Sources {
   }
 
   // ---------- crypto ----------
+  /**
+   * Spot price as a CONSENSUS of several venues. Kalshi settles crypto markets on a composite index of several exchanges
+   * (a ~60 s average), so the median of Coinbase / Kraken / Bitstamp / Gemini tracks the settlement price better than any single
+   * exchange — and a venue that is stale, glitching or down is out-voted instead of trusted. `dispersion` = (max − min) / median across
+   * the venues that answered; the crypto model refuses to trade when the venues disagree. Extra venues are best-effort: a venue that
+   * does not list the coin is remembered for 10 minutes instead of being asked every scan, and never turns the health table red.
+   */
   async spot(coin) {
-    try {
-      const j = await this.json('coinbase', `https://api.exchange.coinbase.com/products/${coin}-USD/ticker`, 3_000);
-      return { price: num(j.price), ts: Date.parse(j.time) || this.now(), src: 'coinbase' };
-    } catch (e) {
-      const pair = KRAKEN[coin];
-      if (!pair) throw e;
-      const j = await this.json('kraken', `https://api.kraken.com/0/public/Ticker?pair=${pair}`, 3_000);
-      const r = Object.values(j.result || {})[0];
-      return { price: num(r?.c?.[0]), ts: this.now(), src: 'kraken' };
-    }
+    const t = this.now();
+    this._down = this._down || new Map();
+    const lo = coin.toLowerCase();
+    const jobs = [
+      ['coinbase', true, async () => { const j = await this.json('coinbase', `https://api.exchange.coinbase.com/products/${coin}-USD/ticker`, 3_000); return { price: num(j.price), ts: Date.parse(j.time) || t }; }],
+    ];
+    if (KRAKEN[coin]) jobs.push(['kraken', true, async () => { const j = await this.json('kraken', `https://api.kraken.com/0/public/Ticker?pair=${KRAKEN[coin]}`, 3_000); const r = Object.values(j.result || {})[0]; return { price: num(r?.c?.[0]), ts: t }; }]);
+    jobs.push(
+      ['bitstamp', false, async () => { const j = await this.json('bitstamp', `https://www.bitstamp.net/api/v2/ticker/${lo}usd/`, 3_000, { quiet: true }); return { price: num(j.last), ts: (num(j.timestamp, 0) * 1000) || t }; }],
+      ['gemini', false, async () => { const j = await this.json('gemini', `https://api.gemini.com/v1/pubticker/${lo}usd`, 3_000, { quiet: true }); return { price: num(j.last), ts: num(j.volume?.timestamp, 0) || t }; }],
+    );
+    const live = jobs.filter(([name, core]) => core || (this._down.get(`${name}|${coin}`) || 0) < t);
+    const res = await Promise.allSettled(live.map(([, , f]) => f()));
+    const venues = [];
+    let firstErr = null;
+    res.forEach((r, i) => {
+      const name = live[i][0];
+      if (r.status === 'fulfilled' && Number.isFinite(r.value.price) && r.value.price > 0) venues.push({ src: name, price: r.value.price, ts: r.value.ts });
+      else { firstErr = firstErr || r.reason || new Error(`${name}: no price`); if (!live[i][1]) this._down.set(`${name}|${coin}`, t + 10 * 60_000); }
+    });
+    if (!venues.length) throw firstErr || new Error('no venue returned a price');
+    const med = (a) => { const b = a.slice().sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+    let use = venues;
+    if (venues.length >= 3) { const m0 = med(venues.map((v) => v.price)); use = venues.filter((v) => Math.abs(v.price / m0 - 1) <= 0.005); if (use.length < 2) use = venues; } // out-vote a venue that is off by >0.5%
+    const price = med(use.map((v) => v.price));
+    const prices = use.map((v) => v.price);
+    const dispersion = use.length > 1 ? (Math.max(...prices) - Math.min(...prices)) / price : 0;
+    const cb = use.find((v) => v.src === 'coinbase');
+    return { price, ts: cb ? cb.ts : Math.max(...use.map((v) => v.ts)), src: use.length > 1 ? 'composite' : use[0].src, venues: use.map((v) => v.src), dispersion, n: use.length };
   }
   /** Deribit DVOL (30-day implied vol index) as an annualised decimal, e.g. 0.52. BTC and ETH only. Units are normalised defensively. */
   async impliedVol(coin) {

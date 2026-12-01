@@ -69,3 +69,21 @@ export function subNiche({ learnedSub = {}, family, sub, settings }) {
   if (L.k < (cfg.blockBelowK ?? 0.12) && n >= (cfg.subBlockMinN ?? 25)) return { mult: 0, status: 'blocked', n, k: L.k };
   return { mult: clamp(0.35 + 0.85 * L.k, 0.35, 1.1), status: L.k >= 0.5 ? 'strong' : 'weak', n, k: L.k };
 }
+
+/**
+ * How much has this market family earned the right to a bigger Turbo lot? 0 = nothing (blocked / stood down), 1 = proven.
+ * A family with no track record starts small (0.15), and a city / coin / league with its own record moves it up or down.
+ */
+export function turboEvidence(entry, sub = null) {
+  if (!entry) return 0.15;
+  let e;
+  switch (entry.status) {
+    case 'proven': e = 1; break;
+    case 'developing': e = clamp(0.35 + 0.5 * (entry.k ?? 0.5), 0.35, 0.85); break;
+    case 'off': e = 0.5; break;
+    case 'blocked': case 'stood-down': e = 0; break;
+    default: e = 0.15; // probation
+  }
+  if (e > 0 && sub) e = clamp(e + (sub.status === 'strong' ? 0.1 : sub.status === 'weak' ? -0.15 : 0), 0, 1);
+  return e;
+}

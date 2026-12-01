@@ -25,7 +25,7 @@ export function sourcesFor(c) {
       break;
     case 'crypto':
       out.push(
-        { key: f.src === 'kraken' ? 'kraken' : 'coinbase', role: 'Live price', name: f.src === 'kraken' ? 'Kraken' : 'Coinbase Exchange', url: f.src === 'kraken' ? 'https://www.kraken.com/prices' : `https://exchange.coinbase.com/trade/${f.coin}-USD`, detail: 'Spot price and 5-minute / hourly candles for realised volatility.', used: true },
+        { key: f.src === 'kraken' ? 'kraken' : 'coinbase', role: 'Live price', name: f.src === 'composite' ? `Median of ${f.venues || 'several'} exchanges (Coinbase, Kraken, Bitstamp, Gemini)` : f.src === 'kraken' ? 'Kraken' : 'Coinbase Exchange', url: f.src === 'kraken' ? 'https://www.kraken.com/prices' : `https://exchange.coinbase.com/trade/${f.coin}-USD`, detail: 'Spot price (the median across venues, like the index Kalshi settles on; venues that disagree stop the bot trading) and 5-minute / hourly candles for realised volatility.', used: true },
         { key: 'deribit', role: 'Implied volatility', name: 'Deribit volatility index (DVOL)', url: `https://www.deribit.com/statistics/${f.coin || 'BTC'}/volatility-index`, detail: 'What the options market expects — blended with realised volatility so the model sees events before price does.', used: f.impliedVol !== null && f.impliedVol !== undefined },
       );
       break;

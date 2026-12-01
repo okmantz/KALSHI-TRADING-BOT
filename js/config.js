@@ -1,8 +1,11 @@
 // config.js — defaults + settings persistence.
 // Everything that can change risk lives here so the UI, engine, CLI and tests all share it.
 
+/** bump when a default changes in a way saved settings must follow (see migrateSettings) */
+export const SETTINGS_VERSION = 2;
+
 export const DEFAULTS = {
-  version: 1,
+  version: SETTINGS_VERSION,
   env: 'prod', // prod | prod_legacy | demo | demo_legacy
   proxy: '', // optional CORS proxy (see worker/cors-proxy.js)
   keyId: '',
@@ -36,6 +39,24 @@ export const DEFAULTS = {
     maxPrice: 0.96,
     requireGate: true, // live orders only for model families that passed the statistical gate
     minWinProb: 0.60, // only take bets the model says win at least this often — the main lever for a high win rate
+    maxDisagree: 0.30, // a model may not claim to know more than this many points better than the market price (unproven families)
+    maxDisagreeProven: 0.45, // …and this many once the family has passed the statistical gate. Huge claimed edges are usually model error, not alpha.
+  },
+
+  // Realised-edge feedback (see js/realism.js). The bot compares what its settled trades actually earned with what the model
+  // said they would, shrinks every bet by that ratio, and stands a model family down when its results are significantly worse
+  // than it predicted. This applies in every trading style and with Turbo on or off.
+  realism: {
+    enabled: true,
+    prior: 0.9, // before any evidence, assume 90% of the claimed edge is real (on top of learn.js trust); Kelly is computed on the shrunk edge
+    priorN: 30, // …worth this many trades of evidence
+    expRoi: 0.10, // typical expected return per $ staked (scales the prior)
+    cap: 1.1, // never size up by more than this on a lucky run
+    floor: 0.0,
+    window: 40, // most recent settled trades per family that count
+    breakerZ: -1.75, // z-score of (actual − predicted) profit at which a family that is also losing money is stood down
+    breakerMin: 12, // …but only once it has this many settled trades
+    pauseHours: 12, // how long a stood-down family sits out (then restarts at half size on a clean slate)
   },
 
   learn: {
@@ -82,7 +103,10 @@ export const DEFAULTS = {
     minHoldSec: 90, // never sell a position younger than this (stops churn on quote jitter)
     maxPerCycle: 3, // new orders per scan
     maxPerCategoryPerCycle: 2, // spread bets across weather / crypto / sports / etc.
-    recycle: true, // Turbo only: sell a slow-paying bet early when the cash is needed for a clearly faster one
+    recycle: false, // Turbo only, OFF by default: sells a slow bet early at the bid (paying spread + fee twice). Opt in only if you want it.
+    // A bet must look good on `confirmScans` separate looks at least `confirmGapSec` apart (price drift ≤ `confirmDrift`) — one glitchy
+    // quote or a stale feed is how bots get picked off. A giant claimed edge is not a reason to skip this; glitches are what make them.
+    confirmScans: 2, confirmGapSec: 10, confirmDrift: 0.03,
   },
 
   models: { weather: true, rain: true, crypto: true, finance: true, sports: true, calibration: true, arbitrage: true },
@@ -141,25 +165,25 @@ export function detectPreset(s) {
 
 // ------------------------------------------------------------------ Small-account Turbo
 /**
- * What Turbo changes, per trading style. Each number is the value used at full Turbo; the engine uses max(yours, this)
- * for size caps and loss limits (so Turbo never makes anything stricter than you set it) and min(yours, this) for entry
- * filters. Between `threshold` and threshold×(1+taper) the two are blended, so there is no cliff at $100.
- * The values were chosen with scripts/sizing-sim.mjs (a bankroll simulation — run it to see the trade-offs).
+ * v4.2 redesign. Turbo exists for one reason: on a $50 account the percentage caps round down to a fraction of a contract, so
+ * the bot cannot trade at all. v4.1 "fixed" that by also LOWERING the minimum edge and making bets, loss limits and exposure
+ * several times bigger — which sized up the very trades whose edge is least certain, and a model that is only half as good as it
+ * claims then loses money faster the bigger it bets (see scripts/sizing-sim.mjs, which still has the old rules for comparison).
+ *
+ * Turbo now only does what a small account actually needs:
+ *   • a LOT FLOOR — every per-position cap is at least a small fixed share of the account (`lotPct`), so one or two contracts fit;
+ *   • tiny orders are allowed (`minOrderUsd`) — the exact-fee check in risk.size() still refuses any order whose edge the 1¢ fee rounding eats;
+ *   • loss limits are set relative to the lot (a single lot can no longer trip the daily halt by itself), but are NEVER looser than ~2.5–3.5 lots;
+ *   • the lot is scaled by EVIDENCE: a model family that has not earned trust yet (probation) gets ~40% of the lot, a proven one 100%.
+ * It does NOT lower the minimum edge, raise the Kelly fraction, or sell positions early. Realised-edge feedback (realism.js) applies on top.
+ * `lotPct` is the share of equity per position at full Turbo and full evidence.
  */
 export const GROWTH = {
-  safe: {
-    risk: { kellyFraction: 0.20, maxTradePct: 0.08, maxMarketPct: 0.10, maxEventPct: 0.12, maxClusterPct: 0.10, maxCategoryPct: 0.40, maxTotalPct: 0.55, dailyLossPct: 0.12, maxDrawdownPct: 0.30, maxDailyDeployPct: 1.5 },
-    low: { minOrderUsd: 0.25 }, edge: { minEdge: 0.045 }, exec: { maxPerCycle: 3, maxPerCategoryPerCycle: 3 },
-  },
-  balanced: {
-    risk: { kellyFraction: 0.25, maxTradePct: 0.10, maxMarketPct: 0.12, maxEventPct: 0.15, maxClusterPct: 0.12, maxCategoryPct: 0.55, maxTotalPct: 0.70, dailyLossPct: 0.14, maxDrawdownPct: 0.35, maxDailyDeployPct: 2.5 },
-    low: { minOrderUsd: 0.25 }, edge: { minEdge: 0.035 }, exec: { maxPerCycle: 4, maxPerCategoryPerCycle: 3 },
-  },
-  active: {
-    risk: { kellyFraction: 0.33, maxTradePct: 0.12, maxMarketPct: 0.14, maxEventPct: 0.18, maxClusterPct: 0.14, maxCategoryPct: 0.70, maxTotalPct: 0.90, dailyLossPct: 0.16, maxDrawdownPct: 0.40, maxDailyDeployPct: 4 },
-    low: { minOrderUsd: 0.25 }, edge: { minEdge: 0.025 }, exec: { maxPerCycle: 6, maxPerCategoryPerCycle: 4 },
-  },
+  safe: { lotPct: 0.06, catCap: 0.35, totalCap: 0.45, deploy: 1.0, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
+  balanced: { lotPct: 0.08, catCap: 0.45, totalCap: 0.60, deploy: 1.5, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
+  active: { lotPct: 0.10, catCap: 0.55, totalCap: 0.75, deploy: 2.0, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
 };
+const EVIDENCE_FLOOR = 0.4; // share of the lot a family with no track record gets
 
 /** 0 = normal limits … 1 = full Turbo, from the account's current equity */
 export function growthWeight(s, equity) {
@@ -172,29 +196,53 @@ export function growthWeight(s, equity) {
   return equity >= hi ? 0 : (hi - equity) / (hi - T);
 }
 
-/** settings as the engine should use them right now (Turbo blended in). Returns `s` itself when Turbo is off. */
-export function effectiveSettings(s, equity) {
+/**
+ * settings as the engine should use them right now (Turbo blended in). Returns `s` itself when Turbo is off.
+ * `evidence` (0…1) is how much this model family has earned: 0 = no record → small lot, 1 = proven → full lot.
+ */
+export function effectiveSettings(s, equity, evidence = 1) {
   const w = growthWeight(s, equity);
   if (w <= 0) return s;
   const style = PRESETS[s.style] ? s.style : 'balanced';
   const G = GROWTH[style];
-  const blend = (base, target, pick) => (Number.isFinite(base) ? base + w * (pick(base, target) - base) : base);
-  const out = { ...s, risk: { ...s.risk }, edge: { ...s.edge }, exec: { ...s.exec }, scan: { ...s.scan }, _turbo: w };
-  for (const [k, v] of Object.entries(G.risk)) out.risk[k] = blend(s.risk[k], v, Math.max);
-  for (const [k, v] of Object.entries(G.low)) out.risk[k] = blend(s.risk[k], v, Math.min);
-  for (const [k, v] of Object.entries(G.edge)) out.edge[k] = blend(s.edge[k], v, Math.min);
-  for (const [k, v] of Object.entries(G.exec)) out.exec[k] = Math.round(blend(s.exec[k], v, Math.max));
-  out.scan.hotEverySec = Math.round(blend(s.scan.hotEverySec, 12, Math.min));
+  const ev = Math.min(1, Math.max(0, Number.isFinite(evidence) ? evidence : 1));
+  const lot = G.lotPct * w * (EVIDENCE_FLOOR + (1 - EVIDENCE_FLOOR) * ev); // share of equity per position
+  const up = (base, target) => (Number.isFinite(base) ? Math.max(base, target) : base);
+  const out = { ...s, risk: { ...s.risk }, edge: { ...s.edge }, exec: { ...s.exec }, scan: { ...s.scan }, _turbo: w, _lot: lot };
+  const r = out.risk;
+  r.maxTradePct = up(s.risk.maxTradePct, lot);
+  r.maxMarketPct = up(s.risk.maxMarketPct, lot * 1.25);
+  r.maxEventPct = up(s.risk.maxEventPct, lot * 1.5);
+  r.maxClusterPct = up(s.risk.maxClusterPct, lot * 1.5);
+  r.maxCategoryPct = up(s.risk.maxCategoryPct, Math.min(G.catCap, lot * 6));
+  r.maxTotalPct = up(s.risk.maxTotalPct, Math.min(G.totalCap, lot * 9));
+  r.dailyLossPct = up(s.risk.dailyLossPct, lot * 2.5); // one lot can't halt the day on its own
+  r.maxDrawdownPct = up(s.risk.maxDrawdownPct, lot * 3.5);
+  r.maxDailyDeployPct = up(s.risk.maxDailyDeployPct, G.deploy * w);
+  for (const [k, v] of Object.entries(G.low)) r[k] = Number.isFinite(s.risk[k]) ? s.risk[k] + w * (Math.min(s.risk[k], v) - s.risk[k]) : s.risk[k];
+  out.scan.hotEverySec = Math.round(Number.isFinite(s.scan.hotEverySec) ? s.scan.hotEverySec + w * (Math.min(s.scan.hotEverySec, 12) - s.scan.hotEverySec) : s.scan.hotEverySec);
   return out;
 }
 
 /** the settings the 24/7 runner should use — never credentials, never the mode (paper/live is decided on the server) */
 export function runnerConfig(s) {
   const out = structuredClone(s);
-  for (const k of ['keyId', 'rememberKey', 'liveArmed', 'mode', 'env', 'proxy', 'autoTrade', 'version']) delete out[k];
+  for (const k of ['keyId', 'rememberKey', 'liveArmed', 'mode', 'env', 'proxy', 'autoTrade']) delete out[k];
+  out.version = SETTINGS_VERSION; // so the runner knows these values were chosen under the current rules (see migrateSettings)
   if (out.alerts) out.alerts = {};
   if (out.sports) out.sports.oddsApiKey = '';
   return out;
+}
+
+/**
+ * Saved settings (browser storage, an exported bot.config.json) carry every value they were saved with, so a changed DEFAULT never reaches
+ * them on its own. v2 (bot v4.2): early selling ("recycle") is now opt-in — v4.1 saved `true` into everyone's settings, and a config file
+ * without a `version` counts as v1. Mutates and returns `s`.
+ */
+export function migrateSettings(s, fromVersion) {
+  if ((Number(fromVersion) || 1) < 2) s.exec.recycle = false;
+  s.version = SETTINGS_VERSION;
+  return s;
 }
 
 function deepMerge(base, over) {
@@ -214,7 +262,8 @@ export function loadSettings(ns = '') {
   try {
     if (typeof localStorage === 'undefined') return structuredClone(DEFAULTS);
     const raw = localStorage.getItem(nsKey(ns));
-    const s = deepMerge(DEFAULTS, raw ? JSON.parse(raw) : {});
+    const saved = raw ? JSON.parse(raw) : {};
+    const s = migrateSettings(deepMerge(DEFAULTS, saved), saved.version);
     s.liveArmed = false; // never persist armed state across sessions
     return s;
   } catch {
