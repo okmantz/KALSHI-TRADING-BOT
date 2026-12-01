@@ -27,12 +27,13 @@ Keep it alive with Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.
 - **Edge Map**: each strategy trades small on probation, grows only after beating the market price with statistical significance, and is sized to zero if it does not.
 - **Proving ground**: in live mode, strategies that have not passed the gate trade on a simulated book at real prices to earn it — never real orders.
 - **Risk**: caps per trade / market / event / category / correlated cluster / day's deployment, drawdown throttle, losing-streak pause, daily-loss halt, drawdown kill switch (cancels resting orders, survives restarts), exchange-pause and clock-skew guards, reconciliation with your real balance and positions.
-- **Small-account Turbo**: at $100 or less the bot sizes up and favours fast-paying bets so a small account can grow; choose Auto / Always / Off in Settings.
+- **Small-account Turbo**: at $100 or less every bet gets a small whole-contract lot floor so a small account can trade at all; the lot scales with how much each strategy has earned, and nothing about the edge bar, Kelly fraction or exits is loosened. Choose Auto / Always / Off in Settings.
+- **Self-checks**: bets are sized on the share of the model's claimed edge that has actually shown up in settled trades; a family that is losing and significantly worse than predicted is stood down; claimed edges are capped; a bet needs two separate looks; crypto prices are a multi-exchange median.
 - **Safe / Balanced / Active** presets change dozens of limits at once (see the table in the manual).
 - **Transparency**: every market sheet and the Sources page show the feeds behind a prediction, with links and live health.
 
 ## Tests
-`npm test` (41 + 27 + 26 offline tests incl. live-order path against the simulated exchange) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard) · `npm run demo` · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
+`npm test` (41 + 27 + 26 + 18 offline tests incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
 
 ## Caveats
 - Kalshi API shapes, fees and order semantics can change; `js/kalshi.js` implements the V2 order endpoint (YES-book bid/ask; the NO-side mapping is inferred from the docs — the practice-account order test exists to confirm it on your key).
