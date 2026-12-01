@@ -534,5 +534,6 @@ export function demoSettings(base) {
   s.paperBankroll = 1000;
   s.scan = { ...s.scan, horizonHours: 2, fullEverySec: 20, hotEverySec: 6, maxPages: 2 };
   s.models = { ...s.models };
+  s.weather = { ...s.weather, ensembleModels: ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps'] }; // the simulated exchange only models these three
   return s;
 }

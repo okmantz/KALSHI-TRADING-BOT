@@ -29,6 +29,9 @@ export function sourcesFor(c) {
         { key: 'deribit', role: 'Implied volatility', name: 'Deribit volatility index (DVOL)', url: `https://www.deribit.com/statistics/${f.coin || 'BTC'}/volatility-index`, detail: 'What the options market expects — blended with realised volatility so the model sees events before price does.', used: f.impliedVol !== null && f.impliedVol !== undefined },
       );
       break;
+    case 'finance':
+      out.push({ key: 'yahoo', role: 'Live level & implied volatility', name: 'Yahoo Finance chart data (index/commodity + its VIX-type volatility index)', url: `https://finance.yahoo.com/quote/${encodeURIComponent(f.asset === 'SPX' ? '^GSPC' : f.asset === 'NDX' ? '^NDX' : f.asset === 'DJI' ? '^DJI' : f.asset === 'WTI' ? 'CL=F' : 'GC=F')}`, detail: 'Latest level, 5-minute bars for realised volatility, and the options market\'s own volatility index. Works in the 24/7 runner (browsers cannot call it).', used: true });
+      break;
     case 'sports':
       out.push(
         { key: 'espn', role: 'Live score & clock', name: 'ESPN scoreboard', url: `https://www.espn.com/${tick(f.league).replace('ncaamb', 'mens-college-basketball')}/scoreboard`, detail: 'Score, period and game clock turn into a win probability.', used: true },
@@ -58,6 +61,7 @@ export const FEEDS = [
   { key: 'coinbase', name: 'Coinbase Exchange', feeds: 'Crypto', url: 'https://docs.cdp.coinbase.com/exchange/introduction/welcome', cost: 'Free', detail: 'Spot price and candles.' },
   { key: 'kraken', name: 'Kraken', feeds: 'Crypto (backup)', url: 'https://docs.kraken.com/api/', cost: 'Free', detail: 'Fallback price feed if Coinbase is unreachable.' },
   { key: 'deribit', name: 'Deribit DVOL', feeds: 'Crypto', url: 'https://www.deribit.com/statistics/BTC/volatility-index', cost: 'Free', detail: 'Implied volatility from the BTC / ETH options market.' },
+  { key: 'yahoo', name: 'Yahoo Finance charts', feeds: 'Indices & commodities (runner only)', url: 'https://finance.yahoo.com', cost: 'Free', detail: 'S&P 500 / Nasdaq / Dow / oil / gold levels and the VIX-type volatility indices. Browsers cannot call it, so this feed works in the 24/7 runner.' },
   { key: 'espn', name: 'ESPN scoreboard', feeds: 'Sports', url: 'https://www.espn.com', cost: 'Free', detail: 'Live scores, clocks and a pre-game line.' },
   { key: 'odds-api', name: 'The Odds API', feeds: 'Sports (optional)', url: 'https://the-odds-api.com', cost: 'Free tier, your own key', detail: 'Consensus of many sportsbooks, margin removed — the best free pre-game probability.' },
   { key: 'kalshi', name: 'Kalshi API', feeds: 'Everything', url: 'https://docs.kalshi.com', cost: 'Free', detail: 'Markets, order books, rules, your balance and orders.' },

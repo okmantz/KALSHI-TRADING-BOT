@@ -12,18 +12,21 @@ import { isNum, clamp } from './util.js';
 
 /**
  * preds: logged predictions [{ticker, family, p (posterior), pRaw (model), q (market mid), result 0|1}]
- * Returns { [family]: { k, n, rawK, brierModel, brierMarket, hit } } for families with any resolved rows.
+ * Returns { [key]: { k, n, rawK, brierModel, brierMarket, hit } } for every key (default: the model family) with resolved rows.
+ * keyFn lets the engine score finer groups too (family|city, family|coin…) — see niche.js subNiche().
  */
-export function trackRecord(preds, learnCfg = {}) {
+export function trackRecord(preds, learnCfg = {}, keyFn = (r) => r.family) {
   const priorK = learnCfg.priorK ?? 0.7, priorN = learnCfg.priorN ?? 30, minN = learnCfg.minResolved ?? 15;
   const by = new Map();
   for (const r of preds) {
     if (!(r.result === 0 || r.result === 1) || !isNum(r.q) || !isNum(r.pRaw)) continue;
     // one row per ticker (the latest), so a market logged many times cannot dominate
-    const f = by.get(r.family) || new Map();
+    const key = keyFn(r);
+    if (!key) continue;
+    const f = by.get(key) || new Map();
     const prev = f.get(r.ticker);
     if (!prev || r.ts > prev.ts) f.set(r.ticker, r);
-    by.set(r.family, f);
+    by.set(key, f);
   }
   const out = {};
   for (const [fam, rows] of by) {

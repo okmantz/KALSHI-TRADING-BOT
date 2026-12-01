@@ -5,6 +5,7 @@
 //   Coinbase Exchange public API, Kraken       (crypto spot + candles)
 //   Deribit public API                         (BTC/ETH implied volatility index — what the options market expects)
 //   The Odds API (optional, needs a free key)  (sportsbook consensus moneylines, de-vigged)
+//   Yahoo Finance chart endpoint               (S&P 500 / Nasdaq / Dow / oil / gold + VIX-type implied-vol indices; runner only — no browser CORS)
 // Every call goes through Sources.json() so we get caching, timeouts and a health table for the UI.
 
 import { num, ymd } from './util.js';
@@ -147,6 +148,19 @@ export class Sources {
     if (v > 3) v /= 100; // published as percent (e.g. 52) → decimal
     if (v < 0.05 || v > 5) return null; // implausible → ignore rather than trade on it
     return { iv: v, ts: Number(last[0]) || end, src: 'deribit-dvol' };
+  }
+  // ---------- stock indices / commodities (free Yahoo Finance chart endpoint; no browser CORS → runner only) ----------
+  /** { price, ts, bars:[{t,c}] } for a symbol such as ^GSPC, ^VIX, CL=F */
+  async yahooChart(sym, interval = '5m', range = '5d') {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=${interval}&range=${range}&includePrePost=false`;
+    const headers = typeof window === 'undefined' ? { 'User-Agent': 'Mozilla/5.0 (compatible; kalshi-quant-engine)' } : undefined;
+    const j = await this.json('yahoo', url, interval === '1d' ? 30 * 60_000 : 60_000, { headers });
+    const r = j?.chart?.result?.[0];
+    if (!r) throw new Error('Yahoo: ' + (j?.chart?.error?.description || 'no data'));
+    const q = r.indicators?.quote?.[0] || {}, ts = r.timestamp || [];
+    const bars = ts.map((t, i) => ({ t: t * 1000, c: q.close?.[i] })).filter((b) => Number.isFinite(b.c));
+    const price = num(r.meta?.regularMarketPrice, bars.length ? bars[bars.length - 1].c : NaN);
+    return { price, ts: (r.meta?.regularMarketTime || 0) * 1000 || (bars.length ? bars[bars.length - 1].t : 0), bars };
   }
   /** closes oldest→newest for the requested granularity (seconds) */
   async closes(coin, granularity = 300) {

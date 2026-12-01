@@ -2,6 +2,8 @@
 // This is the "universal scanner" front-end: unknown market types fall into the generic
 // 'other' family where only data-driven (calibration lab) and structural (arbitrage) logic applies.
 
+import { assetForSeries } from './models/finance.js';
+
 const LEAGUES = {
   NBA: { path: 'basketball/nba', kind: 'margin', sigmaMin: 1.73, T: 48, home: 2.5, unit: 'min', periods: 4, plen: 12 },
   WNBA: { path: 'basketball/wnba', kind: 'margin', sigmaMin: 1.82, T: 40, home: 2.0, unit: 'min', periods: 4, plen: 10 },
@@ -32,6 +34,7 @@ export function classify(m) {
   if ((g = COIN_RE.exec(s))) return { family: 'crypto', category: 'Crypto', coin: g[1] };
   if ((g = /^KX([A-Z0-9]+?)(GAME|SPREAD|WINNER)$/.exec(s)) && LEAGUES[g[1]]) return { family: 'sports', category: 'Sports', league: g[1], market: g[2] === 'SPREAD' ? 'spread' : 'winner' };
   if (/^KX(CPI|PAYROLL|FED|GDP|UNRATE|JOBS|INFL|RATE|FOMC|PCE)/.test(s) || /\b(cpi|inflation|unemployment|fed funds|gdp|payrolls)\b/.test(t)) return { family: 'other', category: 'Economics' };
+  if ((g = assetForSeries(s))) return { family: 'finance', category: 'Financials', asset: g };
   if (/^KX(INX|NASDAQ|DOW|SPX|OIL|GOLD|WTI)/.test(s)) return { family: 'other', category: 'Financials' };
   if (/^KX(PRES|SENATE|HOUSE|GOV|ELECT|TRUMP|BIDEN|POL)/.test(s) || /\b(president|senate|election|congress|governor)\b/.test(t)) return { family: 'other', category: 'Politics' };
   if (/^KX(NBA|NFL|NHL|MLB|NCAA|EPL|MLS|UFC|PGA|TENNIS|F1|WNBA)/.test(s)) return { family: 'other', category: 'Sports' };

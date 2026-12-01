@@ -60,7 +60,7 @@ export class RiskManager {
    * Size an order for a candidate. cand: { side, price, fee1, lcb, ticker, event, category }.
    * snap: ledger snapshot. Returns { count, stake, reasons }.
    */
-  size(cand, snap, { maxCountBook = Infinity, mult = 1 } = {}) {
+  size(cand, snap, { maxCountBook = Infinity, mult = 1, feeFn = null } = {}) {
     const s = this.getSettings();
     const r = s.risk;
     const reasons = [];
@@ -85,9 +85,23 @@ export class RiskManager {
       if (room < stake) { if (room < r.minOrderUsd) reasons.push(`${name} exhausted`); stake = Math.min(stake, Math.max(room, 0)); }
     }
     if (snap.openCount >= r.maxOpenPositions && !snap.exposure.byTicker[cand.ticker]) { reasons.push('max open positions'); stake = 0; }
+    const maxSpend = stake;
+    let feeBlocked = false;
     let count = Math.floor(stake / cost);
     count = Math.min(count, Math.floor(maxCountBook));
-    if (count * cost < r.minOrderUsd) { reasons.push(`order below $${r.minOrderUsd} minimum`); count = 0; }
-    return { count, stake: count * cost, reasons };
+    // Kalshi rounds each order's fee UP to the next cent, so a 1–5 contract order pays proportionally more than the per-contract
+    // estimate used to rank it. Re-price with the real fee and shrink the order until the edge and the dollar caps still hold.
+    if (feeFn && count > 0) {
+      const floorEdge = (s.edge?.minEdge ?? 0) * 0.75;
+      while (count > 0) {
+        const total = count * cand.price + feeFn(count);
+        if (total <= maxSpend + 1e-9 && cand.lcb - total / count >= floorEdge) break;
+        count--;
+      }
+      if (count === 0) { feeBlocked = true; reasons.push('fee rounding eats the edge on an order this small'); }
+    }
+    const spend = count > 0 ? (feeFn ? count * cand.price + feeFn(count) : count * cost) : 0;
+    if (count === 0 || spend < r.minOrderUsd) { if (!feeBlocked) reasons.push(`order below $${r.minOrderUsd} minimum`); count = 0; }
+    return { count, stake: count > 0 ? spend : 0, reasons };
   }
 }

@@ -13,6 +13,11 @@ export const DEFAULTS = {
   autoTrade: false,
   paperBankroll: 1000,
 
+  // Small-account Turbo: with a small balance the normal percentage caps round down to one contract per bet and growth
+  // crawls. While it is on, sizing/loss limits are widened (never tightened) per trading style — see GROWTH below.
+  //   mode: 'auto' = on while equity <= threshold (tapering off over the next `taper` share above it) | 'always' | 'off'
+  growth: { mode: 'auto', threshold: 100, taper: 0.25 },
+
   scan: {
     maxPages: 4, // pages of 1000 open markets per full scan
     horizonHours: 72, // only consider markets closing within this window
@@ -77,20 +82,22 @@ export const DEFAULTS = {
     minHoldSec: 90, // never sell a position younger than this (stops churn on quote jitter)
     maxPerCycle: 3, // new orders per scan
     maxPerCategoryPerCycle: 2, // spread bets across weather / crypto / sports / etc.
+    recycle: true, // Turbo only: sell a slow-paying bet early when the cash is needed for a clearly faster one
   },
 
-  models: { weather: true, rain: true, crypto: true, sports: true, calibration: true, arbitrage: true },
+  models: { weather: true, rain: true, crypto: true, finance: true, sports: true, calibration: true, arbitrage: true },
 
   alerts: { webhookUrl: '' }, // Discord / Slack / ntfy.sh / JSON webhook for trade + safety alerts
   weather: {
-    ensembleModels: ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps'],
+    ensembleModels: ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps', 'ecmwf_aifs025'],
     sigmaByLeadDays: [1.0, 2.0, 2.8, 3.5, 4.2],
     cal: {}, // per-city { bias, sigma } produced by the weather backtest
     allowUnverifiedStations: false,
     autoCalibrate: true, // refit each city's forecast bias/error from Kalshi's own settled results (every 12h, shrunk toward zero)
     sigmaMult: 1, // >1 = assume forecasts are less accurate (more cautious), <1 = more confident
   },
-  crypto: { tailDof: 5, volMult: 1.0, useImplied: true }, // useImplied: blend in Deribit's implied-vol index (BTC/ETH)
+  crypto: { tailDof: 5, volMult: 1.0, useImplied: true, settleAvgSec: 60 }, // useImplied: blend in Deribit's implied-vol index (BTC/ETH); settleAvgSec: Kalshi settles on a ~60 s average of the index, which shrinks the last minute's variance
+  finance: { tailDof: 5, volMult: 1.0, overnightVarShare: 0.3 }, // stock indices / oil / gold: implied-vol index (VIX…) blended with recent realised vol
   sports: { sigmaScale: 1.0, oddsApiKey: '', oddsTtlMin: 20 }, // oddsApiKey: optional free key from the-odds-api.com → sportsbook consensus
 };
 
@@ -129,6 +136,65 @@ export function detectPreset(s) {
     if (PRESET_SECTIONS.every((sec) => Object.entries(p[sec]).every(([f, v]) => Math.abs((s[sec]?.[f] ?? NaN) - v) < 1e-9))) return k;
   }
   return 'custom';
+}
+
+
+// ------------------------------------------------------------------ Small-account Turbo
+/**
+ * What Turbo changes, per trading style. Each number is the value used at full Turbo; the engine uses max(yours, this)
+ * for size caps and loss limits (so Turbo never makes anything stricter than you set it) and min(yours, this) for entry
+ * filters. Between `threshold` and threshold×(1+taper) the two are blended, so there is no cliff at $100.
+ * The values were chosen with scripts/sizing-sim.mjs (a bankroll simulation — run it to see the trade-offs).
+ */
+export const GROWTH = {
+  safe: {
+    risk: { kellyFraction: 0.20, maxTradePct: 0.08, maxMarketPct: 0.10, maxEventPct: 0.12, maxClusterPct: 0.10, maxCategoryPct: 0.40, maxTotalPct: 0.55, dailyLossPct: 0.12, maxDrawdownPct: 0.30, maxDailyDeployPct: 1.5 },
+    low: { minOrderUsd: 0.25 }, edge: { minEdge: 0.045 }, exec: { maxPerCycle: 3, maxPerCategoryPerCycle: 3 },
+  },
+  balanced: {
+    risk: { kellyFraction: 0.25, maxTradePct: 0.10, maxMarketPct: 0.12, maxEventPct: 0.15, maxClusterPct: 0.12, maxCategoryPct: 0.55, maxTotalPct: 0.70, dailyLossPct: 0.14, maxDrawdownPct: 0.35, maxDailyDeployPct: 2.5 },
+    low: { minOrderUsd: 0.25 }, edge: { minEdge: 0.035 }, exec: { maxPerCycle: 4, maxPerCategoryPerCycle: 3 },
+  },
+  active: {
+    risk: { kellyFraction: 0.33, maxTradePct: 0.12, maxMarketPct: 0.14, maxEventPct: 0.18, maxClusterPct: 0.14, maxCategoryPct: 0.70, maxTotalPct: 0.90, dailyLossPct: 0.16, maxDrawdownPct: 0.40, maxDailyDeployPct: 4 },
+    low: { minOrderUsd: 0.25 }, edge: { minEdge: 0.025 }, exec: { maxPerCycle: 6, maxPerCategoryPerCycle: 4 },
+  },
+};
+
+/** 0 = normal limits … 1 = full Turbo, from the account's current equity */
+export function growthWeight(s, equity) {
+  const g = s.growth || {};
+  if (g.mode === 'off') return 0;
+  if (g.mode === 'always') return 1;
+  const T = Math.max(1, +g.threshold || 100), taper = Math.max(0.01, +g.taper || 0.25);
+  if (!(equity > 0) || equity <= T) return 1;
+  const hi = T * (1 + taper);
+  return equity >= hi ? 0 : (hi - equity) / (hi - T);
+}
+
+/** settings as the engine should use them right now (Turbo blended in). Returns `s` itself when Turbo is off. */
+export function effectiveSettings(s, equity) {
+  const w = growthWeight(s, equity);
+  if (w <= 0) return s;
+  const style = PRESETS[s.style] ? s.style : 'balanced';
+  const G = GROWTH[style];
+  const blend = (base, target, pick) => (Number.isFinite(base) ? base + w * (pick(base, target) - base) : base);
+  const out = { ...s, risk: { ...s.risk }, edge: { ...s.edge }, exec: { ...s.exec }, scan: { ...s.scan }, _turbo: w };
+  for (const [k, v] of Object.entries(G.risk)) out.risk[k] = blend(s.risk[k], v, Math.max);
+  for (const [k, v] of Object.entries(G.low)) out.risk[k] = blend(s.risk[k], v, Math.min);
+  for (const [k, v] of Object.entries(G.edge)) out.edge[k] = blend(s.edge[k], v, Math.min);
+  for (const [k, v] of Object.entries(G.exec)) out.exec[k] = Math.round(blend(s.exec[k], v, Math.max));
+  out.scan.hotEverySec = Math.round(blend(s.scan.hotEverySec, 12, Math.min));
+  return out;
+}
+
+/** the settings the 24/7 runner should use — never credentials, never the mode (paper/live is decided on the server) */
+export function runnerConfig(s) {
+  const out = structuredClone(s);
+  for (const k of ['keyId', 'rememberKey', 'liveArmed', 'mode', 'env', 'proxy', 'autoTrade', 'version']) delete out[k];
+  if (out.alerts) out.alerts = {};
+  if (out.sports) out.sports.oddsApiKey = '';
+  return out;
 }
 
 function deepMerge(base, over) {

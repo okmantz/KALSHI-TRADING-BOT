@@ -306,7 +306,6 @@ export class Executor {
   /** sell positions the market now overpays relative to our (lower-bound) fair value */
   async manageExits(marketsByTicker, predByTicker) {
     const s = this.getSettings();
-    const live = s.mode === 'live';
     for (const p of [...this.ledger.positions.values()]) {
       const m = marketsByTicker.get(p.ticker), pr = predByTicker.get(p.ticker);
       if (!m || !pr) continue;
@@ -317,13 +316,23 @@ export class Executor {
       const pSide = p.side === 'yes' ? pr.p : 1 - pr.p;
       const fee = feeDollars({ price: exitPx, count: p.count, ...this.getFeeMeta(m.series) });
       if (exitPx - fee / p.count < pSide + s.exec.exitMargin) continue;
-      if (!live) {
-        this.ledger.sell({ ticker: p.ticker, side: p.side, count: p.count, price: exitPx, fee, reason: 'exit:overpriced', ts: this.now() });
-        this.log('trade', `PAPER SELL ${p.side.toUpperCase()} ${p.ticker} @ ${(exitPx * 100).toFixed(0)}¢ (fair ${(pSide * 100).toFixed(0)}¢)`);
-      } else if (s.liveArmed && !this.risk.kill.on) {
-        await this.closeLive(p.ticker, p.side, { reason: 'exit:overpriced' });
-      }
+      await this.exitPosition(p, m, 'exit:overpriced', pSide);
     }
+  }
+
+  /** sell a whole position at the bid (paper: simulated fill; live: reduce-only IOC). Returns true if it sold. */
+  async exitPosition(p, m, reason = 'exit', fair = null) {
+    const s = this.getSettings();
+    const exitPx = p.side === 'yes' ? m.bid : isNum(m.ask) ? 1 - m.ask : null;
+    if (!isNum(exitPx) || exitPx <= 0.02) return false;
+    if (s.mode !== 'live') {
+      const fee = feeDollars({ price: exitPx, count: p.count, ...this.getFeeMeta(m.series) });
+      this.ledger.sell({ ticker: p.ticker, side: p.side, count: p.count, price: exitPx, fee, reason, ts: this.now() });
+      this.log('trade', `PAPER SELL ${p.side.toUpperCase()} ${p.ticker} @ ${(exitPx * 100).toFixed(0)}¢${isNum(fair) ? ` (fair ${(fair * 100).toFixed(0)}¢)` : ` (${reason.replace('exit:', '')})`}`);
+      return true;
+    }
+    if (s.liveArmed && !this.risk.kill.on) { const r = await this.closeLive(p.ticker, p.side, { reason }); return !!r.ok; }
+    return false;
   }
 
   settleFromMarkets(markets) {

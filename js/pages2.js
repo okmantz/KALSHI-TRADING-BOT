@@ -1,7 +1,7 @@
 // pages2.js — Strategies, Settings and the Coach. Everything is sectioned, searchable and written in plain language.
 import { h, card, kpi, pill, btn, note, empty, segmented, tabbed, table, cls, money, lineChart, icon, toast, toggle, modal, download, toCsv } from './ui.js';
 import { fmtUsd, fmtPct, fmtNum, isNum } from './util.js';
-import { DEFAULTS, PRESETS, applyPreset, detectPreset } from './config.js';
+import { DEFAULTS, PRESETS, applyPreset, detectPreset, runnerConfig } from './config.js';
 import { Engine } from './engine.js';
 import { MemStore } from './store.js';
 import { createDemoWorld, demoSettings } from './demo.js';
@@ -37,6 +37,8 @@ export const STRATS = {
     tune: () => [note('Tradeable only when a market\'s own rules state the 0.01-inch measurable-rain definition. Otherwise it is tracked as research so it can earn trust first.')] },
   crypto: { icon: 'coin', name: 'Crypto', model: 'crypto', fam: 'crypto', blurb: 'Prices Bitcoin, Ethereum and other coin markets from the live price and recent volatility (with fat tails), and bets when the market price is out of line.', data: 'Coinbase / Kraken spot & candles',
     tune: (A) => [slider(A, { label: 'Volatility assumption', path: 'crypto.volMult', min: 0.6, max: 2, step: 0.05, fmt: (v) => v.toFixed(2) + '×', hint: 'Higher = expect bigger price swings → less certain, fewer bets.' }), slider(A, { label: 'Tail risk (lower = more crash/spike risk)', path: 'crypto.tailDof', min: 3, max: 10, step: 1, fmt: (v) => String(v) })] },
+  finance: { icon: 'chart', name: 'Indices & commodities', model: 'finance', fam: 'finance', blurb: 'Prices S&P 500, Nasdaq-100, Dow, oil and gold markets from the live level, the options market\'s own volatility index (VIX-type) and recent trading, counting only the hours the market is open. Heavily arbitraged, so it starts small and only grows if it proves itself.', data: 'Yahoo Finance charts · VIX/VXN/OVX/GVZ (24/7 runner only)',
+    tune: (A) => [slider(A, { label: 'Volatility assumption', path: 'finance.volMult', min: 0.6, max: 2, step: 0.05, fmt: (v) => v.toFixed(2) + '×', hint: 'Higher = expect bigger moves → less certain, fewer bets.' }), note('Browsers cannot reach this data feed, so it trades only in the 24/7 runner. In the dashboard it stays idle.')] },
   sports: { icon: 'ball', name: 'Sports', model: 'sports', fam: 'sports', blurb: 'Tracks live scores and the clock for NBA, NFL, NHL, MLB, college and soccer, turns them into a win probability, and bets when Kalshi prices lag the scoreboard.', data: 'ESPN live scoreboard & odds',
     tune: (A) => [slider(A, { label: 'Score volatility', path: 'sports.sigmaScale', min: 0.6, max: 2, step: 0.05, fmt: (v) => v.toFixed(2) + '×', hint: 'Higher = comebacks are likelier → less certain, fewer bets.' })] },
   calibration: { icon: 'chart', name: 'Learned rules', model: 'calibration', fam: 'calibration', blurb: 'For everything else (economics, politics, finance…): price bands that history shows paid off even after fees, found in the Strategy Lab and checked on data they had never seen.', data: 'Kalshi settled-market history',
@@ -51,7 +53,9 @@ async function quickTest(A, key, onTick) {
   const st = STRATS[key], clock = { t: Date.parse('2026-06-10T12:00:00Z') }, now = () => clock.t;
   const world = createDemoWorld({ now, seed: 'quick-' + key + '-' + (Date.now() % 997) });
   const s = demoSettings(DEFAULTS);
-  for (const sec of ['edge', 'risk', 'exec', 'learn', 'weather', 'crypto', 'sports']) s[sec] = { ...s[sec], ...structuredClone(A.engine.s[sec]) };
+  for (const sec of ['edge', 'risk', 'exec', 'learn', 'weather', 'crypto', 'finance', 'sports']) s[sec] = { ...s[sec], ...structuredClone(A.engine.s[sec]) };
+  s.weather.ensembleModels = ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps']; // the simulated exchange only knows these three
+  s.growth = { mode: 'off', threshold: 100, taper: 0.25 }; // a quick test is about one model, on the demo's $1,000
   s.risk.dailyLossPct = 0.9; s.risk.maxDrawdownPct = 0.9; s.autoTrade = true;
   for (const m of Object.keys(s.models)) s.models[m] = m === st.model;
   const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: world.fetchImpl, now, demo: true });
@@ -158,6 +162,8 @@ export function settingsPage(A) {
     { id: 'style', title: 'Trading style', ico: 'sliders', blurb: 'The easiest way to set how bold the bot is.', rows: [
       { label: 'style safe balanced active preset', kw: 'style safe balanced active preset aggressive conservative', el: h('div', { class: 'srow full' }, styleCards) },
       srow('Auto-trade', 'Let the bot place trades by itself (simulated unless Live is armed).', sw('autoTrade'), 'auto trade automatic bot'),
+      srow('Small-account Turbo', 'With a small balance the normal percentage limits round down to one contract per bet and growth crawls. Turbo widens bet-size limits (it never tightens anything you set) while your balance is small, then fades out. Faster growth means bigger swings.', h('div', { class: 'stack' }, segmented([['auto', 'Auto'], ['always', 'Always on'], ['off', 'Off']], s.growth.mode, (v) => { s.growth.mode = v; commit(); toast(v === 'off' ? 'Turbo off — normal limits at every balance' : v === 'always' ? 'Turbo always on — fast mode at every balance' : `Turbo on automatically up to ${fmtUsd(s.growth.threshold, 0)}`, 'good'); }), h('small', { class: 'muted' }, e.turbo() > 0 ? `Turbo is active right now (${Math.round(e.turbo() * 100)}%).` : 'Turbo is not active at the current balance.')), 'turbo growth small account speed fast grow quickly 100 balance'),
+      srow('Turbo applies up to', 'In Auto, full Turbo while your balance is at or below this; it fades out over the next 25%.', num('growth.threshold', { min: 10, w: '130px' }), 'turbo threshold balance small account'),
       srow('Minimum win chance', 'Only bet when the model says it wins at least this often. The main dial for win rate.', sl({ label: 'Minimum win chance', path: 'edge.minWinProb', min: 30, max: 90, step: 1, scale: 100, fmt: pctFmt() }), 'win rate probability conviction'),
       srow('Minimum edge', 'How much better than the price a bet must be after fees and a safety margin.', sl({ label: 'Minimum edge', path: 'edge.minEdge', min: 1, max: 10, step: 0.5, scale: 100, fmt: (v) => v.toFixed(1) + '¢' }), 'edge fees'),
       srow('Learn from results', 'Trust each model only as much as it has earned by beating the market.', sw('learn.enabled'), 'learning track record trust'),
@@ -188,6 +194,12 @@ export function settingsPage(A) {
       srow('Sell early when overpriced by', 'Sell a bet early if the market pays this much above the bot\'s fair value.', sl({ label: 'Early-sell margin', path: 'exec.exitMargin', min: 1, max: 15, step: 0.5, scale: 100, fmt: (v) => v.toFixed(1) + '¢' }), 'exit sell early'),
       srow('Minimum hold time (seconds)', 'Stops the bot from flipping a bet on noise.', num('exec.minHoldSec', { min: 0, w: '110px' }), 'hold churn'),
       srow('Require statistical gate for live', 'A model must prove itself before real money. Keep on.', sw('edge.requireGate'), 'gate live safety'),
+    ] },
+    { id: 'always', title: 'Run while my phone is off', ico: 'bolt', blurb: 'This page only trades while it is open. For round-the-clock trading the same engine runs as a headless runner.', rows: [
+      { label: 'run while phone is off 24/7 always on background github actions server runner', kw: 'run while phone is off 24/7 always on background github actions server runner export config bot.config.json auto trade', el: h('div', { class: 'srow full' }, h('div', { class: 'stack' },
+        h('p', { class: 'hint' }, 'A web page cannot trade when the screen is off or the tab is closed. The runner is the same engine without the browser: free on GitHub Actions (no server) or on any machine that stays on. It reads the settings you export below. Your Kalshi key never goes in this file or in the repo — it lives in GitHub Secrets or the server\'s .env. The runner starts in practice/paper mode until you switch it to live there.'),
+        h('div', { class: 'rowx' }, btn('Download bot.config.json', () => { download('bot.config.json', JSON.stringify(runnerConfig(s), null, 2), 'application/json'); toast('Saved — add it to the repo root (next to package.json)', 'good'); }, { kind: 'sm primary', ico: 'download' }),
+          h('a', { class: 'btn sm', href: 'https://github.com/okmantz/KALSHI-TRADING-BOT/blob/main/docs/ALWAYS-ON.md', target: '_blank', rel: 'noopener' }, 'Step-by-step setup'))))},
     ] },
     { id: 'alerts', title: 'Phone alerts', ico: 'bolt', blurb: 'Get a message when the bot trades, hits a problem or trips a safety stop.', rows: [
       srow('Alert address', 'A Discord or Slack webhook, or an ntfy.sh topic address (free phone push: install the ntfy app and subscribe to your topic). Works while this page is open; for always-on alerts use the 24/7 runner.', h('input', { value: real.s.alerts?.webhookUrl || '', placeholder: 'https://ntfy.sh/your-secret-topic', autocomplete: 'off', spellcheck: 'false', onChange: (ev) => { real.s.alerts = { ...real.s.alerts, webhookUrl: ev.target.value.trim() }; A.notifier.url = real.s.alerts.webhookUrl; A.save(); } }), 'alerts notifications webhook discord slack ntfy phone push'),

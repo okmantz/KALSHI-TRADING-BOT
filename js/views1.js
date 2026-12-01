@@ -60,7 +60,7 @@ export function scanner(A) {
   const region = h('div');
   const arbRegion = h('div');
   const bar = h('div', { class: 'bar-row' },
-    h('label', { class: 'f' }, 'Model', h('select', { onChange: (e) => { F.family = e.target.value; render(); } }, ['all', 'weather', 'rain', 'crypto', 'sports', 'calibration'].map((v) => h('option', { value: v, selected: F.family === v }, v)))),
+    h('label', { class: 'f' }, 'Model', h('select', { onChange: (e) => { F.family = e.target.value; render(); } }, ['all', 'weather', 'rain', 'crypto', 'finance', 'sports', 'calibration'].map((v) => h('option', { value: v, selected: F.family === v }, v)))),
     h('label', { class: 'f' }, 'Show', h('select', { onChange: (e) => { F.status = e.target.value; render(); } }, [['actionable', 'ready + watch'], ['ready', 'ready only'], ['all', 'everything priced']].map(([v, l]) => h('option', { value: v, selected: F.status === v }, l)))),
     h('label', { class: 'f' }, 'Search', h('input', { value: F.q, placeholder: 'ticker / title', onInput: (e) => { F.q = e.target.value.toLowerCase(); render(); } })),
     h('span', { class: 'sp' }), btn('Scan now', () => A.engine.scanFull(), { kind: 'primary' }),

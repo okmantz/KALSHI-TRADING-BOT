@@ -11,7 +11,7 @@ import { sourceList } from './datapages.js';
 export const c1 = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
 export const pc = (x) => (isNum(x) ? Math.round(x * 100) + '%' : '—');
 export const ago = (ts) => (ts ? fmtDur(Date.now() - ts) + ' ago' : 'never');
-export const FAM = { weather: ['cloud', 'acc', 'Weather'], rain: ['cloud', 'acc', 'Rain'], crypto: ['coin', 'warn', 'Crypto'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Learned rules'], arb: ['swap', 'vio', 'Arbitrage'] };
+export const FAM = { weather: ['cloud', 'acc', 'Weather'], rain: ['cloud', 'acc', 'Rain'], crypto: ['coin', 'warn', 'Crypto'], finance: ['chart', 'acc', 'Indices & commodities'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Learned rules'], arb: ['swap', 'vio', 'Arbitrage'] };
 export const famPill = (f) => pill((FAM[f] || [0, '', f || 'Other'])[2], (FAM[f] || [0, ''])[1]);
 const tone = (p) => (p >= 0.7 ? '' : p >= 0.5 ? 'mid' : 'low');
 
@@ -91,7 +91,8 @@ export function homePage(A) {
       h('div', { class: 'rowx' }, startStopBtn(A), toggle(!!s.autoTrade, (v) => { s.autoTrade = v; A.save(); A.top(); render(); }, 'Auto-trade ' + (s.mode === 'live' && !demo ? '(real orders when armed)' : '(simulated)'))),
       h('div', { class: 'stack' }, h('div', { class: 'eyebrow' }, 'Trading style'),
         segmented([['safe', 'Safe'], ['balanced', 'Balanced'], ['active', 'Active']], preset === 'custom' ? '' : preset, (v) => { applyPreset(s, v); A.save(); e.applySettings(); toast(`${PRESETS[v].label}: ${PRESETS[v].blurb}`); render(); }, { full: true }),
-        h('p', { class: 'hint' }, preset === 'custom' ? 'Custom settings in use (change in Settings).' : PRESETS[preset].blurb))), { cls: 'hero' });
+        h('p', { class: 'hint' }, preset === 'custom' ? 'Custom settings in use (change in Settings).' : PRESETS[preset].blurb),
+        e.turbo() > 0 ? h('div', { class: 'rowx' }, pill('⚡ Turbo', 'warn'), h('small', { class: 'muted' }, `Small-account Turbo is ${e.turbo() >= 0.99 ? 'on' : 'fading out'} at ${fmtUsd(snap.equity, 0)}: larger, faster bets${e.turbo() >= 0.99 ? '' : ' (easing back to normal limits)'}.`), h('span', { class: 'sp' }), btn('Change', () => { A.focus = { section: 'style' }; A.nav('settings'); }, { kind: 'sm' })) : null)), { cls: 'hero' });
     const nextCard = card('Your next step', h('div', { class: 'coachres' }, steps.slice(0, 2).map((x, i) => h('div', { class: 'step' }, h('span', { class: 'n' }, i + 1), h('div', { class: 'tx' }, h('b', null, x.title), h('p', null, x.text)), btn(x.label, () => A.coachDo(x.action), { kind: 'sm' }))),
       h('button', { type: 'button', onClick: () => A.coach() }, icon('coach', 20), h('span', { class: 'sp' }, 'Ask the coach — find anything'), icon('arrow', 16))));
     const kp = h('div', { class: 'kpis' },

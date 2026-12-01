@@ -10,7 +10,7 @@
 
 import { clamp, isNum } from './util.js';
 
-export const NICHE_FAMILIES = ['weather', 'rain', 'crypto', 'sports'];
+export const NICHE_FAMILIES = ['weather', 'rain', 'crypto', 'finance', 'sports'];
 
 export function nicheMap({ learned = {}, gates = {}, settings }) {
   const cfg = settings.niche || {};
@@ -37,7 +37,35 @@ export function clusterKey(c) {
   switch (c.family) {
     case 'weather': case 'rain': return `wx|${f.city}|${f.date}`; // a wet day and a cool day are the same weather bet
     case 'crypto': return `cx|${f.coin}|${new Date(c.closeMs || 0).toISOString().slice(0, 10)}`;
+    case 'finance': return `fx|${f.asset}|${new Date(c.closeMs || 0).toISOString().slice(0, 10)}`;
     case 'sports': return `sp|${c.event}`;
     default: return `ev|${c.event || c.ticker}`;
   }
+}
+
+/** the finer group a prediction belongs to — one city, one coin, one league, one index — or null */
+export function subOf(family, features = {}) {
+  switch (family) {
+    case 'weather': case 'rain': return features.city || null;
+    case 'crypto': return features.coin || null;
+    case 'sports': return features.league || null;
+    case 'finance': return features.asset || null;
+    default: return null;
+  }
+}
+
+/**
+ * Edge Map, second level. A model can be good in Denver and useless in Seattle, great on Bitcoin and poor on Dogecoin.
+ * Each city / coin / league / index is scored on its own settled predictions once it has enough of them:
+ *   too little data → inherits the family's sizing (mult 1)   ·   no better than the market → sized to zero
+ *   otherwise → scaled by its own earned trust (0.35× … 1.1×), so the bot leans into where it has actually been right.
+ */
+export function subNiche({ learnedSub = {}, family, sub, settings }) {
+  const cfg = settings.niche || {};
+  if (cfg.enabled === false || !sub) return { mult: 1, status: 'inherit', n: 0, k: null };
+  const L = learnedSub[`${family}|${sub}`];
+  const n = L?.n ?? 0;
+  if (n < (cfg.subMinEvents ?? 15)) return { mult: 1, status: 'inherit', n, k: L?.k ?? null };
+  if (L.k < (cfg.blockBelowK ?? 0.12) && n >= (cfg.subBlockMinN ?? 25)) return { mult: 0, status: 'blocked', n, k: L.k };
+  return { mult: clamp(0.35 + 0.85 * L.k, 0.35, 1.1), status: L.k >= 0.5 ? 'strong' : 'weak', n, k: L.k };
 }

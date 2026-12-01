@@ -8,6 +8,7 @@ import { classify } from './classify.js';
 import { predictWeather } from './models/weather.js';
 import { predictCrypto } from './models/crypto.js';
 import { predictRain } from './models/rain.js';
+import { predictFinance } from './models/finance.js';
 import { predictSports } from './models/sports.js';
 import { predictCalibration } from './models/calibration.js';
 import { evaluateMarket, midPrice } from './edge.js';
@@ -17,7 +18,9 @@ import { RiskManager } from './risk.js';
 import { Ledger } from './portfolio.js';
 import { Executor } from './executor.js';
 import { findArbs } from './arb.js';
-import { nicheMap, clusterKey } from './niche.js';
+import { nicheMap, clusterKey, subOf, subNiche } from './niche.js';
+import { effectiveSettings, growthWeight } from './config.js';
+import { feeDollars } from './fees.js';
 import { gateStatus, FAMILIES } from './analytics.js';
 import { pMap, sleep, isNum } from './util.js';
 
@@ -36,16 +39,18 @@ export class Engine {
     this.signer = null;
     this.client = this._makeClient();
     this.ledgers = { paper: new Ledger({ bankroll: settings.paperBankroll, mode: 'paper' }), live: new Ledger({ bankroll: 0, mode: 'live' }) };
-    this.risk = new RiskManager(() => this.s);
+    this._eq = settings.paperBankroll || 0; // current equity of the active book — drives small-account Turbo (config.js effectiveSettings)
+    this._eqShadow = settings.paperBankroll || 0;
+    this.risk = new RiskManager(() => this.eff());
     this.executor = new Executor({
-      getClient: () => this.client, ledger: this.ledger, risk: this.risk, getSettings: () => this.s,
+      getClient: () => this.client, ledger: this.ledger, risk: this.risk, getSettings: () => this.eff(),
       getFeeMeta: (series) => this.feeMeta(series), log: (l, t) => this.logMsg(l, t), getMarkets: () => this.markets, now: () => this.now(),
     });
     // "proving ground": in live mode, model families that have not yet passed the statistical gate trade on a simulated
     // (paper) book with real prices, so evidence accumulates and they can earn live money — never real orders.
-    this.shadowRisk = new RiskManager(() => this.shadowSettings());
+    this.shadowRisk = new RiskManager(() => this.shadowEff());
     this.shadow = new Executor({
-      getClient: () => this.client, ledger: this.ledgers.paper, risk: this.shadowRisk, getSettings: () => this.shadowSettings(),
+      getClient: () => this.client, ledger: this.ledgers.paper, risk: this.shadowRisk, getSettings: () => this.shadowEff(),
       getFeeMeta: (series) => this.feeMeta(series), log: (l, t) => this.logMsg(l, t.replace(/^PAPER/, 'PROVING (paper)')), getMarkets: () => this.markets, now: () => this.now(),
     });
     this.markets = new Map();
@@ -59,6 +64,7 @@ export class Engine {
     this.gates = {};
     this.niche = {}; // Edge Map: per-family sizing multiplier from earned evidence (niche.js)
     this.learned = {}; // per-model trust learned from its own resolved predictions (see learn.js)
+    this.learnedSub = {}; // the same, per city / coin / league / index (Edge Map level 2)
     this.logs = [];
     this.handlers = new Map();
     this.mcache = new Map();
@@ -77,6 +83,17 @@ export class Engine {
   }
 
   shadowSettings() { return this.s.mode === 'live' ? { ...this.s, mode: 'paper', liveArmed: false } : this.s; }
+  /** the settings the engine actually trades with right now: yours, with small-account Turbo blended in while equity is small */
+  eff() { return effectiveSettings(this.s, this._eq); }
+  shadowEff() { return effectiveSettings(this.shadowSettings(), this._eqShadow); }
+  /** refresh the equity figures that decide whether Turbo is on */
+  _syncEquity() {
+    const t = this.now();
+    this._eq = this.ledger.snapshot(this.markets, t).equity;
+    this._eqShadow = this.ledgers.paper.snapshot(this.markets, t).equity;
+  }
+  /** 0…1: how much of small-account Turbo is active (for the UI and ranking) */
+  turbo() { return growthWeight(this.s, this._eq); }
   get ledger() { return this.ledgers[this.s.mode === 'live' ? 'live' : 'paper']; }
 
   on(type, fn) { if (!this.handlers.has(type)) this.handlers.set(type, []); this.handlers.get(type).push(fn); }
@@ -153,7 +170,7 @@ export class Engine {
       await sleep(8000);
       while (this.running) {
         await this.scanHot();
-        await sleep(this.s.scan.hotEverySec * 1000);
+        await sleep(this.eff().scan.hotEverySec * 1000);
       }
     };
     fullLoop(); hotLoop();
@@ -260,12 +277,15 @@ export class Engine {
     if (cls.family === 'weather' && this.s.models.weather) pred = await predictWeather(m, cls, ctx);
     else if (cls.family === 'rain' && this.s.models.rain) pred = await predictRain(m, cls, ctx);
     else if (cls.family === 'crypto' && this.s.models.crypto) pred = await predictCrypto(m, cls, ctx);
+    else if (cls.family === 'finance' && this.s.models.finance) pred = await predictFinance(m, cls, ctx);
     else if (cls.family === 'sports' && this.s.models.sports) pred = await predictSports(m, cls, ctx);
     if (!pred && this.s.models.calibration) pred = predictCalibration(m, cls, ctx);
     return pred ? { pred, cls } : null;
   }
 
   async evaluateMarkets(markets) {
+    this._syncEquity();
+    const S = this.eff();
     const snap = this.ledger.snapshot(this.markets, this.now());
     const out = [];
     await pMap(markets, async (m) => {
@@ -276,21 +296,28 @@ export class Engine {
       const meta = this.feeMeta(m.series);
       // scale the model's disagreement with the market by how much its track record has earned (learn.js)
       const fam0 = cls.family === 'other' ? raw.family : cls.family;
-      const pred = this.s.learn?.enabled ? { ...raw, p: trust(raw.p, midPrice(m), this.learned[fam0], this.s.learn) } : raw;
-      const ev = evaluateMarket(m, pred, this.s, meta);
+      const sub = subOf(fam0, raw.features);
+      const subRec = sub ? this.learnedSub[`${fam0}|${sub}`] : null;
+      // a city / coin / league with its own track record is trusted by THAT record; otherwise by its family's
+      const rec = subRec && subRec.n >= (this.s.learn?.minResolved ?? 15) ? subRec : this.learned[fam0];
+      const pred = this.s.learn?.enabled ? { ...raw, p: trust(raw.p, midPrice(m), rec, this.s.learn) } : raw;
+      const ev = evaluateMarket(m, pred, S, meta);
       if (!ev.best) return;
       const b = ev.best;
       this.predByTicker.set(m.ticker, { p: ev.post.p, se: ev.post.se, ts: this.now() });
-      this.logPrediction(m, cls, raw, ev, meta);
+      this.logPrediction(m, cls, raw, ev, meta, sub);
       const cand = {
-        id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: fam0, category: cls.category,
+        id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: fam0, sub, category: cls.category,
         side: b.side, price: b.price, p: ev.post.p, pRaw: raw.p, q: ev.q, se: ev.post.se, seRaw: raw.se, w: ev.post.w, pSide: b.pSide, lcb: b.lcb, fee1: b.fee1, evPoint: b.evPoint, evCons: b.evCons, roi: b.evCons / b.price,
         closeMs: m.closeMs, bid: m.bid, ask: m.ask, askSize: m.askSize, bidSize: m.bidSize, feeMeta: meta, features: raw.features, note: raw.note, tradeable: raw.tradeable !== false, reasons: [...ev.reasons],
       };
       cand.cluster = clusterKey(cand);
-      cand.nicheMult = this.niche[cand.family]?.mult ?? 1;
+      const sn = subNiche({ learnedSub: this.learnedSub, family: cand.family, sub, settings: S });
+      cand.subStatus = sn.status;
+      cand.nicheMult = (this.niche[cand.family]?.mult ?? 1) * sn.mult;
       const book = b.side === 'yes' ? m.askSize : m.bidSize;
-      const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: cand.nicheMult });
+      const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: cand.nicheMult, feeFn: this.feeFnFor(cand, S) });
+      if (sn.status === 'blocked') cand.reasons.push(`${sub} (${cand.family}) has not beaten the market over ${sn.n} settled predictions — sized to zero`);
       cand.count = sz.count; cand.stake = sz.stake;
       if (!cand.tradeable) cand.reasons.push(raw.note || 'research only');
       if (cand.reasons.length === 0) for (const r of sz.reasons) cand.reasons.push(r);
@@ -302,11 +329,17 @@ export class Engine {
     return out;
   }
 
-  logPrediction(m, cls, pred, ev, meta) {
+  /** exact total fee for `n` contracts of this candidate (Kalshi rounds each order's fee up to the cent) */
+  feeFnFor(c, S = this.eff()) {
+    const role = S.exec.style === 'maker' ? 'maker' : 'taker';
+    return (n) => feeDollars({ price: c.price, count: n, role, ...(c.feeMeta || {}) });
+  }
+
+  logPrediction(m, cls, pred, ev, meta, sub = null) {
     const t = this.now();
     if (t - (this.lastLogged.get(m.ticker) || 0) < LOG_EVERY_MS) return;
     this.lastLogged.set(m.ticker, t);
-    const row = { id: `${m.ticker}|${Math.floor(t / LOG_EVERY_MS)}`, ts: t, ticker: m.ticker, event: m.event, series: m.series, family: cls.family === 'other' ? pred.family : cls.family, category: cls.category, p: ev.post.p, pRaw: pred.p, se: pred.se, q: ev.q, bid: m.bid, ask: m.ask, closeMs: m.closeMs, feeMeta: meta, result: null };
+    const row = { id: `${m.ticker}|${Math.floor(t / LOG_EVERY_MS)}`, ts: t, ticker: m.ticker, event: m.event, series: m.series, family: cls.family === 'other' ? pred.family : cls.family, sub, category: cls.category, p: ev.post.p, pRaw: pred.p, se: pred.se, q: ev.q, bid: m.bid, ask: m.ask, closeMs: m.closeMs, feeMeta: meta, result: null };
     this.preds.push(row);
     if (this.preds.length > MAX_PREDS) this.preds.splice(0, this.preds.length - MAX_PREDS);
     this.store.put('predictions', row.id, row);
@@ -316,16 +349,20 @@ export class Engine {
   freshSize(c, ledger = this.ledger, risk = this.risk) {
     const snap = ledger.snapshot(this.markets, this.now());
     const book = c.side === 'yes' ? c.askSize : c.bidSize;
-    return risk.size(c, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: c.nicheMult ?? 1 });
+    return risk.size(c, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: c.nicheMult ?? 1, feeFn: this.feeFnFor(c, ledger === this.ledger ? this.eff() : this.shadowEff()) });
   }
 
   async autoTrade() {
     if (!this.s.autoTrade || !this.running) return;
+    this._syncEquity();
     const sys = this.risk.checkSystem(this.ledger.snapshot(this.markets, this.now()));
     if (!sys.ok) return;
-    const X = this.s.exec, maxN = X.maxPerCycle ?? 3, maxCat = X.maxPerCategoryPerCycle ?? 2;
-    // best first: big safe edge AND a high chance of actually winning (so the bot's wins are frequent, not just large)
-    const ready = this.cands.filter((c) => c.status === 'ready').sort((a, b) => b.evCons * b.pSide - a.evCons * a.pSide);
+    const X = this.eff().exec, maxN = X.maxPerCycle ?? 3, maxCat = X.maxPerCategoryPerCycle ?? 2;
+    const w = this.turbo();
+    // best first: big safe edge AND a high chance of actually winning (so the bot's wins are frequent, not just large).
+    // In Turbo, faster-paying bets rank higher: a small account compounds on how often its money turns over.
+    const ready = this.cands.filter((c) => c.status === 'ready').sort((a, b) => this.rankScore(b, w) - this.rankScore(a, w));
+    if (w > 0) await this.recycleCapital(ready, w);
     const perCat = {}, events = new Set();
     let placed = 0;
     for (const c of ready) {
@@ -358,6 +395,49 @@ export class Engine {
     }
   }
 
+  rankScore(c, w = 0) {
+    const base = c.evCons * c.pSide;
+    if (!(w > 0)) return base;
+    const hours = Math.max(0.25, ((c.closeMs || this.now()) - this.now()) / 3600_000);
+    return base / Math.max(0.3, 1 + w * (Math.sqrt(hours) - 1));
+  }
+
+  /**
+   * Turbo only. When a clearly better bet is waiting but the cash is tied up, sell the position that pays slowest — if it is
+   * barely worth more held than sold. Compared per hour: (expected extra from holding ÷ money out) vs (the waiting bet's
+   * return ÷ its time to settle). Needs a ≥2.5× faster alternative, gives up at most 4¢ a contract, one sale per scan.
+   */
+  async recycleCapital(ready, w) {
+    const S = this.eff();
+    if (S.exec.recycle === false || !ready.length || this.risk.kill.on) return null;
+    const now = this.now();
+    if (now - (this._lastRecycle || 0) < 120_000) return null;
+    const snap = this.ledger.snapshot(this.markets, now);
+    const want = ready.find((c) => { if (this.ledger.positions.has(`${c.ticker}|yes`) || this.ledger.positions.has(`${c.ticker}|no`)) return false; const z = this.freshSize(c); return !z.count && z.reasons.some((r) => /^(cash|total exposure cap) exhausted/.test(r)) && !z.reasons.some((r) => /Kelly|not beaten|fee rounding/.test(r)); });
+    if (!want) return null;
+    const hoursOf = (ms) => Math.max(0.5, ((ms || now) - now) / 3600_000);
+    const newRate = want.evCons / (want.price + want.fee1) / hoursOf(want.closeMs);
+    let best = null;
+    for (const p of this.ledger.positions.values()) {
+      const m = this.markets.get(p.ticker), pr = this.predByTicker.get(p.ticker);
+      if (!m || !pr || p.basket || now - (p.openedAt || 0) < (S.exec.minHoldSec ?? 0) * 1000) continue;
+      const bid = p.side === 'yes' ? m.bid : isNum(m.ask) ? 1 - m.ask : null;
+      if (!isNum(bid) || bid <= 0.02) continue;
+      const net = bid - feeDollars({ price: bid, count: p.count, ...this.feeMeta(m.series) }) / p.count;
+      const fair = p.side === 'yes' ? pr.p : 1 - pr.p;
+      const gain = fair - net; // what holding is expected to add, per contract, over selling now
+      if (gain < 0 || gain > 0.04) continue; // negative → the normal exit rule handles it; large → worth holding
+      const rate = gain / net / hoursOf(p.closeMs || m.closeMs);
+      if (newRate < 2.5 * rate + 0.002) continue;
+      if (snap.cash + net * p.count < want.price + want.fee1) continue; // would not even free enough cash
+      if (!best || rate < best.rate) best = { p, m, rate, gain };
+    }
+    if (!best) return null;
+    this._lastRecycle = now;
+    this.logMsg('info', `Turbo: freeing cash from ${best.p.ticker} (holding adds only ${(best.gain * 100).toFixed(1)}¢) for a faster-paying bet on ${want.ticker}`);
+    return this.executor.exitPosition(best.p, best.m, 'exit:recycle');
+  }
+
   async manual(ticker, count) {
     const c = this.cands.find((x) => x.ticker === ticker);
     if (!c) return { ok: false, reason: 'candidate no longer in scanner' };
@@ -386,6 +466,7 @@ export class Engine {
   // ------------------------------------------------------------------ learning / bookkeeping
   async housekeeping() {
     const t = this.now();
+    this._syncEquity();
     const snap = this.ledger.snapshot(this.markets, t);
     this.ledger.recordEquity(snap.equity, t);
     this.risk.noteTrades(this.ledger.closedTrades(), t);
@@ -455,7 +536,11 @@ export class Engine {
     for (const f of FAMILIES) this.gates[f] = gateStatus(f, preds, this.ledgers.paper, this.s);
   }
 
-  refreshLearn() { this.learned = trackRecord(this.preds, this.s.learn); this.niche = nicheMap({ learned: this.learned, gates: this.gates, settings: this.s }); }
+  refreshLearn() {
+    this.learned = trackRecord(this.preds, this.s.learn);
+    this.learnedSub = trackRecord(this.preds, this.s.learn, (r) => (r.sub ? `${r.family}|${r.sub}` : null));
+    this.niche = nicheMap({ learned: this.learned, gates: this.gates, settings: this.s });
+  }
 
   /** every trade (open, pending, closed) with the data behind it — for the Trades page and exports */
   trades() { return tradeRows(this); }
@@ -555,6 +640,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, niche: this.niche, pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
+    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
   }
 }

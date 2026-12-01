@@ -57,15 +57,27 @@ export const MANUAL = [
     ] },
     { t: 'p', x: '**Which one?** Safe if protecting your balance matters most and you accept fewer trades. Balanced for most people. Active only if you are comfortable with large swings — it takes lower-probability bets and bigger positions.' },
   ] },
+  { id: 'turbo', title: 'Small-account Turbo ($100 or less)', blocks: [
+    { t: 'p', x: 'On a $50 account the normal limits round down to about one contract per bet, so a careful bot barely trades and grows very slowly. **Turbo** is on by default while your balance is **$100 or less**. It raises the size and exposure limits, accepts a slightly smaller edge, ranks bets by how fast they pay (a bet settling in two hours beats an equal one settling next week), and may sell a slow-paying position early to fund a much faster one.' },
+    { t: 'ul', items: [
+      'It fades out smoothly between $100 and $125 so there is no cliff: above that you are back to your normal Safe / Balanced / Active limits.',
+      'It never makes any limit **stricter** than the one you set, and each style stays more cautious than the next.',
+      'Orders are sized with Kalshi\'s exact cent-rounded fee, so tiny orders are skipped when the fee would eat the edge.',
+      'Settings → Small-account Turbo: **Auto** (default), **Always** (keep the speed at any balance) or **Off** (use your normal limits). You can change the $100 threshold.',
+    ] },
+    { t: 'tip', x: 'Faster growth means bigger swings. In the simulator used to choose these values (sizing-sim, assumed independent bets), a $50 account could also lose a third or more when the model has no real edge. The simulation is not a profit forecast; only your own paper results are evidence.' },
+  ] },
   { id: 'markets', title: 'What the bot trades', blocks: [
     { t: 'table', head: ['Market', 'How it is priced', 'Data sources'], rows: [
       ['Daily high / low temperature', 'Share of ~100 forecast-model runs landing in each bracket, corrected for each city\'s known forecast bias, then locked in by readings already taken today.', 'Open-Meteo ensembles (GFS, ECMWF, ICON), NWS forecast and station observations, Kalshi settled results'],
       ['Will it rain?', 'Share of model runs whose rainfall total reaches the threshold, widened because raw rain forecasts are over-confident.', 'Open-Meteo precipitation ensembles, NWS'],
       ['Bitcoin & Ethereum price ranges', 'Probability the price finishes above/below a level, from current price, recent volatility and what the options market expects.', 'Coinbase, Kraken, Deribit volatility index'],
       ['Sports games', 'Live score + clock win probability; before the game, the average of sportsbook prices with their margin removed.', 'ESPN, The Odds API (optional free key)'],
+      ['Stock indexes, oil and gold (runner only)', 'Probability the S&P 500, Nasdaq-100, Dow, WTI or gold finishes above/below a level, from the live quote, trading-hours-only variance, the blend of implied (VIX-type) and recent realised volatility, and fat-tailed (Student-t) moves.', 'Yahoo Finance quotes and volatility indices. Browsers cannot reach this feed, so these markets are only priced by the headless runner.'],
       ['Mispriced price bands', 'Patterns in Kalshi\'s own settled history that held up out-of-sample.', 'Kalshi history (Strategy Lab)'],
       ['Arbitrage', 'Sets of outcomes whose combined price is below what they must pay.', 'Kalshi order books'],
     ] },
+    { t: 'p', x: 'Trust is learned per niche **and** per city, coin, league or index. A city where the weather model keeps beating the market earns bigger bets; one where it does not is sized down, then blocked. New ones inherit their family\'s trust until they have about 15 settled predictions.' },
     { t: 'p', x: 'Every market is only traded if its rules text matches what the model measures (for example, the exact weather station). If the rules name a different station, the bot skips it.' },
   ] },
   { id: 'decide', title: 'How the bot decides', blocks: [
@@ -99,6 +111,8 @@ export const MANUAL = [
       'Paste a Discord, Slack or ntfy.sh address into `KQE_WEBHOOK_URL` to get phone alerts for trades, errors, and the kill switch.',
       'Set `KQE_STATUS_PORT` to check health at `/healthz`, or the full status at `/status` with your token.',
     ] },
+    { t: 'p', x: '**No server? Use GitHub Actions.** The repository includes a workflow that runs the bot every 15 minutes on GitHub\'s computers, so it keeps trading with your phone off. In Settings → Run while my phone is off, download `bot.config.json`, commit it, then set the repository variable `KQE_ENABLED=true`. The default is paper trading; see `docs/ALWAYS-ON.md` for secrets and the live-trading switch. Free GitHub accounts have monthly minute limits, and scheduled runs can be delayed, so a small always-on host is more dependable.' },
+    { t: 'tip', x: 'The runner has its own account and ledger, separate from the one in your browser. Starting auto-trade in the browser does not start it on the runner; the config file and variables do.' },
     { t: 'tip', x: 'For real-money trading the runner needs both `KQE_MODE=live` and `KQE_ARM_LIVE=I_UNDERSTAND`. Leave the second line out and it only watches.' },
   ] },
   { id: 'screens', title: 'Reading the screens', blocks: [

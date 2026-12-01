@@ -5,7 +5,7 @@ import { MANUAL, slug } from './manual.js';
 import { fmtDur, fmtPct, isNum } from './util.js';
 
 const ago = (ts) => (ts ? fmtDur(Date.now() - ts) + ' ago' : 'not yet');
-const FAMS = [['weather', 'Weather'], ['rain', 'Rain'], ['crypto', 'Crypto'], ['sports', 'Sports'], ['calibration', 'Calibration']];
+const FAMS = [['weather', 'Weather'], ['rain', 'Rain'], ['crypto', 'Crypto'], ['finance', 'Indices & commodities'], ['sports', 'Sports'], ['calibration', 'Calibration']];
 
 /** inline **bold** and `code` → DOM */
 export function rich(text) {
@@ -60,6 +60,16 @@ export function sourcesPage(A) {
 
 // ------------------------------------------------------------------ Edge Map (Strategies tab)
 const STATUS = { probation: ['On probation', 'warn'], developing: ['Developing', 'acc'], proven: ['Proven', 'pos'], blocked: ['Blocked', 'neg'], off: ['Not scaled', ''] };
+/** second level of the Edge Map: each city / coin / league / index scored on its own settled predictions */
+function subNicheCard(learnedSub) {
+  const rows = Object.entries(learnedSub).map(([key, v]) => ({ key, fam: key.split('|')[0], sub: key.split('|')[1], n: v.n, k: v.k })).filter((r) => r.n >= 5).sort((a, b) => b.k - a.k);
+  if (!rows.length) return card('Where it is actually right', h('p', { class: 'muted' }, 'Once cities, coins, leagues and indices have settled predictions, each is scored on its own here. Ones that beat the market get more size; ones that do not are cut to zero.'));
+  const tone = (r) => (r.n < 15 ? ['Learning', ''] : r.k >= 0.5 ? ['Strong', 'pos'] : r.k < 0.12 && r.n >= 25 ? ['Blocked', 'neg'] : ['Weak', 'warn']);
+  return card('Where it is actually right', h('div', { class: 'stack' }, h('p', { class: 'hint' }, 'Each city, coin, league and index is judged on its own settled predictions (trust = how much of its disagreement with the market has been right).'),
+    table('subniche', [{ k: 'sub', label: 'Niche', r: (x) => h('span', null, famPillSimple(x.fam), ' ', x.sub) }, { k: 'n', label: 'Settled', align: 'r' }, { k: 'k', label: 'Trust', align: 'r', r: (x) => fmtPct(x.k, 0) }, { k: 's', label: 'Status', r: (x) => pill(...tone(x)) }], rows)));
+}
+const famPillSimple = (f) => h('small', { class: 'muted' }, (FAMS.find((x) => x[0] === f) || [0, f])[1]);
+
 export function edgeMapView(A) {
   const root = h('div', { class: 'stack' });
   const render = () => {
@@ -75,7 +85,8 @@ export function edgeMapView(A) {
           h('div', { class: 'trustbar' }, h('i', { style: { width: Math.min(100, Math.round(r.mult * 80)) + '%' } })),
           h('p', { class: 'hint' }, r.why),
           h('div', { class: 'kv' }, h('span', null, 'Settled predictions'), h('b', null, String(r.n)), h('span', null, 'Trust vs market'), h('b', null, isNum(r.k) ? fmtPct(r.k, 0) : '—'), h('span', null, 'Brier skill'), h('b', null, isNum(r.skill) ? fmtPct(r.skill, 1) : '—'), r.paper ? [h('span', null, 'Paper trades'), h('b', null, `${r.paper.n} · ROI ${fmtPct(r.paper.roi, 1)}`)] : null));
-      }) : [h('p', { class: 'muted' }, 'Start the engine to build the map.')]));
+      }) : [h('p', { class: 'muted' }, 'Start the engine to build the map.')]),
+      subNicheCard(e.getState().learnedSub || {}));
   };
   render();
   return { el: root, update: render };
