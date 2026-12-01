@@ -68,16 +68,18 @@ export async function predictCrypto(m, cls, ctx) {
   const sig0 = volInfo?.val;
   if (!sig0 || !Number.isFinite(spot.price)) return null;
   const age = (ctx.now() - spot.ts) / 1000;
+  const disp = spot.dispersion || 0; // venues disagreeing by more than ~0.4% means one of the feeds is broken — do not trade on either
   const sigma = sig0 * ctx.settings.crypto.volMult;
   const nu = ctx.settings.crypto.tailDof;
   const Teff = effectiveSeconds(T, ctx.settings.crypto.settleAvgSec ?? 0);
   const args = { S0: spot.price, lo: range[0], hi: range[1], T: Teff, nu };
   const p = probCrypto({ ...args, sigma });
   const a = probCrypto({ ...args, sigma: sigma * 0.8 }), b = probCrypto({ ...args, sigma: sigma * 1.3 });
-  const se = Math.max(0.02, (Math.max(p, a, b) - Math.min(p, a, b)) / 3 + (T > 6 * 3600 ? 0.02 : 0));
+  const se = Math.max(0.02, (Math.max(p, a, b) - Math.min(p, a, b)) / 3 + (T > 6 * 3600 ? 0.02 : 0) + Math.min(0.03, disp * 10));
+  const ok = age < 20 && disp <= 0.004;
   return {
-    family: 'crypto', p, se, tradeable: age < 20,
-    note: age < 20 ? '' : 'spot price stale',
-    features: { coin: cls.coin, spot: spot.price, src: spot.src, hoursLeft: +(T / 3600).toFixed(2), annVol: +(sigma * Math.sqrt(31536000)).toFixed(3), realisedVol: +(volInfo.realised * Math.sqrt(31536000)).toFixed(3), impliedVol: volInfo.iv ? +volInfo.iv.toFixed(3) : null, lo: range[0], hi: range[1] },
+    family: 'crypto', p, se, tradeable: ok,
+    note: ok ? '' : age >= 20 ? 'spot price stale' : `price feeds disagree by ${(disp * 100).toFixed(2)}% — not trading until they agree`,
+    features: { coin: cls.coin, spot: spot.price, src: spot.src, venues: spot.venues?.length ?? 1, venueSpread: +(disp * 100).toFixed(3), hoursLeft: +(T / 3600).toFixed(2), annVol: +(sigma * Math.sqrt(31536000)).toFixed(3), realisedVol: +(volInfo.realised * Math.sqrt(31536000)).toFixed(3), impliedVol: volInfo.iv ? +volInfo.iv.toFixed(3) : null, lo: range[0], hi: range[1] },
   };
 }
