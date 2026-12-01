@@ -9,14 +9,15 @@
 3. [Your account](#your-account)
 4. [Connecting your Kalshi account](#connecting-your-kalshi-account)
 5. [Safe, Balanced and Active](#safe-balanced-and-active)
-6. [What the bot trades](#what-the-bot-trades)
-7. [How the bot decides](#how-the-bot-decides)
-8. [Going live, safely](#going-live-safely)
-9. [Running 24/7 while you are away](#running-247-while-you-are-away)
-10. [Reading the screens](#reading-the-screens)
-11. [Troubleshooting](#troubleshooting)
-12. [Glossary](#glossary)
-13. [Honest limits](#honest-limits)
+6. [Small-account Turbo ($100 or less)](#smallaccount-turbo-100-or-less)
+7. [What the bot trades](#what-the-bot-trades)
+8. [How the bot decides](#how-the-bot-decides)
+9. [Going live, safely](#going-live-safely)
+10. [Running 24/7 while you are away](#running-247-while-you-are-away)
+11. [Reading the screens](#reading-the-screens)
+12. [Troubleshooting](#troubleshooting)
+13. [Glossary](#glossary)
+14. [Honest limits](#honest-limits)
 
 ## What this app is
 
@@ -74,6 +75,17 @@ One choice sets dozens of limits. You can still fine-tune each one in Settings.
 
 **Which one?** Safe if protecting your balance matters most and you accept fewer trades. Balanced for most people. Active only if you are comfortable with large swings — it takes lower-probability bets and bigger positions.
 
+## Small-account Turbo ($100 or less)
+
+On a $50 account the normal limits round down to about one contract per bet, so a careful bot barely trades and grows very slowly. **Turbo** is on by default while your balance is **$100 or less**. It raises the size and exposure limits, accepts a slightly smaller edge, ranks bets by how fast they pay (a bet settling in two hours beats an equal one settling next week), and may sell a slow-paying position early to fund a much faster one.
+
+- It fades out smoothly between $100 and $125 so there is no cliff: above that you are back to your normal Safe / Balanced / Active limits.
+- It never makes any limit **stricter** than the one you set, and each style stays more cautious than the next.
+- Orders are sized with Kalshi's exact cent-rounded fee, so tiny orders are skipped when the fee would eat the edge.
+- Settings → Small-account Turbo: **Auto** (default), **Always** (keep the speed at any balance) or **Off** (use your normal limits). You can change the $100 threshold.
+
+> **Tip:** Faster growth means bigger swings. In the simulator used to choose these values (sizing-sim, assumed independent bets), a $50 account could also lose a third or more when the model has no real edge. The simulation is not a profit forecast; only your own paper results are evidence.
+
 ## What the bot trades
 
 | Market | How it is priced | Data sources |
@@ -82,8 +94,11 @@ One choice sets dozens of limits. You can still fine-tune each one in Settings.
 | Will it rain? | Share of model runs whose rainfall total reaches the threshold, widened because raw rain forecasts are over-confident. | Open-Meteo precipitation ensembles, NWS |
 | Bitcoin & Ethereum price ranges | Probability the price finishes above/below a level, from current price, recent volatility and what the options market expects. | Coinbase, Kraken, Deribit volatility index |
 | Sports games | Live score + clock win probability; before the game, the average of sportsbook prices with their margin removed. | ESPN, The Odds API (optional free key) |
+| Stock indexes, oil and gold (runner only) | Probability the S&P 500, Nasdaq-100, Dow, WTI or gold finishes above/below a level, from the live quote, trading-hours-only variance, the blend of implied (VIX-type) and recent realised volatility, and fat-tailed (Student-t) moves. | Yahoo Finance quotes and volatility indices. Browsers cannot reach this feed, so these markets are only priced by the headless runner. |
 | Mispriced price bands | Patterns in Kalshi's own settled history that held up out-of-sample. | Kalshi history (Strategy Lab) |
 | Arbitrage | Sets of outcomes whose combined price is below what they must pay. | Kalshi order books |
+
+Trust is learned per niche **and** per city, coin, league or index. A city where the weather model keeps beating the market earns bigger bets; one where it does not is sized down, then blocked. New ones inherit their family's trust until they have about 15 settled predictions.
 
 Every market is only traded if its rules text matches what the model measures (for example, the exact weather station). If the rules name a different station, the bot skips it.
 
@@ -118,6 +133,10 @@ A browser tab only trades while it is open and the computer is awake. For true 2
 3. Start it: `npm run bot`. To keep it running and restart after reboots, use Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.service`) or pm2 (`deploy/pm2.config.cjs`).
 4. Paste a Discord, Slack or ntfy.sh address into `KQE_WEBHOOK_URL` to get phone alerts for trades, errors, and the kill switch.
 5. Set `KQE_STATUS_PORT` to check health at `/healthz`, or the full status at `/status` with your token.
+
+**No server? Use GitHub Actions.** The repository includes a workflow that runs the bot every 15 minutes on GitHub's computers, so it keeps trading with your phone off. In Settings → Run while my phone is off, download `bot.config.json`, commit it, then set the repository variable `KQE_ENABLED=true`. The default is paper trading; see `docs/ALWAYS-ON.md` for secrets and the live-trading switch. Free GitHub accounts have monthly minute limits, and scheduled runs can be delayed, so a small always-on host is more dependable.
+
+> **Tip:** The runner has its own account and ledger, separate from the one in your browser. Starting auto-trade in the browser does not start it on the runner; the config file and variables do.
 
 > **Tip:** For real-money trading the runner needs both `KQE_MODE=live` and `KQE_ARM_LIVE=I_UNDERSTAND`. Leave the second line out and it only watches.
 
