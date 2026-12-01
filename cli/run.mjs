@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import { Engine } from '../js/engine.js';
-import { DEFAULTS, deepMerge, applyPreset, PRESETS } from '../js/config.js';
+import { DEFAULTS, deepMerge, applyPreset, PRESETS, migrateSettings } from '../js/config.js';
 import { openStore } from '../js/store.js';
 import { Notifier } from '../js/alerts.js';
 
@@ -34,7 +34,7 @@ const runMinutes = +arg('minutes', 0);
 let s = structuredClone(DEFAULTS);
 if (E.KQE_STYLE) { if (!PRESETS[E.KQE_STYLE]) { console.error(`KQE_STYLE must be one of: ${Object.keys(PRESETS).join(', ')}`); process.exit(2); } applyPreset(s, E.KQE_STYLE); }
 if (cfgFile) {
-  try { s = deepMerge(s, JSON.parse(fs.readFileSync(cfgFile, 'utf8'))); }
+  try { const raw = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); s = migrateSettings(deepMerge(s, raw), raw.version); }
   catch (e) { console.error(`Could not read ${cfgFile}: ${e.message}`); process.exit(2); }
   for (const k of ['keyId', 'rememberKey', 'liveArmed', 'mode']) s[k] = DEFAULTS[k]; // a config file can never carry credentials, arm live trading, or switch to live (only KQE_MODE can)
 }
