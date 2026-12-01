@@ -53,41 +53,50 @@ test('turbo: never makes anything stricter than the user set, never mutates the 
   s.growth.mode = 'off'; assert.equal(effectiveSettings(s, 50), s);
   assert.equal(effectiveSettings(settings(), 5000).risk.maxTradePct, settings().risk.maxTradePct, 'big account = your normal limits');
 });
-test('turbo: every tier widens limits vs. its own preset, tiers stay ordered, and all keys exist in the settings', () => {
+test('turbo (v4.2): only a lot floor + loss limits scaled to it — never a lower edge bar, a bigger Kelly fraction, or looser than 3.5 lots', () => {
   for (const k of ['safe', 'balanced', 'active']) {
-    const g = GROWTH[k];
-    for (const [f, v] of Object.entries(g.risk)) { assert.ok(f in DEFAULTS.risk, f); assert.ok(v >= (PRESETS[k].risk[f] ?? DEFAULTS.risk[f]) - 1e-12, `${k}.${f} must not be stricter than the preset`); }
-    for (const f of Object.keys(g.low)) assert.ok(f in DEFAULTS.risk, f);
-    for (const f of Object.keys(g.edge)) assert.ok(g.edge[f] <= PRESETS[k].edge[f] + 1e-12, `${k}.${f}`);
-    assert.ok(g.low.minOrderUsd < DEFAULTS.risk.minOrderUsd);
-    for (const f of Object.keys(g.exec)) assert.ok(f in DEFAULTS.exec, f);
+    const s = settings(k), g = GROWTH[k];
+    for (const ev of [0, 0.5, 1]) {
+      const e = effectiveSettings(s, 50, ev), lot = e._lot;
+      assert.ok(lot > 0 && lot <= g.lotPct + 1e-12);
+      assert.equal(e.edge.minEdge, s.edge.minEdge, `${k}: the edge bar is never lowered`); assert.equal(e.edge.minWinProb, s.edge.minWinProb);
+      assert.equal(e.risk.kellyFraction, s.risk.kellyFraction, `${k}: Kelly fraction is never raised`);
+      assert.ok(e.risk.maxTradePct >= s.risk.maxTradePct - 1e-12 && e.risk.maxTradePct <= Math.max(s.risk.maxTradePct, lot) + 1e-12, `${k}: per-trade cap is the user's or the lot`);
+      assert.ok(e.risk.dailyLossPct <= Math.max(s.risk.dailyLossPct, lot * 2.5) + 1e-12 && e.risk.maxDrawdownPct <= Math.max(s.risk.maxDrawdownPct, lot * 3.5) + 1e-12, `${k}: loss limits stay within 2.5 / 3.5 lots`);
+      assert.ok(e.risk.maxTotalPct <= Math.max(s.risk.maxTotalPct, g.totalCap) + 1e-12 && e.risk.maxCategoryPct <= Math.max(s.risk.maxCategoryPct, g.catCap) + 1e-12);
+      assert.equal(e.exec.maxPerCycle, s.exec.maxPerCycle, 'no more bets per scan'); assert.equal(e.exec.recycle, false, 'no early selling by default');
+      assert.ok(e.risk.minOrderUsd < s.risk.minOrderUsd, 'tiny orders are allowed (the exact-fee check still guards them)');
+    }
+    assert.ok(effectiveSettings(s, 50, 0)._lot < effectiveSettings(s, 50, 1)._lot, 'a family with no record gets a smaller lot than a proven one');
+    assert.ok(effectiveSettings(s, 50, 0)._lot > 0, 'but not zero — a small account can still trade');
   }
-  for (const f of ['kellyFraction', 'maxTradePct', 'maxDrawdownPct', 'dailyLossPct', 'maxTotalPct', 'maxDailyDeployPct']) {
-    assert.ok(GROWTH.safe.risk[f] <= GROWTH.balanced.risk[f] && GROWTH.balanced.risk[f] <= GROWTH.active.risk[f], f);
-  }
-  // each tier stays safer than the next at every balance
-  const eq = 60, e = (k) => effectiveSettings(settings(k), eq);
+  assert.ok(GROWTH.safe.lotPct < GROWTH.balanced.lotPct && GROWTH.balanced.lotPct < GROWTH.active.lotPct, 'tiers stay ordered');
+  assert.ok(DEFAULTS.exec.recycle === false);
+  const eq = 60, e = (k) => effectiveSettings(settings(k), eq, 1);
   assert.ok(e('safe').risk.maxTradePct < e('balanced').risk.maxTradePct && e('balanced').risk.maxTradePct < e('active').risk.maxTradePct);
 });
-test('REGRESSION $50 account: normal limits can barely trade (≤1 contract), Turbo places a real position', () => {
+test('REGRESSION $50 account: normal limits cannot place a Safe/Balanced bet at all, Turbo places a small real one', () => {
   for (const style of ['safe', 'balanced', 'active']) {
     const s = settings(style), snap = snapFor(50);
     const normal = new RiskManager(() => s).size(cand(), snap, {});
     s.growth.mode = 'auto';
-    const eq = 50;
-    const turbo = new RiskManager(() => effectiveSettings(s, eq)).size(cand(), snap, {});
-    assert.ok(turbo.count >= 2, `${style}: turbo ${turbo.count}`);
-    assert.ok(turbo.count > normal.count, `${style}: turbo ${turbo.count} vs normal ${normal.count}`);
-    assert.ok(turbo.stake <= 0.40 * 50, 'still bounded');
+    const eq = effectiveSettings(s, 50, 1), probation = effectiveSettings(s, 50, 0);
+    const turbo = new RiskManager(() => eq).size(cand(), snap, { settings: eq });
+    const prob = new RiskManager(() => probation).size(cand(), snap, { settings: probation });
+    assert.ok(turbo.count >= 1, `${style}: turbo ${turbo.count}`);
+    assert.ok(turbo.count >= normal.count, `${style}: turbo ${turbo.count} vs normal ${normal.count}`);
+    assert.ok(prob.count >= 1 && prob.count <= turbo.count, `${style}: an unproven family still trades, but no bigger than a proven one`);
+    assert.ok(turbo.stake <= GROWTH[style].lotPct * 50 + 0.6, 'bounded by the lot (plus rounding to a whole contract)');
+    assert.ok(turbo.stake <= 0.06 * 50 + 1e-9 || style === 'active', 'never more than ~6% of the account on one bet in Safe/Balanced');
   }
 });
-test('turbo: caps still bite — one bet never exceeds the (turbo) per-trade cap, and cash is never overspent', () => {
-  const s = settings('active'); const eq = 50;
-  const r = new RiskManager(() => effectiveSettings(s, eq));
-  const z = r.size(cand({ lcb: 0.95, price: 0.5, fee1: 0.01 }), snapFor(50), {});
-  assert.ok(z.stake <= GROWTH.active.risk.maxTradePct * 50 + 1e-9, String(z.stake));
+test('turbo: caps still bite — one bet never exceeds the lot, and cash is never overspent', () => {
+  const s = settings('active'); const e = effectiveSettings(s, 50, 1);
+  const r = new RiskManager(() => e);
+  const z = r.size(cand({ lcb: 0.95, price: 0.5, fee1: 0.01 }), snapFor(50), { settings: e });
+  assert.ok(z.stake <= Math.max(s.risk.maxTradePct, GROWTH.active.lotPct) * 50 + 1e-9, String(z.stake));
   const poor = new Ledger({ bankroll: 50 }); poor.cash = 0.9;
-  assert.equal(r.size(cand(), poor.snapshot(new Map(), 0), {}).count, 0);
+  assert.equal(r.size(cand(), poor.snapshot(new Map(), 0), { settings: e }).count, 0);
 });
 test('turbo in the engine: a $50 paper account takes trades at every tier; with Turbo off Safe/Balanced barely move', async () => {
   const counts = {};
@@ -252,7 +261,7 @@ test('crypto: Kalshi settles on a ~60 s average — effective time shrinks, is c
 async function recycleRig({ fastEv = 0.12, slowGain = 0.01, fastHours = 2 }) {
   let t = Date.parse('2026-06-10T12:00:00Z');
   const world = createDemoWorld({ now: () => t, seed: 'recycle' });
-  const s = demoSettings(DEFAULTS); applyPreset(s, 'balanced'); s.paperBankroll = 50; s.exec.minHoldSec = 0;
+  const s = demoSettings(DEFAULTS); applyPreset(s, 'balanced'); s.paperBankroll = 50; s.exec.minHoldSec = 0; s.exec.recycle = true; // recycling is opt-in since v4.2 (it pays the spread + fee twice)
   const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: world.fetchImpl, now: () => t, demo: true });
   await eng.init(); eng.running = true;
   const mk = (ticker, closeH, bid, ask) => ({ ticker, event: 'E' + ticker, series: 'KXTEST', title: ticker, closeMs: t + closeH * 3600_000, bid, ask, bidSize: 100, askSize: 100, status: 'active', cls: { family: 'other', category: 'Other' } });
@@ -295,7 +304,9 @@ test('recycle: at most one sale per two minutes, never a hedged basket leg, neve
 test('turbo ranking: faster-settling bets rank ahead of equal-edge slow ones, but only in Turbo', async () => {
   const { eng } = await recycleRig({});
   const base = { evCons: 0.1, pSide: 0.7 }, fast = { ...base, closeMs: eng.now() + 1 * 3600_000 }, slow = { ...base, closeMs: eng.now() + 40 * 3600_000 };
-  assert.ok(eng.rankScore(fast, 1) > eng.rankScore(slow, 1) * 3);
+  const hi = eng.rankScore(fast, 1) / eng.rankScore(slow, 1);
+  assert.ok(hi > 1.05 && hi <= 2.01, `speed is a tie-breaker, not a driver: ×${hi.toFixed(2)}`);
+  assert.ok(eng.rankScore({ ...fast, evCons: 0.07 }, 1) < eng.rankScore({ ...slow, evCons: 0.14 }, 1), 'an edge twice as good always outranks a faster bet');
   assert.equal(eng.rankScore(fast, 0), eng.rankScore(slow, 0));
 });
 

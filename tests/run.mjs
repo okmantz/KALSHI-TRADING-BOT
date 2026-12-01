@@ -302,7 +302,7 @@ test('sweepReplay refuses small samples', () => { assert.ok(sweepReplay([], sett
 // ------------------------------------------------------------------ end-to-end engine with mocked network
 test('end-to-end (mocked network): scan → weather model → edge → size → paper trade → settle → log', async () => {
   const w = mockWorld();
-  const s = settings(); s.autoTrade = true; s.edge.minEdge = 0.04; s.edge.minWinProb = 0; s.learn.enabled = false; // pipeline mechanics; filters + learning have their own tests
+  const s = settings(); s.autoTrade = true; s.edge.minEdge = 0.04; s.edge.minWinProb = 0; s.learn.enabled = false; s.exec.confirmScans = 1; // pipeline mechanics; filters, learning and the two-look confirmation have their own tests
   const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: w.fetchImpl });
   eng.client.minGap = 0;
   await eng.init(); eng.running = true;
