@@ -4,10 +4,14 @@
 //   node cli/run.mjs                      start the bot (reads settings from environment / .env / --config)
 //   node cli/run.mjs --check              connect, test every feed + your Kalshi key, print a report, exit (0 = all good)
 //   node cli/run.mjs --demo [--minutes N] bot vs the simulated exchange, then exit (no account needed)
+//   node cli/run.mjs --minutes N          run for N minutes, then stop cleanly (state saved, resting orders cancelled). The GitHub Actions
+//                                         workflow uses this: each run lasts under an hour and the next one picks up from the saved state.
 //
 // Environment (put these in .env — see .env.example):
 //   KALSHI_KEY_ID, KALSHI_PRIVATE_KEY_FILE | KALSHI_PRIVATE_KEY, KALSHI_ENV=prod|demo
 //   KQE_MODE=paper|live   KQE_STYLE=safe|balanced|active   KQE_AUTOTRADE=1   KQE_BANKROLL=1000
+//   KQE_GROWTH=auto|always|off   KQE_GROWTH_THRESHOLD=100   (small-account Turbo: see Settings → Trading style)
+//   bot.config.json (optional, next to package.json): any settings object — e.g. the file the dashboard's "Export for 24/7" button writes
 //   KQE_ARM_LIVE=I_UNDERSTAND (live only)   KQE_MAX_ORDER_USD=25
 //   KQE_WEBHOOK_URL  (Discord / Slack / ntfy / any JSON webhook)     KQE_ODDS_API_KEY (optional sports consensus)
 //   KQE_STATUS_PORT=8787  KQE_STATUS_TOKEN=<secret>   (health + status page for your phone / uptime monitor)
@@ -23,12 +27,17 @@ if (process.argv.includes('--demo')) { await import('./demo.mjs'); process.exit(
 
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
 const E = process.env;
-const cfgFile = arg('config'), stateFile = arg('state', E.KQE_STATE_FILE || 'kqe-state.json');
+const cfgFile = arg('config') || (fs.existsSync('bot.config.json') ? 'bot.config.json' : ''), stateFile = arg('state', E.KQE_STATE_FILE || 'kqe-state.json');
 const checkOnly = process.argv.includes('--check');
+const runMinutes = +arg('minutes', 0);
 
 let s = structuredClone(DEFAULTS);
 if (E.KQE_STYLE) { if (!PRESETS[E.KQE_STYLE]) { console.error(`KQE_STYLE must be one of: ${Object.keys(PRESETS).join(', ')}`); process.exit(2); } applyPreset(s, E.KQE_STYLE); }
-if (cfgFile) s = deepMerge(s, JSON.parse(fs.readFileSync(cfgFile, 'utf8')));
+if (cfgFile) {
+  try { s = deepMerge(s, JSON.parse(fs.readFileSync(cfgFile, 'utf8'))); }
+  catch (e) { console.error(`Could not read ${cfgFile}: ${e.message}`); process.exit(2); }
+  for (const k of ['keyId', 'rememberKey', 'liveArmed', 'mode']) s[k] = DEFAULTS[k]; // a config file can never carry credentials, arm live trading, or switch to live (only KQE_MODE can)
+}
 if (E.KALSHI_ENV) s.env = E.KALSHI_ENV;
 if (E.KALSHI_KEY_ID) s.keyId = E.KALSHI_KEY_ID;
 if (E.KQE_MODE) s.mode = E.KQE_MODE;
@@ -36,6 +45,8 @@ if (E.KQE_BANKROLL) s.paperBankroll = +E.KQE_BANKROLL;
 if (E.KQE_MAX_ORDER_USD) s.risk.maxOrderUsd = +E.KQE_MAX_ORDER_USD;
 if (E.KQE_ODDS_API_KEY) s.sports.oddsApiKey = E.KQE_ODDS_API_KEY;
 if (E.KQE_AUTOTRADE) s.autoTrade = E.KQE_AUTOTRADE === '1';
+if (E.KQE_GROWTH) { if (!['auto', 'always', 'off'].includes(E.KQE_GROWTH)) { console.error('KQE_GROWTH must be auto, always or off'); process.exit(2); } s.growth.mode = E.KQE_GROWTH; }
+if (E.KQE_GROWTH_THRESHOLD) s.growth.threshold = Math.max(1, +E.KQE_GROWTH_THRESHOLD || 100);
 if (!['paper', 'live'].includes(s.mode)) { console.error('KQE_MODE must be paper or live'); process.exit(2); }
 const wantLive = s.mode === 'live';
 s.liveArmed = false; // armed below, only after the account has been read successfully
@@ -68,7 +79,7 @@ if (wantLive) {
     try { await engine.armLive(); } catch (e) { console.error('Could not arm live trading (nothing was sent):', e.message); process.exit(2); }
   }
 }
-console.log(`mode=${s.mode} env=${s.env} style=${s.style} autoTrade=${s.autoTrade} armed=${s.liveArmed} state=${stateFile}`);
+console.log(`mode=${s.mode} env=${s.env} style=${s.style} autoTrade=${s.autoTrade} armed=${s.liveArmed} turbo=${s.growth.mode}${s.growth.mode === 'auto' ? `(≤$${s.growth.threshold})` : ''} state=${stateFile}${runMinutes ? ` runFor=${runMinutes}min` : ''}`);
 if (!s.autoTrade) console.log('Auto-trade is OFF (set KQE_AUTOTRADE=1 to let the bot place trades).');
 notifier.push('info', `started — ${s.mode} on ${s.env}, ${s.autoTrade ? 'auto-trading' : 'watching only'}${s.liveArmed ? ', LIVE ARMED' : ''}`);
 engine.start();
@@ -79,7 +90,7 @@ const status = () => {
   const st = engine.getState();
   return {
     ok: engine.running && Date.now() - (st.scan.lastFull || startedAt) < Math.max(10 * s.scan.fullEverySec * 1000, 15 * 60_000), // never scanned within the grace period = unhealthy
-    mode: s.mode, env: s.env, style: s.style, armed: s.liveArmed, autoTrade: s.autoTrade, running: engine.running,
+    mode: s.mode, env: s.env, style: s.style, armed: s.liveArmed, autoTrade: s.autoTrade, running: engine.running, turbo: +engine.turbo().toFixed(2),
     equity: +st.snap.equity.toFixed(2), cash: +st.snap.cash.toFixed(2), open: st.snap.openCount, dayStart: +st.snap.dayStart.toFixed(2),
     kill: st.kill, pause: st.pause?.until > Date.now() ? st.pause : null, dayHalt: st.dayHalt.on ? st.dayHalt : null,
     lastScan: st.scan.lastFull, markets: st.scan.nMarkets, candidates: engine.cands.length, errors: st.scan.errors,
@@ -112,6 +123,7 @@ const bye = async (code = 0, why = 'stopping') => {
   try { engine.stop(); if (s.liveArmed) await engine.executor.cancelAllLive(); await engine.persist(true); await notifier.flush(); } catch (e) { console.error(e); }
   process.exit(code);
 };
+if (runMinutes > 0) setTimeout(() => bye(0, `time box of ${runMinutes} min reached — state saved`), runMinutes * 60_000);
 process.on('SIGINT', () => bye(0, 'SIGINT'));
 process.on('SIGTERM', () => bye(0, 'SIGTERM'));
 process.on('uncaughtException', (e) => { console.error('uncaught', e); notifier.push('error', 'crashed: ' + e.message); bye(1, 'crash'); });
