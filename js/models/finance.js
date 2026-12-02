@@ -11,6 +11,7 @@
 
 import { strikeToRange } from '../classify.js';
 import { probLogT } from './crypto.js';
+import { realisedBetween, tailDof } from './volplus.js';
 
 export const ASSETS = {
   SPX: { name: 'S&P 500', yahoo: '^GSPC', vol: '^VIX', kind: 'equity', words: ['s&p 500', 's&p500', 'spx'] },
@@ -85,9 +86,19 @@ export async function financeVol(key, ctx) {
   const rv = realisedVol(px.bars, a.kind);
   const ivRaw = vi?.bars?.length ? vi.bars[vi.bars.length - 1].c : vi?.price;
   const iv = Number.isFinite(ivRaw) && ivRaw > 3 && ivRaw < 250 ? ivRaw / 100 : null; // index points → decimal
-  let ann = null;
+  let ann = null, learned = false;
   if (iv && rv) ann = Math.max(0.5 * iv + 0.5 * rv, 0.7 * iv); else ann = iv || rv;
-  const out = { ann, iv, rv, spot: px.price, spotTs: px.ts };
+  // score implied vs realised against what the next hours actually did; once each has a record, the bias-corrected inverse-MSE mix replaces the fixed rule
+  const book = ctx.vol;
+  if (book && rv) {
+    const k = Math.sqrt(BARS_PER_DAY[a.kind] * 252);
+    book.record(`fin|${key}`, ctx.now(), { realized: rv / k, ...(iv ? { implied: iv / k } : {}) });
+    book.evaluate(`fin|${key}`, ctx.now(), (t0, t1) => realisedBetween(px.bars, t0, t1, { perSecond: false }));
+    const c = book.combine(`fin|${key}`, { realized: rv / k, ...(iv ? { implied: iv / k } : {}) });
+    if (c.learned && Number.isFinite(c.val)) { ann = c.val * k; learned = true; }
+  }
+  const rets = []; for (let i = 1; i < px.bars.length; i++) if (px.bars[i].t - px.bars[i - 1].t <= 6.5 * 60_000) rets.push(Math.log(px.bars[i].c / px.bars[i - 1].c));
+  const out = { ann, iv, rv, spot: px.price, spotTs: px.ts, learned, rets };
   ctx.cache.set(ck, { t: ctx.now(), val: out });
   return out;
 }
@@ -106,7 +117,8 @@ export async function predictFinance(m, cls, ctx) {
   if (td.frac <= 0 || m.closeMs - now > 4 * 86400_000) return null;
   const sigmaAnn = vi.ann * (cfg.volMult ?? 1);
   const sdOf = (mult) => Math.max(sigmaAnn * mult * Math.sqrt(td.frac / 252), 1e-5);
-  const nu = cfg.tailDof ?? 5;
+  const nuFit = cfg.fitTails === false ? null : tailDof(vi.rets || [], Math.max(1, td.minutes / 5));
+  const nu = nuFit ?? cfg.tailDof ?? 5;
   const args = { S0: vi.spot, lo: range[0], hi: range[1], nu };
   const p = probLogT({ ...args, sd: sdOf(1) });
   const lo = probLogT({ ...args, sd: sdOf(0.8) }), hi = probLogT({ ...args, sd: sdOf(1.3) });
@@ -117,6 +129,6 @@ export async function predictFinance(m, cls, ctx) {
   return {
     family: 'finance', p, se, tradeable,
     note: tradeable ? '' : !named ? `The market's text does not name ${a.name} — research only` : 'quote is stale (market closed or feed delayed)',
-    features: { asset: cls.asset, spot: vi.spot, ageMin: +ageMin.toFixed(0), tradingHours: +(td.minutes / 60).toFixed(1), dayFrac: +td.frac.toFixed(2), annVol: +sigmaAnn.toFixed(3), impliedVol: vi.iv ? +vi.iv.toFixed(3) : null, realisedVol: vi.rv ? +vi.rv.toFixed(3) : null, lo: range[0], hi: range[1], src: 'yahoo' },
+    features: { asset: cls.asset, spot: vi.spot, ageMin: +ageMin.toFixed(0), tradingHours: +(td.minutes / 60).toFixed(1), dayFrac: +td.frac.toFixed(2), annVol: +sigmaAnn.toFixed(3), tailDof: +nu.toFixed(1), volLearned: !!vi.learned, impliedVol: vi.iv ? +vi.iv.toFixed(3) : null, realisedVol: vi.rv ? +vi.rv.toFixed(3) : null, lo: range[0], hi: range[1], src: 'yahoo' },
   };
 }

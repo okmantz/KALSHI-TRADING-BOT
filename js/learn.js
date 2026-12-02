@@ -32,9 +32,10 @@ export function trackRecord(preds, learnCfg = {}, keyFn = (r) => r.family) {
   for (const [fam, rows] of by) {
     let sxy = 0, sxx = 0, bm = 0, bk = 0, n = 0, hit = 0, side = 0;
     for (const r of rows.values()) {
-      const x = r.pRaw - r.q, y = r.result - r.q;
+      const pm = isNum(r.pCal) ? r.pCal : r.pRaw; // score the probability the engine actually used (after calibration)
+      const x = pm - r.q, y = r.result - r.q;
       sxy += x * y; sxx += x * x; n++;
-      bm += (r.pRaw - r.result) ** 2; bk += (r.q - r.result) ** 2;
+      bm += (pm - r.result) ** 2; bk += (r.q - r.result) ** 2;
       // did the model lean the right way?
       if (Math.abs(x) > 0.03) { side++; if ((x > 0) === (r.result === 1)) hit++; }
     }

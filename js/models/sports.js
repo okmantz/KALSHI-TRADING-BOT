@@ -7,9 +7,10 @@
 
 import { normCdf, normInv, isNum, clamp } from '../util.js';
 import { LEAGUES } from '../classify.js';
+import { ensembleMargin, ensembleSoccer, predictTennis, predictEsports } from './sportsplus.js';
 
-const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
-const tokens = (t) => [t.loc, t.name, t.displayName, t.short].map(norm).filter((x) => x.length >= 4);
+export const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+export const tokens = (t) => [t.loc, t.name, t.displayName, t.short].map(norm).filter((x) => x.length >= 4);
 
 function suffix(ticker) { const p = (ticker || '').split('-'); return p[p.length - 1].toUpperCase(); }
 
@@ -37,7 +38,7 @@ export function yesSide(m, g) {
   return null;
 }
 
-function clockMinutes(g) {
+export function clockMinutes(g) {
   if (isNum(g.clockSec)) return g.clockSec / 60;
   const mm = /(\d+):(\d+)/.exec(g.displayClock || '');
   return mm ? +mm[1] + +mm[2] / 60 : 0;
@@ -52,7 +53,7 @@ export function remainingMinutes(g, L) {
   return clock; // overtime
 }
 
-function priorMargin(g, L, sigmaTotal) {
+export function priorMargin(g, L, sigmaTotal) {
   const o = g.odds;
   if (isNum(o.homeML) && isNum(o.awayML) && o.homeML !== 0 && o.awayML !== 0) {
     const imp = (ml) => (ml < 0 ? -ml / (-ml + 100) : 100 / (ml + 100));
@@ -86,7 +87,7 @@ export function homeWinFromMargin({ mu, s }, final = false, lead = 0) {
   return hi + 0.5 * tie; // integer scores: ties go to overtime, treated as a coin flip
 }
 
-function baseballRemaining(g) {
+export function baseballRemaining(g) {
   const inn = g.period || 1;
   const d = (g.detail || '').toLowerCase();
   let done;
@@ -139,12 +140,15 @@ async function consensusFor(g, cls, ctx) {
 }
 
 export async function predictSports(m, cls, ctx) {
+  if (cls.league === 'ATP' || cls.league === 'WTA') return predictTennis(m, cls, ctx);
+  if (cls.league === 'ESPORTS') return predictEsports(m, cls, ctx);
   const L = LEAGUES[cls.league];
   if (!L) return null;
   const games = await ctx.sources.espnScoreboard(L.path, L.q || '').catch(() => null);
   if (!games) return null;
   let g = matchGame(m, games);
   if (!g) return null;
+  const gRaw = g; // ESPN's own single-book line, before any sportsbook consensus replaces it (the ensemble uses both as separate sources)
   const cons = await consensusFor(g, cls, ctx);
   if (cons) {
     const homeP = cons.drawP > 0 ? cons.homeP : cons.homeP / (cons.homeP + cons.awayP);
@@ -163,7 +167,15 @@ export async function predictSports(m, cls, ctx) {
       const pc = side === 'tie' ? c.drawP : side === 'home' ? c.homeP : c.awayP;
       return { family: 'sports', p: clamp(pc, 0.01, 0.99), se: 0.035, tradeable: true, note: `pregame sportsbook consensus (${c.books} books)`, features: { ...feat, rem: pr.rem, prior: 'consensus', books: c.books } };
     }
-    const p = side === 'tie' ? pr.draw : side === 'home' ? pr.home : pr.away;
+    let p = side === 'tie' ? pr.draw : side === 'home' ? pr.home : pr.away;
+    let ensS = null;
+    if (ctx.settings.sports.ensemble !== false && g.state !== 'post') ensS = await ensembleSoccer({ g: gRaw, cls, L, scale, ctx, cons }).catch(() => null);
+    if (ensS) {
+      p = side === 'tie' ? ensS.draw : side === 'home' ? ensS.home : ensS.away;
+      const se0 = final ? 0.01 : 0.03 + 0.05 * Math.sqrt(pr.rem / 90);
+      const comps = Object.fromEntries(Object.entries(ensS.comps).map(([k, v]) => [k, +(side === 'home' ? v : side === 'away' ? 1 - v : NaN).toFixed(4)]));
+      if (side !== 'tie') return { family: 'sports', p: clamp(p, 0.005, 0.995), se: Math.sqrt((0.92 * se0) ** 2 + (p * (1 - p) * ensS.disp * 1.5) ** 2), tradeable: g.state !== 'pre', note: g.state === 'pre' ? 'soccer pregame — ensemble (research until live)' : '', features: { ...feat, rem: pr.rem, ens: ensS.n, comps } };
+    }
     if (g.state === 'pre' && !isNum(g.odds.homeML)) return { family: 'sports', p, se: 0.08, tradeable: false, note: 'soccer pregame prior only — research', features: { ...feat, rem: pr.rem } };
     return { family: 'sports', p, se: final ? 0.01 : 0.03 + 0.05 * Math.sqrt(pr.rem / 90), tradeable: g.state !== 'pre', note: '', features: { ...feat, rem: pr.rem } };
   }
@@ -181,6 +193,9 @@ export async function predictSports(m, cls, ctx) {
   let p, se;
   const frac = final ? 0 : Math.sqrt(clamp(mm.rem / mm.T, 0, 1));
   se = final ? 0.01 : (L.kind === 'baseball' ? 0.03 : 0.015) + 0.045 * frac;
+  let ens = null;
+  if (!final && ctx.settings.sports.ensemble !== false) ens = await ensembleMargin({ g, gRaw, cls, L, scale, ctx, cons: g.odds.consensus }).catch(() => null);
+  if (ens) { mm = { ...mm, mu: ens.mu, s: Math.max(0.3, ens.s) }; pHome = ens.pHome; se = Math.sqrt((0.92 * se) ** 2 + (pHome * (1 - pHome) * ens.disp) ** 2); }
   if (cls.market === 'spread') {
     if (m.floor === null) return null;
     const thr = Math.floor(m.floor) + 0.5; // "wins by over X"  → margin_int >= floor(X)+1
@@ -197,6 +212,6 @@ export async function predictSports(m, cls, ctx) {
     family: 'sports', p: clamp(p, 0.001, 0.999), se,
     tradeable: !(g.state === 'pre' && se > 0.05),
     note: g.state === 'pre' ? `pregame (${mm.priorSrc})` : final ? 'game final — stale-quote candidate' : '',
-    features: { ...feat, rem: +mm.rem.toFixed(1), mu: +mm.mu.toFixed(2), s: +mm.s.toFixed(2), prior: mm.priorSrc, books: g.odds.consensus?.books },
+    features: { ...feat, rem: +mm.rem.toFixed(1), mu: +mm.mu.toFixed(2), s: +mm.s.toFixed(2), prior: mm.priorSrc, books: g.odds.consensus?.books, ...(ens ? { ens: ens.n, pace: +ens.pace.toFixed(2), lineup: ens.injuries?.length ? ens.injuries : undefined, ensNote: ens.notes?.[0], ...(cls.market !== 'spread' ? { comps: Object.fromEntries(Object.entries(ens.comps).map(([k, v]) => [k, +(side === 'home' ? v : 1 - v).toFixed(4)])) } : {}) } : {}) },
   };
 }

@@ -145,6 +145,53 @@ export async function runSelfTest({ onProgress = () => {}, seed = 'kqe-selftest'
     if (!n) throw new Error('no games with both sides predicted');
     return `${n} games checked`;
   });
+  await check('Politics bot', 'Executive-order count ladders partition the outcomes (sum ≈ 100%) and cite the Federal Register', async () => {
+    let n = 0;
+    for (const ms of byEvent('other').values()) {
+      const mine = ms.filter((m) => /^KXEOCOUNT/.test(m.series));
+      if (mine.length < 4) continue;
+      const ps = await Promise.all(mine.map((m) => eng.predict(m)));
+      if (ps.some((x) => !x || x.pred.family !== 'politics')) throw new Error('a count bracket got no politics prediction');
+      for (const x of ps) if (!(x.pred.p > 0 && x.pred.p < 1 && x.pred.se > 0) || !/federal-register/.test(x.pred.features.src || '')) throw new Error('invalid probability or missing source');
+      n++; const sum = ps.reduce((a, x) => a + x.pred.p, 0);
+      if (!near(sum, 1, 0.06)) throw new Error(`brackets sum to ${sum.toFixed(3)}`);
+    }
+    if (!n) throw new Error('no executive-order ladders scanned');
+    return `${n} ladders checked`;
+  });
+  await check('Snow bot', 'Snowfall probabilities fall as the inch threshold rises, and stay inside (0, 1)', async () => {
+    let n = 0;
+    for (const ms of byEvent('snow').values()) {
+      if (ms.length < 3) continue;
+      const ps = await Promise.all(ms.sort((a, b) => a.floor - b.floor).map((m) => eng.predict(m)));
+      if (ps.some((x) => !x)) throw new Error('a threshold got no prediction');
+      for (let i = 0; i < ps.length; i++) { if (!(ps[i].pred.p > 0 && ps[i].pred.p < 1)) throw new Error('probability outside (0,1)'); if (i && ps[i].pred.p > ps[i - 1].pred.p + 1e-9) throw new Error(`non-monotone in ${ms[0].event}`); }
+      n++;
+    }
+    if (!n) throw new Error('no snowfall ladders scanned');
+    return `${n} ladders monotone`;
+  });
+  await check('Tennis bot', 'Two players in one match get complementary probabilities from the live scoreboard', async () => {
+    let n = 0;
+    for (const ms of byEvent('sports').values()) {
+      const mine = ms.filter((m) => m.cls?.league === 'ATP');
+      if (mine.length < 2) continue;
+      const ps = await Promise.all(mine.map((m) => eng.predict(m)));
+      if (ps.some((x) => !x)) continue; // match not on the scoreboard yet
+      n++; const sum = ps[0].pred.p + ps[1].pred.p;
+      if (!near(sum, 1, 0.03)) throw new Error(`match sums to ${sum.toFixed(3)}`);
+    }
+    if (!n) throw new Error('no tennis matches with both players predicted');
+    return `${n} matches checked`;
+  });
+  await check('Research', 'The twelve research metrics compute from this run without errors', async () => {
+    const { researchReport, reportRows } = await import('./research.js');
+    const rep = researchReport(eng), rows = reportRows(rep);
+    if (rows.length < 12) throw new Error('missing metrics');
+    if (!rep.bss.n) throw new Error('no settled predictions scored');
+    if (!(rep.bss.brierModel >= 0 && rep.bss.ece >= 0)) throw new Error('non-finite forecast scores');
+    return `${rep.bss.n} settled markets · ${rep.capture.n} qualifying bets seen · ${rep.clv.n} entries with a closing line`;
+  });
   await check('Scorecards', 'Every model family logged and resolved predictions; scores are finite', () => {
     const out = [];
     for (const f of ['weather', 'crypto', 'sports']) {
@@ -362,7 +409,7 @@ export async function runSelfTest({ onProgress = () => {}, seed = 'kqe-selftest'
   });
 
   // ------------------------------------------------------------ per-strategy summary (for the UI)
-  const summary = ['weather', 'crypto', 'sports', 'calibration', 'arb'].map((f) => {
+  const summary = ['weather', 'snow', 'crypto', 'sports', 'politics', 'calibration', 'arb'].map((f) => {
     const sc = scoreFamily(eng.preds.filter((p) => p.family === f));
     const st = eng.ledger.stats((c) => c.family === f);
     return { family: f, candidates: seen.fam[f] || 0, resolved: sc.resolved || 0, skill: sc.skill, trades: st.n, pnl: st.pnl, roi: st.roi };

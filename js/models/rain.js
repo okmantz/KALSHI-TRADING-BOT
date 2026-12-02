@@ -7,7 +7,7 @@
 
 import { parseTickerDate } from '../kalshi.js';
 import { CITIES } from './weather.js';
-import { isNum, clamp } from '../util.js';
+import { isNum, clamp, lstOfLocal, lstDate, climateDayWindow } from '../util.js';
 
 const RAIN_LATLON = { CHI: { lat: 41.9742, lon: -87.9073, note: "Chicago rain markets settle at O'Hare (temperature uses Midway)" } };
 
@@ -20,12 +20,14 @@ export function findRainCity(m) {
 }
 
 /** pure: pooled member day-totals → probability + standard error */
-export function rainProbability(totals, thr) {
+export function rainProbability(totals, thr, hoursAhead = 24) {
   const N = totals.length;
   if (!N) return null;
   const k = totals.filter((x) => x >= thr - 1e-9).length;
   const p = (k + 0.5) / (N + 1);
-  const se = Math.max(0.07, Math.sqrt((p * (1 - p)) / Math.max(4, Math.min(N, 40) / 2)));
+  // ensemble rain probabilities are least reliable several days out and sharpest within hours of the event: the error floor follows the lead time
+  const floor = clamp(0.045 + 0.0011 * hoursAhead, 0.045, 0.11);
+  const se = Math.max(floor, Math.sqrt((p * (1 - p)) / Math.max(4, Math.min(N, 40) / 2)));
   return { p, se, k, N };
 }
 
@@ -45,7 +47,7 @@ export async function predictRain(m, cls, ctx) {
       for (const r of res) {
         if (r.status !== 'fulfilled') continue;
         const { model, times, members } = r.value;
-        const idx = times.map((t, i) => (t.startsWith(date) ? i : -1)).filter((i) => i >= 0);
+        const idx = times.map((t, i) => (lstOfLocal(t, city.tz) === date ? i : -1)).filter((i) => i >= 0); // NWS climate day (local standard time)
         if (idx.length < 18) continue;
         let n = 0;
         for (const mem of members) {
@@ -60,12 +62,24 @@ export async function predictRain(m, cls, ctx) {
   }
   const ens = await pending;
   if (!ens) return null;
-  const r = rainProbability(ens.totals, thr);
+  const now = ctx.now(), [w0] = climateDayWindow(date, city.tz);
+  const hoursAhead = Math.max(0, (w0 + 12 * 3_600_000 - now) / 3_600_000);
+  const r = rainProbability(ens.totals, thr, hoursAhead);
+  // lock-in: if the station has already reported measurable rain today, the outcome is decided (settlement = day total ≥ threshold)
+  let locked = null;
+  if (lstDate(now, city.tz) === date && thr <= 0.0101) {
+    try {
+      const obs = (await ctx.sources.nwsObservations(city.station, city.tz)).filter((o) => (o.lst ?? o.date) === date);
+      const mm = obs.reduce((a, o) => a + (isNum(o.precipMm) ? o.precipMm : 0), 0);
+      if (mm / 25.4 >= 0.0105) locked = mm / 25.4;
+    } catch { /* obs optional */ }
+  }
   const rules = `${m.rules} ${m.title} ${m.subtitle}`.toLowerCase();
   const defined = /0\.01|measurable/.test(rules) && /rain|precip/.test(rules);
+  if (locked !== null && defined) return { family: 'rain', p: 0.995, se: 0.012, tradeable: true, note: 'measurable rain already reported at the station', features: { city: city.key, date, thr, observed: +locked.toFixed(3), hrsAhead: +hoursAhead.toFixed(1), lat: city.lat, lon: city.lon } };
   return {
     family: 'rain', p: clamp(r.p, 0.01, 0.99), se: r.se, tradeable: defined,
     note: defined ? '' : "This market's rules do not state the 0.01-inch measurable-rain definition we model — research only",
-    features: { city: city.key, date, thr, members: r.N, wet: r.k, src: ens.used.join('+'), lat: city.lat, lon: city.lon },
+    features: { city: city.key, date, thr, members: r.N, wet: r.k, hrsAhead: +hoursAhead.toFixed(1), src: ens.used.join('+'), lat: city.lat, lon: city.lon },
   };
 }

@@ -16,6 +16,7 @@
 import { mulberry32, gauss, normCdf, clamp, ymd } from './util.js';
 import { feeDollars } from './fees.js';
 import { CITIES } from './models/weather.js';
+import { countProbability } from './models/politics.js';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000;
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -26,7 +27,14 @@ export const DEMO_SCHEDULE = {
   crypto: { dur: 15 * MIN, every: 3 * MIN },
   sports: { dur: 24 * MIN, every: 8 * MIN },
   econ: { dur: 45 * MIN, every: 9 * MIN },
+  politics: { dur: 40 * MIN, every: 11 * MIN }, // executive-order count markets, resolved from the (simulated) Federal Register
+  tennis: { dur: 30 * MIN, every: 9 * MIN }, // ATP match winners with a live ESPN-style scoreboard
+  snow: { dur: 20 * MIN, every: 7 * MIN }, // New York daily snowfall ladders with a snowfall ensemble
 };
+const NEW_SERIES = { KXEOCOUNT: 'politics', KXATPMATCH: 'tennis', KXNYCSNOW: 'snow' };
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const PLAYERS = [['Jannik Sinner', 1], ['Carlos Alcaraz', 2], ['Alexander Zverev', 3], ['Novak Djokovic', 5], ['Daniil Medvedev', 7], ['Taylor Fritz', 9], ['Casper Ruud', 12], ['Tommy Paul', 14], ['Holger Rune', 18], ['Ben Shelton', 22], ['Frances Tiafoe', 28], ['Sebastian Korda', 36]];
+const FR_RATE = 0.35, FR_LAG_DAYS = 3; // executive orders per day; orders signed in the last 3 days are not yet published
 
 const WX = ['NYC', 'CHI', 'MIA', 'AUS', 'LAX', 'DEN', 'PHIL'];
 const WX_BASE = { NYC: 51, CHI: 44, MIA: 79, AUS: 67, LAX: 71, DEN: 49, PHIL: 52 };
@@ -89,6 +97,25 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
   const isHomeWin = (g) => g.M[48] > 0;
   function mlFrom(p) { const q = clamp(p * 1.03, 0.05, 0.95); return q >= 0.5 ? Math.round((-100 * q) / (1 - q)) : Math.round((100 * (1 - q)) / q); }
   const win0 = (mu) => normCdf(mu / (1.73 * Math.sqrt(48)));
+
+  // ------------------------------------------------------------------ simulated Federal Register + snowfall truth
+  const poissonOf = (r, l) => { const L = Math.exp(-l); let k = 0, p = 1; do { k++; p *= r(); } while (p > L); return k - 1; };
+  /** executive orders signed per calendar day are a fixed function of the date (so the "published" list and the final count agree) */
+  const frDay = (date) => poissonOf(rngOf('fr|' + date), FR_RATE);
+  function frDocs(fromYmd, toYmd) {
+    const out = [];
+    for (let d = Date.parse(fromYmd + 'T00:00:00Z'); d <= Date.parse(toYmd + 'T00:00:00Z'); d += DAY) {
+      const date = ymd(new Date(d), 'UTC');
+      for (let k = 0; k < frDay(date); k++) out.push({ executive_order_number: 14000 + (hstr(date) % 900) + k, document_number: `2026-${hstr(date + k) % 90000}`, signing_date: date, publication_date: date, title: `Simulated Executive Order ${date}#${k}` });
+    }
+    return out;
+  }
+  function snowDay(date) {
+    const r = rngOf('snowd|' + date), wet = r() < 0.45;
+    const S = wet ? Math.min(14, Math.round(Math.exp(0.7 * gauss(r) + 0.4) * 10) / 10) : 0;
+    const F = wet ? S * Math.exp(0.35 * gauss(r)) : r() < 0.1 ? 0.3 : 0; // what the forecast models believe
+    return { S, F };
+  }
 
   // ------------------------------------------------------------------ event builders
   // A market object carries static fields + `fair(t)` (the simulated crowd's probability at time t) and `result`.
@@ -160,6 +187,44 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
       };
       return { fam: 'sports', n, ticker, series: 'KXNBAGAME', open: g.open, close: g.close, markets: [mk(g.home, true), mk(g.away, false)], truth: { game: g } };
     },
+    politics(n) {
+      const open = n * DEMO_SCHEDULE.politics.every, close = open + DEMO_SCHEDULE.politics.dur;
+      const dp = dateParts(open), ticker = `KXEOCOUNT-${dp.tag}${b36(n)}`;
+      const mStart = Date.UTC(+dp.y, dp.m - 1, 1), monthName = MONTH_NAMES[dp.m - 1];
+      const vis = frDocs(ymd(new Date(mStart), 'UTC'), ymd(new Date(open - FR_LAG_DAYS * DAY), 'UTC')).length; // what the Federal Register shows at open
+      const total = frDocs(ymd(new Date(mStart), 'UTC'), ymd(new Date(close), 'UTC')).length; // what actually got signed
+      const lamC = FR_RATE * Math.exp(0.25 * gauss(rngOf('eoc' + n))); // the simulated crowd's own (slightly off) idea of the pace
+      const defs = [{ sfx: `B${vis}`, st: 'between', floor: vis, cap: vis, lo: vis, hi: vis }, { sfx: `B${vis + 1}`, st: 'between', floor: vis + 1, cap: vis + 1, lo: vis + 1, hi: vis + 1 }, { sfx: `B${vis + 2}`, st: 'between', floor: vis + 2, cap: vis + 2, lo: vis + 2, hi: vis + 2 }, { sfx: `T${vis + 2}`, st: 'greater', floor: vis + 2, lo: vis + 3, hi: Infinity }];
+      const markets = defs.map((d) => {
+        const mt = `${ticker}-${d.sfx}`, base = countProbability({ known: vis, lambda: lamC, daysLeft: 0, lagDays: FR_LAG_DAYS, range: [d.lo, d.hi] });
+        return { ticker: mt, title: `How many executive orders will the President sign in ${monthName} ${dp.y}?`, strike_type: d.st, floor_strike: d.floor, cap_strike: d.st === 'between' ? d.cap : null, spread: 0.03, rules: 'Resolves to the number of executive orders signed in the month, per the Federal Register presidential documents (SIMULATED).', result: total >= d.lo && total <= d.hi ? 'yes' : 'no', expiration_value: String(total), fair: (t) => clamp(base + 0.01 * gauss(rngOf(mt + Math.floor(t / 40_000))), 0.02, 0.97) };
+      });
+      return { fam: 'politics', n, ticker, series: 'KXEOCOUNT', open, close, markets, truth: { vis, total } };
+    },
+    tennis(n) {
+      const r = rngOf('tn' + n), open = n * DEMO_SCHEDULE.tennis.every, close = open + DEMO_SCHEDULE.tennis.dur;
+      const ia = (n * 5) % PLAYERS.length; let ib = (n * 5 + 1 + (n % 5)) % PLAYERS.length; if (ib === ia) ib = (ib + 1) % PLAYERS.length;
+      const A = PLAYERS[ia], B = PLAYERS[ib];
+      const pa0 = 1 / (1 + Math.exp(-0.35 * Math.log(B[1] / A[1]))), pTrue = clamp(pa0 + 0.07 * gauss(r), 0.05, 0.95), aWins = r() < pTrue;
+      const sets = r() < 0.55 ? 2 : 3, win = [[6, 3], [6, 4], [7, 5], [6, 2]];
+      const list = []; // [gamesA, gamesB] per set, in order; the winner takes the last set
+      for (let k = 0; k < sets; k++) { const w = win[Math.floor(r() * win.length)], aTakes = k === sets - 1 ? aWins : sets === 3 && k === 0 ? !aWins : aWins; list.push(aTakes ? [w[0], w[1]] : [w[1], w[0]]); }
+      const dp = dateParts(open), ticker = `KXATPMATCH-${dp.tag}${b36(n)}`, lag = 30_000;
+      const pA = (t) => { const gp = clamp((t - lag - open) / DEMO_SCHEDULE.tennis.dur, 0, 1); return clamp(pTrue + ((aWins ? 1 : 0) - pTrue) * Math.pow(gp, 1.5) * 0.92, 0.02, 0.98); };
+      const last3 = (nm) => nm.split(' ').slice(-1)[0].slice(0, 3).toUpperCase();
+      const mk = (P, isA) => { const mt = `${ticker}-${last3(P[0])}`; return { ticker: mt, title: `${A[0]} vs ${B[0]} winner?`, yes_sub_title: P[0], no_sub_title: P[0], strike_type: 'structured', floor_strike: null, cap_strike: null, spread: 0.03, result: aWins === isA ? 'yes' : 'no', expiration_value: null, fair: (t) => clamp((isA ? pA(t) : 1 - pA(t)) + 0.008 * gauss(rngOf(mt + Math.floor(t / 20_000))), 0.02, 0.98) }; };
+      return { fam: 'tennis', n, ticker, series: 'KXATPMATCH', open, close, markets: [mk(A, true), mk(B, false)], truth: { A, B, aWins, list, sets, pTrue } };
+    },
+    snow(n) {
+      const open = n * DEMO_SCHEDULE.snow.every, close = open + DEMO_SCHEDULE.snow.dur, city = CITIES.NYC;
+      const dp = dateParts(open + 40 * HOUR, city.tz), date = `${dp.y}-${String(dp.m).padStart(2, '0')}-${dp.d}`, ticker = `KXNYCSNOW-${dp.tag}${b36(n)}`;
+      const day = snowDay(date);
+      const markets = [1, 2, 4].map((thr) => {
+        const mt = `${ticker}-T${thr}`, base = clamp(normCdf(Math.log((day.F + 0.05) / thr) / 0.55), 0.02, 0.97);
+        return { ticker: mt, title: `Snowfall in New York City on ${date} above ${thr} inches?`, strike_type: 'greater', floor_strike: thr, cap_strike: null, spread: 0.04, rules: `Resolves yes if the NWS daily climate report for Central Park shows more than ${thr} inches of snow (SIMULATED).`, result: day.S > thr ? 'yes' : 'no', expiration_value: String(day.S), fair: (t) => clamp(base + 0.01 * gauss(rngOf(mt + Math.floor(t / 40_000))), 0.02, 0.97) };
+      });
+      return { fam: 'snow', n, ticker, series: 'KXNYCSNOW', open, close, markets, truth: { date, ...day } };
+    },
     econ(n) {
       // one latent value x; the three thresholds are a consistent ladder (a higher threshold can never be likelier)
       const r = rngOf('ec' + n), open = n * DEMO_SCHEDULE.econ.every, close = open + DEMO_SCHEDULE.econ.dur;
@@ -192,8 +257,8 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     if (parts.length < 2) return null;
     const ev = parts.slice(0, 2).join('-');
     if (cache.has(ev)) return cache.get(ev);
-    const series = parts[0], fam = series.startsWith('KXHIGH') ? 'weather' : series === 'KXNBAGAME' ? 'sports' : series === 'KXCPI' ? 'econ' : series === 'KXBTCD' || series === 'KXETHD' ? 'crypto' : null;
-    if (!fam || !HIST_SERIES.includes(series)) return null;
+    const series = parts[0], fam = NEW_SERIES[series] || (series.startsWith('KXHIGH') ? 'weather' : series === 'KXNBAGAME' ? 'sports' : series === 'KXCPI' ? 'econ' : series === 'KXBTCD' || series === 'KXETHD' ? 'crypto' : null);
+    if (!fam || !(HIST_SERIES.includes(series) || NEW_SERIES[series])) return null;
     // event id = <7-char date tag> [+ 6-char team codes for games] + base-36 event index
     const n = parseInt(parts[1].slice(fam === 'sports' ? 13 : 7), 36);
     if (!Number.isFinite(n) || n < 1e5 || n > 1e9) return null;
@@ -217,7 +282,7 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
       ticker: mk.ticker, event_ticker: ev.ticker, series_ticker: ev.series, title: mk.title, subtitle: '', yes_sub_title: mk.yes_sub_title || '', no_sub_title: mk.no_sub_title || '',
       status: q.settled ? 'finalized' : 'active', market_type: 'binary', open_time: new Date(ev.open).toISOString(), close_time: new Date(ev.close).toISOString(),
       strike_type: mk.strike_type === 'structured' ? undefined : mk.strike_type, floor_strike: mk.floor_strike ?? undefined, cap_strike: mk.cap_strike ?? undefined,
-      result: q.res, expiration_value: q.settled ? mk.expiration_value ?? '' : '', rules_primary: 'SIMULATED market — demo data.',
+      result: q.res, expiration_value: q.settled ? mk.expiration_value ?? '' : '', rules_primary: mk.rules || 'SIMULATED market — demo data.',
       yes_bid_dollars: d4(q.bid), yes_ask_dollars: d4(q.ask), no_bid_dollars: d4(1 - q.ask), no_ask_dollars: d4(1 - q.bid),
       yes_bid_size_fp: String(q.size), yes_ask_size_fp: String(q.size), last_price_dollars: d4((q.bid + q.ask) / 2), volume_fp: String(q.size * 12), volume_24h_fp: String(q.size * 12), open_interest_fp: String(q.size * 4),
     };
@@ -412,6 +477,36 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     }
     return { events };
   }
+  function espnTennis(t) {
+    const events = [];
+    for (let n = Math.floor((t - 2 * HOUR) / DEMO_SCHEDULE.tennis.every); n <= Math.floor(t / DEMO_SCHEDULE.tennis.every); n++) {
+      const ev = evByIndex('tennis', n), { A, B, list, aWins } = ev.truth;
+      if (ev.open > t || ev.close < t - 2 * HOUR) continue;
+      const gp = clamp((t - ev.open) / DEMO_SCHEDULE.tennis.dur, 0, 1), state = gp <= 0.05 ? 'pre' : gp >= 1 ? 'post' : 'in';
+      const done = state === 'post' ? list.length : state === 'pre' ? 0 : Math.min(list.length - 1, Math.floor(gp * list.length)), partial = state === 'in' ? clamp((gp * list.length) % 1, 0.15, 0.95) : 0;
+      const rowsA = [], rowsB = [];
+      for (let k = 0; k < done; k++) { rowsA.push({ value: list[k][0] }); rowsB.push({ value: list[k][1] }); }
+      if (state === 'in') { const [ga, gb] = list[done]; rowsA.push({ value: Math.floor(ga * partial) }); rowsB.push({ value: Math.floor(gb * partial) }); }
+      const comp = (P, rows, w, id) => ({ id, athlete: { displayName: P[0], shortName: P[0].split(' ').slice(-1)[0] }, curatedRank: { current: P[1] }, linescores: rows, winner: state === 'post' && w });
+      events.push({ id: String(n), name: 'Demo Open', date: new Date(ev.open).toISOString(), competitions: [{ id: String(n), date: new Date(ev.open).toISOString(), status: { type: { state, completed: state === 'post', detail: state } }, round: { displayName: 'Round of 16' }, competitors: [comp(A, rowsA, aWins, 'a' + n), comp(B, rowsB, !aWins, 'b' + n)] }] });
+    }
+    return { events };
+  }
+  function federalRegister(url, t) {
+    const u = new URL(url), gte = u.searchParams.get('conditions[signing_date][gte]'), lte = u.searchParams.get('conditions[signing_date][lte]') || ymd(new Date(t), 'UTC');
+    const pub = ymd(new Date(t - FR_LAG_DAYS * DAY), 'UTC'); // signed but not yet published orders are not in the register
+    const to = lte < pub ? lte : pub;
+    return { results: gte && gte <= to ? frDocs(gte, to).reverse() : [] };
+  }
+  function snowEnsemble(url, t) {
+    const days = []; for (let d = 0; d < 6; d++) days.push(ymd(new Date(t + d * DAY), 'America/New_York'));
+    const times = days.flatMap((d) => Array.from({ length: 24 }, (_, h) => `${d}T${String(h).padStart(2, '0')}:00`)), hourly = { time: times };
+    for (let m = 0; m < 16; m++) {
+      const rm = rngOf(`snowmem|${m}|${Math.floor(t / (30 * MIN))}`);
+      hourly[m ? `snowfall_member${String(m).padStart(2, '0')}` : 'snowfall'] = days.flatMap((d) => { const { F } = snowDay(d), tot = F > 0 ? F * Math.exp(0.25 * gauss(rm)) * 2.54 : rm() < 0.05 ? 0.4 : 0; return Array.from({ length: 24 }, (_, h) => (h >= 3 && h < 21 ? +(tot / 18).toFixed(3) : 0)); });
+    }
+    return { hourly_units: { snowfall: 'cm' }, hourly };
+  }
   function coinbase(url, t) {
     const m = /products\/(BTC|ETH)-USD\/(ticker|candles)/.exec(url);
     if (!m) return null;
@@ -485,14 +580,15 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
   function route(url, init = {}) {
     const t = now(), u = new URL(url), method = (init.method || 'GET').toUpperCase();
     if (/\/trade-api\/v2\//.test(u.pathname)) return kalshi(method, u.pathname, u.searchParams, init.body, t);
-    if (u.host.startsWith('ensemble-api.open-meteo')) return [200, ensemble(url, t)];
+    if (u.host.startsWith('ensemble-api.open-meteo')) return [200, /snowfall/.test(u.searchParams.get('hourly') || '') ? snowEnsemble(url, t) : ensemble(url, t)];
+    if (u.host === 'www.federalregister.gov') return [200, federalRegister(url, t)];
     if (u.host.startsWith('previous-runs-api.open-meteo')) return [200, previousRuns(url, t)];
     if (u.host === 'api.weather.gov') {
       if (/\/points\//.test(u.pathname)) return [200, nwsPoints(url)];
       if (/forecast\/hourly/.test(u.pathname)) return [200, nwsHourly(url, t)];
       if (/observations/.test(u.pathname)) return [200, { features: [] }];
     }
-    if (u.host === 'site.api.espn.com') return [200, espn(u.pathname, t)];
+    if (u.host === 'site.api.espn.com') return [200, /tennis\/atp\/scoreboard/.test(u.pathname) ? espnTennis(t) : espn(u.pathname, t)];
     if (u.host === 'www.deribit.com') { // simulated DVOL = the simulated true vol, in percent (what the real index publishes)
       const cur = u.searchParams.get('currency'), c = COINS[cur];
       if (!c) return [400, { error: 'unknown currency' }];
@@ -534,6 +630,7 @@ export function demoSettings(base) {
   s.paperBankroll = 1000;
   s.scan = { ...s.scan, horizonHours: 2, fullEverySec: 20, hotEverySec: 6, maxPages: 2 };
   s.models = { ...s.models };
-  s.weather = { ...s.weather, ensembleModels: ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps'] }; // the simulated exchange only models these three
+  // the simulated exchange only models these three systems, and its simulated forecasts are ~30% more accurate than the textbook prior curve assumes
+  s.weather = { ...s.weather, ensembleModels: ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps'], sigmaByLeadDays: s.weather.sigmaByLeadDays.map((x) => +(x * 0.7).toFixed(2)) };
   return s;
 }

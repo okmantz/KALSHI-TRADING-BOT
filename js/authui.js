@@ -1,12 +1,17 @@
 // authui.js — the sign-in / create-account screen. Resolves with { session } (signed in) or { guest: true }.
 import { h, icon } from './ui.js';
 import { passwordStrength, validEmail } from './accounts.js';
+import { createSync } from './sync.js';
+
+const SYNC_KEY = 'kqe.syncurl';
+const lsGet = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 
 export const logoSvg = '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22l7-8 5 4 10-12"/><path d="M21 6h6v6" /></svg>';
 
 export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
   return new Promise((resolve) => {
-    let mode = accounts.hasAccounts() ? 'in' : 'up';
+    let mode = accounts.hasAccounts() ? 'in' : 'up', viaSync = false;
     const root = h('div', { class: 'auth' });
     const finish = (r) => { root.classList.add('leaving'); setTimeout(() => { root.remove(); resolve(r); }, 220); };
 
@@ -18,6 +23,7 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
       const meter = h('div', { class: 'meter' }, h('i'), h('i'), h('i'), h('i'));
       const mlabel = h('small', { class: 'mlabel' }, '');
       let remember = false;
+      const syncUrl = h('input', { type: 'url', placeholder: 'https://your-sync.workers.dev', value: lsGet(SYNC_KEY), autocapitalize: 'off', spellcheck: 'false' });
       const eye = h('button', { type: 'button', class: 'eye', 'aria-label': 'Show password', onClick: () => { const show = pw.type === 'password'; pw.type = show ? 'text' : 'password'; if (mode === 'up') pw2.type = pw.type; eye.replaceChildren(icon(show ? 'eyeoff' : 'eye', 18)); } }, icon('eye', 18));
       pw.addEventListener('input', () => {
         if (mode !== 'up') return;
@@ -32,6 +38,11 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
         if (mode === 'up' && pw.value !== pw2.value) { err.textContent = 'The two passwords do not match.'; return pw2.focus(); }
         submit.disabled = true; submit.classList.add('busy');
         try {
+          if (viaSync && mode === 'in') { // new device: fetch the encrypted account from the sync server, then sign in with the same password
+            const url = syncUrl.value.trim(); lsSet(SYNC_KEY, url);
+            const got = await createSync({ url }).pull(email.value, pw.value);
+            if (!accounts.list().some((u) => u.email === email.value.trim().toLowerCase())) await accounts.importAccount(got.backup);
+          }
           const session = mode === 'up' ? await accounts.create(email.value, pw.value, { adoptLegacy: hasLegacy }) : await accounts.signIn(email.value, pw.value, { remember });
           finish({ session, fresh: mode === 'up' });
         } catch (e) { err.textContent = e.message || String(e); submit.disabled = false; submit.classList.remove('busy'); }
@@ -39,6 +50,7 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
       h('label', { class: 'f' }, 'Email', email),
       h('label', { class: 'f' }, 'Password', h('div', { class: 'pwwrap' }, pw, eye), mode === 'up' ? h('div', { class: 'strength' }, meter, mlabel) : null),
       mode === 'up' ? h('label', { class: 'f' }, 'Confirm password', pw2) : null,
+      mode === 'in' && viaSync ? h('label', { class: 'f' }, 'Sync server address', syncUrl) : null,
       mode === 'in' ? h('label', { class: 'chk' }, h('input', { type: 'checkbox', onChange: (e) => { remember = e.target.checked; } }), 'Keep me signed in on this device') : null,
       err, submit);
 
@@ -55,7 +67,8 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
         form,
         h('div', { class: 'authfoot' },
           canGuest ? h('button', { type: 'button', class: 'linkbtn', onClick: () => finish({ guest: true }) }, 'Explore without an account (demo & paper only)') : null,
-          restore),
+          restore,
+          mode === 'in' ? h('button', { type: 'button', class: 'linkbtn', onClick: () => { viaSync = !viaSync; paint(); } }, viaSync ? 'Use this device only' : 'New device? Sign in from your sync server') : null),
         h('p', { class: 'authfine' }, icon('lock', 14), 'Encrypted on this device with AES-256. A forgotten password cannot be recovered — you would simply create a new Kalshi key.')));
       setTimeout(() => email.focus(), 60);
     }

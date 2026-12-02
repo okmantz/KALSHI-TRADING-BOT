@@ -6,9 +6,14 @@
 //   Deribit public API                         (BTC/ETH implied volatility index — what the options market expects)
 //   The Odds API (optional, needs a free key)  (sportsbook consensus moneylines, de-vigged)
 //   Yahoo Finance chart endpoint               (S&P 500 / Nasdaq / Dow / oil / gold + VIX-type implied-vol indices; runner only — no browser CORS)
+//   ESPN season scoreboard / injuries / tennis / rankings   (team-strength history, injury & lineup adjustments, tennis match state)
+//   PandaScore (optional key)                  (esports match state + history)
+//   Polymarket Gamma public search             (independent crowd price for politics / sports cross-checks)
+//   VoteHub polls API, Federal Register API, GovTrack API, Congress.gov (optional key)   (polls, executive orders & official documents, bill status)
+//   GDELT DOC API + RSS                        (news flow: information velocity, event detection, source reliability)
 // Every call goes through Sources.json() so we get caching, timeouts and a health table for the UI.
 
-import { num, ymd } from './util.js';
+import { num, ymd, lstDate } from './util.js';
 
 const KRAKEN = { BTC: 'XBTUSD', ETH: 'ETHUSD', SOL: 'SOLUSD', XRP: 'XRPUSD', DOGE: 'XDGUSD', ADA: 'ADAUSD', LINK: 'LINKUSD', AVAX: 'AVAXUSD', LTC: 'LTCUSD', DOT: 'DOTUSD' };
 
@@ -66,12 +71,21 @@ export class Sources {
     const members = Object.keys(h).filter((k) => k.startsWith('precipitation')).map((k) => h[k].map((v) => (v === null ? null : mm ? v / 25.4 : v)));
     return { model, times: h.time || [], members };
   }
-  async nwsHourly(lat, lon) {
+  /** hourly snowfall (inches) for every ensemble member — same shape as ensemble() */
+  async ensembleSnow(lat, lon, tz, model) {
+    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=snowfall&models=${encodeURIComponent(model)}&forecast_days=4&timezone=${encodeURIComponent(tz)}`;
+    const j = await this.json('open-meteo-ensemble', url, 20 * 60_000);
+    const h = j.hourly || {};
+    const cm = !/(inch|in$)/.test(j.hourly_units?.snowfall || 'cm'); // Open-Meteo reports snowfall in cm unless asked otherwise
+    const members = Object.keys(h).filter((k) => k.startsWith('snowfall')).map((k) => h[k].map((v) => (v === null ? null : cm ? v / 2.54 : v)));
+    return { model, times: h.time || [], members };
+  }
+  async nwsHourly(lat, lon, tz = 'America/New_York') {
     const pt = await this.json('nws', `https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, 24 * 3600_000);
     const url = pt?.properties?.forecastHourly;
     if (!url) throw new Error('NWS: no forecastHourly');
     const j = await this.json('nws', url, 20 * 60_000);
-    return (j.properties?.periods || []).map((p) => ({ date: p.startTime.slice(0, 10), hour: parseInt(p.startTime.slice(11, 13), 10), tempF: p.temperatureUnit === 'C' ? p.temperature * 1.8 + 32 : p.temperature }));
+    return (j.properties?.periods || []).map((p) => { const ts = Date.parse(p.startTime); return { date: p.startTime.slice(0, 10), hour: parseInt(p.startTime.slice(11, 13), 10), ts, lst: Number.isFinite(ts) ? lstDate(ts, tz) : p.startTime.slice(0, 10), tempF: p.temperatureUnit === 'C' ? p.temperature * 1.8 + 32 : p.temperature }; });
   }
   async nwsObservations(station, tz) {
     const since = new Date(this.now() - 36 * 3600_000).toISOString();
@@ -80,9 +94,10 @@ export class Sources {
       .map((f) => {
         const p = f.properties || {};
         const c = p.temperature?.value;
-        if (c === null || c === undefined) return null;
         const ts = Date.parse(p.timestamp);
-        return { ts, tempF: c * 1.8 + 32, date: ymd(new Date(ts), tz) };
+        const pr = p.precipitationLastHour?.value; // mm, often null
+        if ((c === null || c === undefined) && !Number.isFinite(pr)) return null;
+        return { ts, tempF: c === null || c === undefined ? NaN : c * 1.8 + 32, date: ymd(new Date(ts), tz), lst: lstDate(ts, tz), precipMm: Number.isFinite(pr) ? pr : null };
       })
       .filter(Boolean);
   }
@@ -121,6 +136,118 @@ export class Sources {
     const url = `https://api.the-odds-api.com/v4/sports/${encodeURIComponent(sportKey)}/odds/?regions=us&markets=h2h&oddsFormat=decimal&apiKey=${encodeURIComponent(apiKey)}`;
     const j = await this.json('odds-api', url, Math.max(5, ttlMin) * 60_000);
     return (Array.isArray(j) ? j : []).map(parseOddsEvent).filter(Boolean);
+  }
+
+  /** plain-text fetch (RSS / XML) with the same cache + health table as json() */
+  async text(name, url, ttlMs = 60_000, { timeoutMs = 12_000, headers } = {}) {
+    ttlMs = Math.min(ttlMs, this.maxTtlMs);
+    const hit = this.cache.get(url);
+    if (hit && this.now() - hit.t < ttlMs && hit.v !== undefined) return hit.v;
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const to = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+    const t0 = this.now();
+    try {
+      const res = await this.fetch(url, { headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*', ...(headers || {}) }, signal: ctl?.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const v = await res.text();
+      this.cache.set(url, { t: this.now(), v });
+      this.health[name] = { ok: true, ms: this.now() - t0, ts: this.now() };
+      return v;
+    } catch (e) { this.health[name] = { ok: false, err: String(e?.message || e), ts: this.now() }; throw e; } finally { if (to) clearTimeout(to); }
+  }
+
+  /** cache a DERIVED object (a rating fit, a parsed table …) across scans — the engine clears its per-scan cache every full scan */
+  async memo(key, ttlMs, fn) {
+    this._memo = this._memo || new Map();
+    const hit = this._memo.get(key);
+    if (hit && this.now() - hit.t < Math.min(ttlMs, this.maxTtlMs)) return hit.v;
+    if (hit?.p) return hit.p;
+    const p = Promise.resolve().then(fn);
+    this._memo.set(key, { t: 0, p });
+    try { const v = await p; this._memo.set(key, { t: this.now(), v }); return v; } catch (e) { this._memo.delete(key); throw e; }
+  }
+
+  // ---------- sports: history, injuries, tennis, esports ----------
+  /** finished games in a date window (YYYYMMDD) → [{home, away, hs, as, ts, season}] with ESPN team abbreviations as keys */
+  async espnSeason(path, startYmd, endYmd, q = '') {
+    const url = `https://site.api.espn.com/apis/site/v2/sports/${path}/scoreboard?dates=${startYmd}-${endYmd}&limit=1000${q ? '&' + q : ''}`;
+    const j = await this.json('espn-history', url, 6 * 3600_000, { timeoutMs: 25_000 });
+    const out = [];
+    for (const ev of j.events || []) {
+      const g = parseEspnEvent(ev);
+      if (!g || !(g.completed || g.state === 'post')) continue;
+      out.push({ home: g.home.abbr.toUpperCase(), away: g.away.abbr.toUpperCase(), hs: g.home.score, as: g.away.score, ts: g.start, season: ev.season?.year ?? null, neutral: !!ev.competitions?.[0]?.neutralSite });
+    }
+    return out.sort((a, b) => a.ts - b.ts);
+  }
+  /** injury report → Map(TEAM_ABBR → [{ name, pos, status }]). Shape is tolerant: ESPN has changed this payload before. */
+  async espnInjuries(path) {
+    const j = await this.json('espn-injuries', `https://site.api.espn.com/apis/site/v2/sports/${path}/injuries`, 10 * 60_000);
+    const out = new Map();
+    for (const t of j.injuries || j.teams || []) {
+      const abbr = String(t.team?.abbreviation || t.abbreviation || '').toUpperCase();
+      if (!abbr) continue;
+      const rows = (t.injuries || []).map((x) => ({ name: x.athlete?.displayName || x.athlete?.fullName || x.displayName || '', pos: x.athlete?.position?.abbreviation || x.position?.abbreviation || x.athlete?.position || '', status: x.status || x.type?.description || x.type?.name || '' })).filter((x) => x.status);
+      out.set(abbr, rows);
+    }
+    return out;
+  }
+  /** tennis scoreboard (tour = 'atp' | 'wta') → matches [{ id, state, completed, a:{name,rank}, b:{name,rank}, sets:[[ga,gb]…], start, round }] */
+  async espnTennis(tour) {
+    const j = await this.json('espn-tennis', `https://site.api.espn.com/apis/site/v2/sports/tennis/${tour}/scoreboard`, 15_000);
+    return parseEspnTennis(j);
+  }
+  /** esports (PandaScore, needs the user's own free key). kind: 'running' | 'upcoming' | 'past' */
+  async pandaMatches(kind, key, game = '') {
+    if (!key) return null;
+    const url = `https://api.pandascore.co/${game ? game + '/' : ''}matches/${kind}?per_page=100&token=${encodeURIComponent(key)}${kind === 'past' ? '&sort=-scheduled_at' : ''}`;
+    const j = await this.json('pandascore', url, kind === 'past' ? 3600_000 : 20_000);
+    return (Array.isArray(j) ? j : []).map(parsePandaMatch).filter(Boolean);
+  }
+
+  // ---------- politics & public events ----------
+  /** Polymarket public search — independent crowd probabilities. → [{ title, question, p, volume, liquidity, endMs, url }] */
+  async polymarket(query) {
+    const url = `https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(query)}&limit_per_type=8&events_status=active`;
+    const j = await this.json('polymarket', url, 90_000);
+    return parsePolymarket(j);
+  }
+  /** VoteHub poll feed. params: { type:'approval'|'generic-ballot'|'presidential'|'senate'|'governor', subject, state, since } */
+  async votehubPolls({ type, subject = '', state = '', since = '' }) {
+    const q = new URLSearchParams({ poll_type: type });
+    if (subject) q.set('subject', subject);
+    if (state) q.set('state', state);
+    if (since) q.set('min_created_at', since);
+    const j = await this.json('votehub', `https://api.votehub.com/polls?${q}`, 10 * 60_000, { timeoutMs: 20_000 });
+    return parseVotehub(j);
+  }
+  /** Federal Register: presidential documents by type in a date window (official, near-real-time). → [{ number, date, title, type }] */
+  async federalRegisterPresidential(type, fromYmd, toYmd) {
+    const q = new URLSearchParams();
+    q.append('conditions[type][]', 'PRESDOCU');
+    q.append('conditions[presidential_document_type][]', type);
+    q.set('conditions[signing_date][gte]', fromYmd); if (toYmd) q.set('conditions[signing_date][lte]', toYmd);
+    q.set('per_page', '1000'); q.set('order', 'newest');
+    for (const f of ['document_number', 'signing_date', 'publication_date', 'title', 'executive_order_number']) q.append('fields[]', f);
+    const j = await this.json('federal-register', `https://www.federalregister.gov/api/v1/documents.json?${q}`, 5 * 60_000, { timeoutMs: 20_000 });
+    return (j.results || []).map((r) => ({ number: r.executive_order_number || r.document_number, date: r.signing_date || r.publication_date, title: r.title || '', type }));
+  }
+  /** GovTrack bill status (free, no key). → [{ id, title, status, statusDate, introduced, alive, chamber }] */
+  async govtrackBills(query, congress = '') {
+    const u = `https://www.govtrack.us/api/v2/bill?q=${encodeURIComponent(query)}&order_by=-current_status_date&limit=8${congress ? '&congress=' + congress : ''}`;
+    const j = await this.json('govtrack', u, 10 * 60_000, { timeoutMs: 20_000 });
+    return (j.objects || []).map((b) => ({ id: b.display_number || `${b.bill_type}${b.number}`, title: b.title_without_number || b.title || '', status: b.current_status || '', statusLabel: b.current_status_label || '', statusDate: b.current_status_date || '', introduced: b.introduced_date || '', alive: b.is_alive !== false, congress: b.congress }));
+  }
+  /** GDELT DOC 2.0 article search — free, global, ~15-minute latency. → [{ url, title, domain, ts, lang }] newest first */
+  async gdelt(query, timespan = '6h', max = 60) {
+    const u = `https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(query)}&mode=ArtList&format=json&maxrecords=${max}&timespan=${timespan}&sort=DateDesc`;
+    const j = await this.json('gdelt', u, 4 * 60_000, { timeoutMs: 20_000 });
+    return (j.articles || []).map((a) => ({ url: a.url, title: a.title || '', domain: String(a.domain || '').toLowerCase(), ts: parseGdeltDate(a.seendate), lang: a.language || '' })).filter((a) => a.title && a.ts);
+  }
+  /** an RSS / Atom feed → [{ title, link, ts, source }] */
+  async rss(url, source = '') {
+    const x = await this.text('rss', url, 3 * 60_000);
+    return parseRss(x, source || new URL(url).hostname);
   }
 
   // ---------- crypto ----------
@@ -188,6 +315,19 @@ export class Sources {
     const price = num(r.meta?.regularMarketPrice, bars.length ? bars[bars.length - 1].c : NaN);
     return { price, ts: (r.meta?.regularMarketTime || 0) * 1000 || (bars.length ? bars[bars.length - 1].t : 0), bars };
   }
+  /** timestamped bars [{ t (ms), c }] oldest→newest — used to score volatility forecasts against what happened next */
+  async bars(coin, granularity = 300) {
+    try {
+      const j = await this.json('coinbase', `https://api.exchange.coinbase.com/products/${coin}-USD/candles?granularity=${granularity}`, 60_000);
+      return j.slice().sort((a, b) => a[0] - b[0]).map((r) => ({ t: r[0] * 1000, c: num(r[4]) })).filter((b) => Number.isFinite(b.c));
+    } catch (e) {
+      const pair = KRAKEN[coin];
+      if (!pair) throw e;
+      const j = await this.json('kraken', `https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${Math.max(1, granularity / 60)}`, 60_000);
+      const rows = Object.entries(j.result || {}).find(([k]) => k !== 'last')?.[1] || [];
+      return rows.map((r) => ({ t: num(r[0]) * 1000, c: num(r[4]) })).filter((b) => Number.isFinite(b.c));
+    }
+  }
   /** closes oldest→newest for the requested granularity (seconds) */
   async closes(coin, granularity = 300) {
     try {
@@ -225,7 +365,8 @@ export function parseEspnEvent(ev) {
   if (!comp) return null;
   const mk = (c) => ({
     name: c.team?.name || '', displayName: c.team?.displayName || '', short: c.team?.shortDisplayName || '',
-    abbr: c.team?.abbreviation || '', loc: c.team?.location || '', score: num(c.score, 0), homeAway: c.homeAway,
+    abbr: c.team?.abbreviation || '', loc: c.team?.location || '', score: num(c.score, 0), homeAway: c.homeAway, id: c.team?.id || c.id || '',
+    pitcher: (() => { const pr = c.probables?.[0]; if (!pr) return null; const st = (pr.statistics || []).find((x) => /^era$/i.test(x.name || x.abbreviation || '')); const ip = (pr.statistics || []).find((x) => /^(ip|inningspitched)$/i.test(x.name || x.abbreviation || '')); return { name: pr.athlete?.displayName || '', era: num(st?.displayValue ?? st?.value, NaN), ip: num(ip?.displayValue ?? ip?.value, NaN) }; })(),
   });
   const cs = comp.competitors || [];
   const home = cs.find((c) => c.homeAway === 'home'), away = cs.find((c) => c.homeAway === 'away');
@@ -242,6 +383,79 @@ export function parseEspnEvent(ev) {
     clockSec: num(st.clock, NaN), displayClock: st.displayClock || '', detail: st.type?.detail || st.type?.shortDetail || '',
     home: mk(home), away: mk(away),
     odds: { details: odds.details || '', spread: num(odds.spread), overUnder: num(odds.overUnder), homeML: ml('home'), awayML: ml('away'), homeFav: odds.homeTeamOdds?.favorite === true, awayFav: odds.awayTeamOdds?.favorite === true },
-    situation: comp.situation ? { outs: num(comp.situation.outs, NaN) } : null,
+    situation: comp.situation ? { outs: num(comp.situation.outs, NaN), onFirst: !!comp.situation.onFirst, onSecond: !!comp.situation.onSecond, onThird: !!comp.situation.onThird, down: num(comp.situation.down, NaN), distance: num(comp.situation.distance, NaN), yardLine: num(comp.situation.yardLine, NaN), possession: comp.situation.possession ?? null, isRedZone: !!comp.situation.isRedZone } : null,
+    season: ev.season?.year ?? null, neutral: !!comp.neutralSite,
   };
+}
+
+
+/** tolerant ESPN tennis scoreboard parser */
+export function parseEspnTennis(j) {
+  const out = [];
+  for (const ev of j?.events || []) {
+    const comps = [...(ev.competitions || []), ...(ev.groupings || []).flatMap((g) => g.competitions || [])];
+    for (const c of comps) {
+      const cs = c.competitors || [];
+      if (cs.length !== 2) continue;
+      const mk = (x) => ({ name: x.athlete?.displayName || x.athlete?.fullName || x.team?.displayName || '', short: x.athlete?.shortName || '', rank: num(x.curatedRank?.current ?? x.athlete?.rank ?? x.rank, NaN), id: x.id || x.athlete?.id, sets: (x.linescores || []).map((l) => num(l.value, 0)), winner: !!x.winner });
+      const a = mk(cs[0]), b = mk(cs[1]);
+      if (!a.name || !b.name) continue;
+      const st = c.status || ev.status || {};
+      const n = Math.min(a.sets.length, b.sets.length);
+      out.push({
+        id: c.id || ev.id, state: st.type?.state || 'pre', completed: !!st.type?.completed, detail: st.type?.detail || '', start: Date.parse(c.date || c.startDate || ev.date) || 0,
+        round: c.round?.displayName || '', bestOf: num(c.format?.regulation?.periods, NaN) || (/grand slam|australian|roland|wimbledon|us open/i.test(`${ev.name} ${ev.shortName}`) && /atp|men/i.test(`${ev.name} ${ev.shortName} ${j?.leagues?.[0]?.name || ''}`) ? 5 : 3),
+        a, b, sets: Array.from({ length: n }, (_, i) => [a.sets[i], b.sets[i]]),
+      });
+    }
+  }
+  return out;
+}
+
+export function parsePandaMatch(m) {
+  const op = m.opponents || [];
+  if (op.length !== 2) return null;
+  const t = (o) => ({ id: o.opponent?.id, name: o.opponent?.name || '', acronym: o.opponent?.acronym || '' });
+  const a = t(op[0]), b = t(op[1]);
+  const score = (id) => num((m.results || []).find((r) => r.team_id === id)?.score, 0);
+  return { id: m.id, state: m.status === 'running' ? 'in' : m.status === 'finished' ? 'post' : 'pre', completed: m.status === 'finished', start: Date.parse(m.begin_at || m.scheduled_at) || 0, bestOf: num(m.number_of_games, 3), game: m.videogame?.slug || m.videogame?.name || '', a, b, scoreA: score(a.id), scoreB: score(b.id), winnerId: m.winner_id ?? m.winner?.id ?? null };
+}
+
+export function parsePolymarket(j) {
+  const out = [];
+  for (const ev of j?.events || []) {
+    for (const mk of ev.markets || []) {
+      let prices = mk.outcomePrices, outcomes = mk.outcomes;
+      try { if (typeof prices === 'string') prices = JSON.parse(prices); if (typeof outcomes === 'string') outcomes = JSON.parse(outcomes); } catch { continue; }
+      if (!Array.isArray(prices) || prices.length < 2) continue;
+      const iy = Array.isArray(outcomes) ? Math.max(0, outcomes.findIndex((o) => /^yes$/i.test(o))) : 0;
+      const p = num(prices[iy], NaN);
+      if (!(p >= 0 && p <= 1)) continue;
+      out.push({ title: ev.title || '', question: mk.question || ev.title || '', p, volume: num(mk.volumeNum ?? mk.volume, 0), liquidity: num(mk.liquidityNum ?? mk.liquidity, 0), endMs: Date.parse(mk.endDate || ev.endDate) || null, closed: !!mk.closed, url: ev.slug ? `https://polymarket.com/event/${ev.slug}` : '' });
+    }
+  }
+  return out;
+}
+
+export function parseVotehub(j) {
+  const rows = Array.isArray(j) ? j : j?.polls || j?.data || [];
+  return rows.map((p) => ({
+    id: p.id, pollster: p.pollster || p.display_name || '', type: p.poll_type, subject: p.subject || '', start: Date.parse(p.start_date) || 0, end: Date.parse(p.end_date) || 0, n: num(p.sample_size, NaN), pop: p.population || '',
+    answers: (p.answers || []).map((a) => ({ choice: a.choice, pct: num(a.pct, NaN) })).filter((a) => a.choice && Number.isFinite(a.pct)),
+  })).filter((p) => p.answers.length && p.end);
+}
+
+export function parseGdeltDate(s) { const m = /^(\d{4})(\d{2})(\d{2})T?(\d{2})(\d{2})(\d{2})Z?$/.exec(String(s || '')); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0; }
+
+/** minimal RSS 2.0 / Atom reader (no DOM needed, so it runs in Node and the browser) */
+export function parseRss(xml, source = '') {
+  const items = [];
+  const tag = (blk, t) => { const m = new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`, 'i').exec(blk); return m ? m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim() : ''; };
+  const blocks = String(xml || '').match(/<(item|entry)[\s>][\s\S]*?<\/\1>/gi) || [];
+  for (const b of blocks) {
+    const title = tag(b, 'title'), ts = Date.parse(tag(b, 'pubDate') || tag(b, 'published') || tag(b, 'updated') || '');
+    const link = tag(b, 'link') || (/<link[^>]*href="([^"]+)"/i.exec(b)?.[1] ?? '');
+    if (title && Number.isFinite(ts)) items.push({ title, link, ts, source });
+  }
+  return items.sort((a, b) => b.ts - a.ts);
 }

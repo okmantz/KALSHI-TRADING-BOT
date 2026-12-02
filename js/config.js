@@ -109,7 +109,7 @@ export const DEFAULTS = {
     confirmScans: 2, confirmGapSec: 10, confirmDrift: 0.03,
   },
 
-  models: { weather: true, rain: true, crypto: true, finance: true, sports: true, calibration: true, arbitrage: true },
+  models: { weather: true, rain: true, snow: true, crypto: true, finance: true, sports: true, politics: true, calibration: true, arbitrage: true },
 
   alerts: { webhookUrl: '' }, // Discord / Slack / ntfy.sh / JSON webhook for trade + safety alerts
   weather: {
@@ -122,7 +122,10 @@ export const DEFAULTS = {
   },
   crypto: { tailDof: 5, volMult: 1.0, useImplied: true, settleAvgSec: 60 }, // useImplied: blend in Deribit's implied-vol index (BTC/ETH); settleAvgSec: Kalshi settles on a ~60 s average of the index, which shrinks the last minute's variance
   finance: { tailDof: 5, volMult: 1.0, overnightVarShare: 0.3 }, // stock indices / oil / gold: implied-vol index (VIX…) blended with recent realised vol
-  sports: { sigmaScale: 1.0, oddsApiKey: '', oddsTtlMin: 20 }, // oddsApiKey: optional free key from the-odds-api.com → sportsbook consensus
+  politics: { crossVenue: true, minCrossVolume: 25000, news: true }, // politics & public events: official records (Federal Register, GovTrack), polls (VoteHub), Polymarket cross-check
+  signals: { enabled: true, news: true }, // event detection: stale-quote / price-jump / news-burst guards (signals.js); never sets a probability
+  calib: { enabled: true, refitMin: 60 }, // independent per-family/city/league/market-type/lead-time calibration of every model (calibrator.js)
+  sports: { sigmaScale: 1.0, oddsApiKey: '', oddsTtlMin: 20, pandascoreKey: '', } // oddsApiKey: optional free key from the-odds-api.com → sportsbook consensus; pandascoreKey: optional, esports
 };
 
 /** One-tap trading styles. Each only sets values that already exist in the settings; nothing is hidden. */

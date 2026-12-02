@@ -10,6 +10,13 @@ import { predictCrypto } from './models/crypto.js';
 import { predictRain } from './models/rain.js';
 import { predictFinance } from './models/finance.js';
 import { predictSports } from './models/sports.js';
+import { predictSnow } from './models/snow.js';
+import { predictPolitics } from './models/politics.js';
+import { CalibrationBook } from './calibrator.js';
+import { ForecastTracker } from './models/wxplus.js';
+import { VolBook } from './models/volplus.js';
+import { fitStackWeights } from './models/sportsplus.js';
+import { NewsDesk, SourceScores, PriceWatch, RevisionTracker, verdict } from './signals.js';
 import { predictCalibration } from './models/calibration.js';
 import { evaluateMarket, midPrice } from './edge.js';
 import { trackRecord, trust } from './learn.js';
@@ -38,6 +45,18 @@ export class Engine {
     this.isDemo = !!demo;
     this.sources = new Sources({ fetchImpl, now, maxTtlMs: demo ? 20_000 : Infinity });
     this.signer = null;
+    // independently trained layers (each persisted; each is the identity until it has data): calibration, forecast tracking, vol scorecard, stacking, news/event detection
+    this.calib = new CalibrationBook();
+    this.fc = new ForecastTracker();
+    this.vol = new VolBook();
+    this.stack = {};
+    this.srcScores = new SourceScores();
+    this.news = new NewsDesk({ sources: this.sources, scores: this.srcScores, now });
+    this.priceWatch = new PriceWatch();
+    this.revs = new RevisionTracker();
+    this._lastCalib = 0;
+    this.lastQuote = new Map(); // ticker → { q, ts }: the latest mid we saw (becomes the closing line when the market settles)
+    this.opp = new Map(); // ticker → { f: family, ts, taken }: every qualifying opportunity and whether we took it (Opportunity Capture)
     this.client = this._makeClient();
     this.ledgers = { paper: new Ledger({ bankroll: settings.paperBankroll, mode: 'paper' }), live: new Ledger({ bankroll: 0, mode: 'live' }) };
     this._eq = settings.paperBankroll || 0; // current equity of the active book — drives small-account Turbo (config.js effectiveSettings)
@@ -124,6 +143,14 @@ export class Engine {
     const kill = await st.get('kv', 'kill');
     if (kill?.on) this.risk.kill = kill;
     this.famPause = (await st.get('kv', 'famPause')) || {};
+    try {
+      const cb = await st.get('kv', 'calibBook'); if (cb) this.calib = CalibrationBook.from(cb);
+      const ft = await st.get('kv', 'fcTrack'); if (ft) this.fc = new ForecastTracker(ft);
+      const vb = await st.get('kv', 'volBook'); if (vb) this.vol = new VolBook(vb);
+      const ss = await st.get('kv', 'srcScores'); if (ss) { this.srcScores = new SourceScores(ss); this.news.scores = this.srcScores; }
+      this.stack = (await st.get('kv', 'stack')) || {};
+      const op = await st.get('kv', 'opp'); if (Array.isArray(op)) this.opp = new Map(op);
+    } catch (e) { this.logMsg('warn', 'could not restore learned state: ' + e.message); }
     this.calibRules = (await st.get('kv', 'calibRules'))?.rules || [];
     const wcal = await st.get('kv', 'weatherCal');
     if (wcal?.cal && !Object.keys(this.s.weather.cal || {}).length) this.s.weather.cal = wcal.cal;
@@ -280,15 +307,21 @@ export class Engine {
 
   async predict(m) {
     const cls = m.cls || classify(m);
-    const ctx = { sources: this.sources, settings: this.s, cache: this.mcache, now: this.now, calibRules: this.calibRules };
+    const ctx = { sources: this.sources, settings: this.s, cache: this.mcache, now: this.now, calibRules: this.calibRules, fc: this.fc, vol: this.vol, stack: this.stack, news: this.s.signals?.enabled !== false && this.s.signals?.news !== false ? this.news : null };
     let pred = null;
+    let cls2 = cls;
     if (cls.family === 'weather' && this.s.models.weather) pred = await predictWeather(m, cls, ctx);
     else if (cls.family === 'rain' && this.s.models.rain) pred = await predictRain(m, cls, ctx);
     else if (cls.family === 'crypto' && this.s.models.crypto) pred = await predictCrypto(m, cls, ctx);
     else if (cls.family === 'finance' && this.s.models.finance) pred = await predictFinance(m, cls, ctx);
     else if (cls.family === 'sports' && this.s.models.sports) pred = await predictSports(m, cls, ctx);
+    else if (cls.family === 'snow' && this.s.models.snow) pred = await predictSnow(m, cls, ctx);
+    else if (cls.family === 'other' && cls.category === 'Politics' && this.s.models.politics) {
+      pred = await predictPolitics(m, cls, ctx);
+      if (pred) cls2 = { ...cls, family: 'politics' };
+    }
     if (!pred && this.s.models.calibration) pred = predictCalibration(m, cls, ctx);
-    return pred ? { pred, cls } : null;
+    return pred ? { pred, cls: cls2 } : null;
   }
 
   async evaluateMarkets(markets) {
@@ -308,14 +341,21 @@ export class Engine {
       const subRec = sub ? this.learnedSub[`${fam0}|${sub}`] : null;
       // a city / coin / league with its own track record is trusted by THAT record; otherwise by its family's
       const rec = subRec && subRec.n >= (this.s.learn?.minResolved ?? 15) ? subRec : this.learned[fam0];
-      const pred = this.s.learn?.enabled ? { ...raw, p: trust(raw.p, midPrice(m), rec, this.s.learn) } : raw;
+      // independent calibration (family / city-coin-league / market type / hours-to-settlement), then the learned trust in the model
+      const leadH = m.closeMs ? (m.closeMs - this.now()) / 3_600_000 : NaN;
+      const mkt = cls.market || cls.snowKind || cls.dir || raw.features?.kind || null;
+      const cal = this.s.calib?.enabled === false || raw.family === 'calibration' ? null : this.calib.apply({ family: fam0, sub, mkt, leadH, p: raw.p });
+      const pCal = cal ? cal.p : raw.p;
+      const pred = this.s.learn?.enabled ? { ...raw, p: trust(pCal, midPrice(m), rec, this.s.learn) } : { ...raw, p: pCal };
       // an unproven family may not claim as big an edge over the market as a proven one (edge.js caps the disagreement)
       const proven = this.niche[fam0]?.status === 'proven';
       const ev = evaluateMarket(m, pred, S, meta, 20, { maxDisagree: proven ? S.edge.maxDisagreeProven : S.edge.maxDisagree });
       if (!ev.best) return;
       const b = ev.best;
       this.predByTicker.set(m.ticker, { p: ev.post.p, se: ev.post.se, ts: this.now() });
-      this.logPrediction(m, cls, raw, ev, meta, sub);
+      this.lastQuote.set(m.ticker, { q: midPrice(m), ts: this.now() });
+      if (this.lastQuote.size > 20000) this.lastQuote.delete(this.lastQuote.keys().next().value);
+      this.logPrediction(m, cls, raw, ev, meta, sub, { pCal, leadH, mkt });
       const cand = {
         id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: fam0, sub, category: cls.category,
         side: b.side, price: b.price, p: ev.post.p, pRaw: raw.p, q: ev.q, se: ev.post.se, seRaw: raw.se, w: ev.post.w, pSide: b.pSide, lcb: b.lcb, fee1: b.fee1, evPoint: b.evPoint, evCons: b.evCons, roi: b.evCons / b.price,
@@ -329,6 +369,17 @@ export class Engine {
       cand.turboEv = rz.paused ? 0 : turboEvidence(this.niche[cand.family], sn);
       cand.nicheMult = (this.niche[cand.family]?.mult ?? 1) * sn.mult * (rz.paused ? 0 : 1);
       const Sc = this.candSettings(cand.turboEv); // Turbo's lot, scaled by what THIS family has earned
+      // event detection: has the price jumped without our model following (hold), did our model move first (fresh), is news breaking (size down)?
+      let vd = { hold: false, mult: 1, fresh: false, reasons: [] };
+      if (this.s.signals?.enabled !== false) {
+        const mid = midPrice(m), t = this.now();
+        const pw = this.priceWatch.push(m.ticker, mid, t), rv = this.revs.push(m.ticker, ev.post.p, mid, t);
+        vd = verdict({ rev: rv, price: pw, news: raw.features?.news ? { burst: raw.features.news.z >= 3 && raw.features.news.sources >= 2, perHour: raw.features.news.perHour, velocityZ: raw.features.news.z } : null, cfg: this.s.signals });
+        if (vd.fresh) cand.fresh = true;
+        if (vd.hold) { cand.reasons.push(vd.reasons[0]); this.news.note({ type: 'price-jump', key: m.ticker, ts: t, text: `${m.title}: ${vd.reasons[0]}` }); }
+        cand.signals = vd.reasons;
+      }
+      cand.nicheMult *= vd.mult;
       const book = b.side === 'yes' ? m.askSize : m.bidSize;
       const sz = this.risk.size(cand, snap, { maxCountBook: isNum(book) ? book : Infinity, mult: cand.nicheMult, feeFn: this.feeFnFor(cand, Sc), settings: Sc, realism: rz.mult });
       if (rz.paused) cand.reasons.push(`${cand.family} model stood down until ${new Date(rz.until).toISOString().slice(11, 16)}Z — ${rz.reason}`);
@@ -351,11 +402,11 @@ export class Engine {
     return (n) => feeDollars({ price: c.price, count: n, role, ...(c.feeMeta || {}) });
   }
 
-  logPrediction(m, cls, pred, ev, meta, sub = null) {
+  logPrediction(m, cls, pred, ev, meta, sub = null, extra = {}) {
     const t = this.now();
     if (t - (this.lastLogged.get(m.ticker) || 0) < LOG_EVERY_MS) return;
     this.lastLogged.set(m.ticker, t);
-    const row = { id: `${m.ticker}|${Math.floor(t / LOG_EVERY_MS)}`, ts: t, ticker: m.ticker, event: m.event, series: m.series, family: cls.family === 'other' ? pred.family : cls.family, sub, category: cls.category, p: ev.post.p, pRaw: pred.p, se: pred.se, q: ev.q, bid: m.bid, ask: m.ask, closeMs: m.closeMs, feeMeta: meta, result: null };
+    const row = { id: `${m.ticker}|${Math.floor(t / LOG_EVERY_MS)}`, ts: t, ticker: m.ticker, event: m.event, series: m.series, family: cls.family === 'other' ? pred.family : cls.family, sub, category: cls.category, p: ev.post.p, pRaw: pred.p, pCal: extra.pCal, leadH: isNum(extra.leadH) ? +extra.leadH.toFixed(2) : undefined, mkt: extra.mkt || undefined, comps: pred.features?.comps, se: pred.se, q: ev.q, bid: m.bid, ask: m.ask, closeMs: m.closeMs, feeMeta: meta, result: null };
     this.preds.push(row);
     if (this.preds.length > MAX_PREDS) this.preds.splice(0, this.preds.length - MAX_PREDS);
     this.store.put('predictions', row.id, row);
@@ -387,10 +438,12 @@ export class Engine {
   noteSeen(c) {
     const t = this.now();
     if (c.status !== 'ready') { this.seen.delete(c.ticker); return; }
+    if (c.tradeable !== false && !this.opp.has(c.ticker)) { this.opp.set(c.ticker, { f: c.family, ts: t, taken: false }); if (this.opp.size > 6000) this.opp.delete(this.opp.keys().next().value); }
     const X = this.s.exec, e = this.seen.get(c.ticker);
     if (!e || e.side !== c.side || t - e.last > 6 * 60_000 || Math.abs(c.price - e.px) > (X.confirmDrift ?? 0.03)) { this.seen.set(c.ticker, { side: c.side, px: c.price, first: t, last: t, n: 1 }); return; }
     if (t - e.last >= (X.confirmGapSec ?? 15) * 1000) { e.n++; e.last = t; e.px = c.price; }
   }
+  noteTaken(c) { const o = this.opp.get(c.ticker); if (o) o.taken = true; else this.opp.set(c.ticker, { f: c.family, ts: this.now(), taken: true }); }
   confirmed(c) {
     const need = this.s.exec.confirmScans ?? 1;
     return need <= 1 || (this.seen.get(c.ticker)?.n ?? 0) >= need;
@@ -422,12 +475,12 @@ export class Engine {
         if (this.ledgers.paper.positions.has(`${c.ticker}|yes`) || this.ledgers.paper.positions.has(`${c.ticker}|no`)) continue;
         const pr = await this.shadow.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: true });
         this.recent.set(c.ticker, this.now());
-        if (pr.ok) { perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
+        if (pr.ok) { this.noteTaken(c); perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
         continue; // proving-ground trades never use up the live per-cycle allowance
       }
       const r = await this.executor.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: c.gatePass });
       this.recent.set(c.ticker, this.now());
-      if (r.ok) { placed++; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
+      if (r.ok) { this.noteTaken(c); placed++; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
     }
     if (this.s.models.arbitrage) {
       for (const a of this.arbs.slice(0, 3)) {
@@ -526,6 +579,7 @@ export class Engine {
     if (t - this._lastResolve > 5 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
     if (t - this._lastGate > 5 * 60_000) { this._lastGate = t; this.refreshGates(); }
     if (t - this._lastLearn > 60_000) { this._lastLearn = t; this.refreshLearn(); }
+    if (t - this._lastCalib > (this.s.calib?.refitMin ?? 60) * 60_000) { this._lastCalib = t; this.refitCalibration(); }
     if (t - this._lastCal > 3600_000) { this._lastCal = t; this.autoCalibrateWeather(); } // background, non-blocking
     await this.persist();
   }
@@ -545,10 +599,12 @@ export class Engine {
     }
     let n = 0;
     for (const r of unresolved) {
-      if (results.has(r.ticker)) { r.result = results.get(r.ticker); this.store.put('predictions', r.id, r); n++; }
+      if (results.has(r.ticker)) { r.result = results.get(r.ticker); const lq = this.lastQuote.get(r.ticker); if (lq && r.closeMs - lq.ts <= 6 * 3_600_000) r.qClose = lq.q; this.store.put('predictions', r.id, r); n++; }
       else if (r.closeMs < t - 14 * 86400_000) { r.result = 'void'; this.store.put('predictions', r.id, r); }
     }
     if (n) this.logMsg('info', `resolved ${n} logged predictions`);
+    await this.settleForecasts().catch(() => {});
+    if (n) this.refitCalibration();
   }
 
   /**
@@ -575,6 +631,29 @@ export class Engine {
       this.emit('update');
       return { cal: next, detail };
     } catch (e) { this.logMsg('warn', 'weather calibration skipped: ' + e.message); return null; } finally { this._calBusy = false; }
+  }
+
+  /** retrain the calibration maps and the per-league stacking weights from the bot's own settled predictions */
+  refitCalibration() {
+    try {
+      const done = this.preds.filter((r) => r.result === 0 || r.result === 1);
+      this.calib.fit(done, this.now());
+      this.stack = fitStackWeights(done);
+    } catch (e) { this.logMsg('warn', 'calibration refit skipped: ' + e.message); }
+  }
+
+  /** score stored weather forecasts against what the station recorded (needs a full climate day of observations still in the NWS window) */
+  async settleForecasts() {
+    const t = this.now();
+    for (const p of this.fc.pending().slice(0, 40)) {
+      try {
+        if (!(Date.parse(p.date + 'T00:00:00Z') + 2 * 86_400_000 < t + 14 * 3_600_000)) continue; // climate day (LST) must be over
+        const obs = (await this.sources.nwsObservations(p.st, p.tz)).filter((o) => (o.lst ?? o.date) === p.date && Number.isFinite(o.tempF));
+        if (obs.length < 18) continue;
+        const v = p.dir === 'low' ? Math.min(...obs.map((o) => o.tempF)) : Math.max(...obs.map((o) => o.tempF));
+        this.fc.settle(p.city, p.date, p.dir, Math.round(v));
+      } catch { /* try again next cycle */ }
+    }
   }
 
   refreshGates() {
@@ -626,6 +705,10 @@ export class Engine {
     if (!force && t - this._lastPersist < 20_000) return;
     this._lastPersist = t;
     for (const mode of ['paper', 'live']) await this.store.put('kv', `ledger:${mode}`, JSON.parse(JSON.stringify(this.ledgers[mode])));
+    const kvs = { calibBook: this.calib, fcTrack: this.fc, volBook: this.vol, srcScores: this.srcScores };
+    for (const [k, v] of Object.entries(kvs)) { try { await this.store.put('kv', k, JSON.parse(JSON.stringify(v))); } catch { /* best effort */ } }
+    await this.store.put('kv', 'stack', this.stack);
+    await this.store.put('kv', 'opp', [...this.opp.entries()].slice(-4000));
     await this.store.flush();
   }
 

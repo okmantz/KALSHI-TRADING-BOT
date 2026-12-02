@@ -271,8 +271,43 @@ export function fmtDur(ms) {
   if (s < 172800) return (s / 3600).toFixed(1) + 'h';
   return (s / 86400).toFixed(1) + 'd';
 }
+const _ymdf = new Map();
 export function ymd(date, tz) {
   // YYYY-MM-DD of an instant in a given IANA tz
-  const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+  let f = _ymdf.get(tz);
+  if (!f) { f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }); _ymdf.set(tz, f); }
   return f.format(date);
+}
+
+// ---------- time zones: NWS climate days run on LOCAL STANDARD TIME all year ----------
+// Kalshi temperature markets settle on the NWS Daily Climate Report, whose "day" is midnight-to-midnight local STANDARD time.
+// During daylight saving time that day runs from 1:00 am to 12:59 am on the wall clock, so a 12:30 am reading belongs to the PREVIOUS
+// climate day. Ignoring this mis-assigns one hour of observations and forecasts every summer day (it matters most for lows).
+const _tzf = new Map(), _tzStd = new Map(); // Intl formatters are slow to build: one per zone, and the standard offset once per zone-year
+export function tzOffsetMs(tz, ms) {
+  let f = _tzf.get(tz);
+  if (!f) { f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }); _tzf.set(tz, f); }
+  const p = Object.fromEntries(f.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000;
+}
+export function stdOffsetMs(tz, ms) {
+  const y = new Date(ms).getUTCFullYear(), k = tz + y;
+  let v = _tzStd.get(k);
+  if (v === undefined) { v = Math.min(tzOffsetMs(tz, Date.UTC(y, 0, 1, 12)), tzOffsetMs(tz, Date.UTC(y, 6, 1, 12))); _tzStd.set(k, v); }
+  return v;
+}
+export const dstActive = (tz, ms) => tzOffsetMs(tz, ms) > stdOffsetMs(tz, ms);
+/** the NWS climate day (YYYY-MM-DD, local standard time) a timestamp belongs to */
+export const lstDate = (ts, tz) => new Date(ts + stdOffsetMs(tz, ts)).toISOString().slice(0, 10);
+/** climate day of a wall-clock string 'YYYY-MM-DDTHH:MM' in `tz` (what Open-Meteo returns with timezone=tz) */
+export function lstOfLocal(str, tz) {
+  const date = str.slice(0, 10), hour = parseInt(str.slice(11, 13), 10) || 0;
+  if (!dstActive(tz, Date.parse(date + 'T12:00:00Z'))) return date;
+  return hour >= 1 ? date : new Date(Date.parse(date + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10);
+}
+/** [startMs, endMs) of a climate day */
+export function climateDayWindow(date, tz) {
+  const off = stdOffsetMs(tz, Date.parse(date + 'T12:00:00Z'));
+  const start = Date.parse(date + 'T00:00:00Z') - off;
+  return [start, start + 86_400_000];
 }

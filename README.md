@@ -22,7 +22,10 @@ npm run check:connection   # test feeds + your key, exit code 0 = good
 Keep it alive with Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.service`) or pm2 (`deploy/pm2.config.cjs`). Set `KQE_WEBHOOK_URL` (Discord / Slack / ntfy.sh) for phone alerts and `KQE_STATUS_PORT` for `/healthz` and `/status`. Needs Node ≥ 20.12.
 
 ## What's inside
-- **Markets**: daily temperature (high/low), rain, Bitcoin/Ethereum ranges, stock indexes/oil/gold (runner only), sports, calibration rules from Kalshi's own history, structural arbitrage.
+- **Markets**: daily temperature (high/low), rain, snowfall, Bitcoin/Ethereum ranges, stock indexes/oil/gold (runner only), sports (NFL, NBA, MLB, NHL, college, soccer, tennis, esports), politics & public events (executive orders, approval and race polls, legislation), calibration rules from Kalshi's own history, structural arbitrage.
+- **Calibration & ensembles (v4.3)**: every model's probability is corrected per model / city-coin-league / market type / hours-to-settlement from its own settled results (only when it beats the raw number out of sample); sports pool the book, a hierarchical team-strength model, Elo and live game simulations with learned weights; weather tracks each forecast system's bias, uncertainty that shrinks toward settlement, disagreement and revisions; crypto/finance volatility comes from independently scored forecasters.
+- **Event detection & news**: price-jump / stale-quote / news-burst guards and source-reliability scoring (`js/signals.js`) — they delay or shrink bets, they never set a probability.
+- **Research page**: Brier Skill Score, Log Loss, Calibration Error, Closing Line Value, Net EV Accuracy, Execution Slippage, Return on Capital, Risk-adjusted Return, Max Drawdown, Edge Decay, Model Drift, Opportunity Capture (`npm run research` for the runner).
 - **Edge**: model probability → Bayesian shrink toward the market → lower confidence bound → minus fees → fractional Kelly. Weather markets are traded only if their rules text names the station the model measures.
 - **Edge Map**: each strategy trades small on probation, grows only after beating the market price with statistical significance, and is sized to zero if it does not.
 - **Proving ground**: in live mode, strategies that have not passed the gate trade on a simulated book at real prices to earn it — never real orders.
@@ -33,9 +36,10 @@ Keep it alive with Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.
 - **Transparency**: every market sheet and the Sources page show the feeds behind a prediction, with links and live health.
 
 ## Tests
-`npm test` (41 + 27 + 26 + 18 offline tests incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
+`npm test` (41 + 27 + 26 + 18 + 28 offline tests incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
 
 ## Caveats
 - Kalshi API shapes, fees and order semantics can change; `js/kalshi.js` implements the V2 order endpoint (YES-book bid/ask; the NO-side mapping is inferred from the docs — the practice-account order test exists to confirm it on your key).
-- Accounts are local to a device (no server); a forgotten password cannot be recovered.
+- Accounts are local to a device by default. For one email + password on every device, deploy `worker/account-sync.js` (free Cloudflare Worker; stores only the encrypted vault). A forgotten password cannot be recovered.
+- Politics, snow, tennis, esports and the new news feeds (Federal Register, VoteHub, GovTrack, Polymarket, GDELT, PandaScore) were built against documented response shapes and a simulated world; their live behaviour is unverified from the build sandbox. Each fails closed (no prediction) when a feed is down or looks different.
 - Research software, not financial advice. You can lose money.

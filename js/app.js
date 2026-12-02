@@ -6,6 +6,7 @@ import { authScreen, logoSvg } from './authui.js';
 import { openWizard } from './connect.js';
 import { Notifier } from './alerts.js';
 import { sourcesPage, guidePage } from './datapages.js';
+import { researchPage } from './researchui.js';
 import { openStore, MemStore } from './store.js';
 import { createDemoWorld, demoSettings } from './demo.js';
 import { DEFAULTS } from './config.js';
@@ -20,7 +21,7 @@ const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Strategies', strategiesPage], ['data', 'database', 'Sources', sourcesPage], ['settings', 'settings', 'Settings', settingsPage],
 ];
-const EXTRA = [['guide', 'book', 'Guide', guidePage]]; // reachable from the side menu and Settings, not the phone tab bar
+const EXTRA = [['research', 'chart', 'Research', researchPage], ['guide', 'book', 'Guide', guidePage]]; // reachable from the side menu and Settings, not the phone tab bar
 const ALIAS = { portfolio: 'trades', trade: 'trades' };
 const LS = { theme: 'kqe.theme', mode: 'kqe.mode', welcomed: 'kqe.welcomed2', guest: 'kqe.guest' };
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };

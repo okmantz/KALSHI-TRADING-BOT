@@ -135,9 +135,11 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
   async function finish() {
     applyPreset(s, st.style);
     s.env = st.env; s.mode = st.mode; s.liveArmed = false; s.setupDone = true;
+    if (st.mode === 'paper') s.autoTrade = true; // paper money is safe: start working (and building the track record that unlocks real money) immediately
     A.save(); real.applySettings(); A.top();
-    close(); toast(st.mode === 'live' ? 'Connected. Press ARM on the Trades page when you are ready.' : 'Connected. Paper trading is ready — press Start.', 'good');
+    close(); toast(st.mode === 'live' ? 'Connected. Press ARM on the Trades page when you are ready.' : 'Connected. The bot is now paper-trading real prices.', 'good');
     await A.setMode(st.mode === 'live' ? 'live' : 'paper');
+    if (st.mode === 'paper') A.start?.();
     onDone?.(st); A.nav(st.mode === 'live' ? 'trades' : 'home');
   }
   function paint() { body.replaceChildren(stepper(), h('div', { class: 'wizbody' }, screens[step]())); }

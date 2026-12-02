@@ -29,14 +29,17 @@ export function classify(m) {
   const s = (m.series || '').toUpperCase();
   const t = `${m.title} ${m.yesSub}`.toLowerCase();
   let g;
+  if (/^KX[A-Z]*SNOW/.test(s)) return { family: 'snow', category: 'Weather', snowKind: /SNOWM|MONTH/.test(s) || /\bmonth(ly)?\b/.test(t) ? 'monthly' : 'daily' };
   if (/^KX(HIGH|LOW)/.test(s)) return { family: 'weather', category: 'Weather', dir: /^KXLOW/.test(s) ? 'low' : 'high' };
   if (/^KXRAIN[A-Z]+$/.test(s) && !/^KXRAINM/.test(s)) return { family: 'rain', category: 'Weather', rainKind: 'daily' };
+  if (/^KXATP/.test(s) || /^KXWTA/.test(s)) return { family: 'sports', category: 'Sports', league: s.startsWith('KXWTA') ? 'WTA' : 'ATP', market: 'winner' };
+  if (/^KX(LOL|CS2|CSGO|VALORANT|DOTA2?|ESPORT|R6|OVERWATCH|COD)/.test(s)) return { family: 'sports', category: 'Sports', league: 'ESPORTS', market: 'winner' };
   if ((g = COIN_RE.exec(s))) return { family: 'crypto', category: 'Crypto', coin: g[1] };
   if ((g = /^KX([A-Z0-9]+?)(GAME|SPREAD|WINNER)$/.exec(s)) && LEAGUES[g[1]]) return { family: 'sports', category: 'Sports', league: g[1], market: g[2] === 'SPREAD' ? 'spread' : 'winner' };
   if (/^KX(CPI|PAYROLL|FED|GDP|UNRATE|JOBS|INFL|RATE|FOMC|PCE)/.test(s) || /\b(cpi|inflation|unemployment|fed funds|gdp|payrolls)\b/.test(t)) return { family: 'other', category: 'Economics' };
   if ((g = assetForSeries(s))) return { family: 'finance', category: 'Financials', asset: g };
   if (/^KX(INX|NASDAQ|DOW|SPX|OIL|GOLD|WTI)/.test(s)) return { family: 'other', category: 'Financials' };
-  if (/^KX(PRES|SENATE|HOUSE|GOV|ELECT|TRUMP|BIDEN|POL)/.test(s) || /\b(president|senate|election|congress|governor)\b/.test(t)) return { family: 'other', category: 'Politics' };
+  if (/^KX(PRES|SENATE|HOUSE|GOV|ELECT|TRUMP|BIDEN|POL|EO|APPROVAL|BILL|SHUTDOWN|CONGRESS)/.test(s) || /\b(president|senate|election|congress|governor|executive orders?|approval rating|bill|shutdown|veto|nominee|confirmed)\b/.test(t)) return { family: 'other', category: 'Politics' };
   if (/^KX(NBA|NFL|NHL|MLB|NCAA|EPL|MLS|UFC|PGA|TENNIS|F1|WNBA)/.test(s)) return { family: 'other', category: 'Sports' };
   return { family: 'other', category: 'Other' };
 }

@@ -4,6 +4,7 @@
 // Parameter uncertainty (vol ±) is turned into the model's standard error.
 
 import { tStdCdf, num } from '../util.js';
+import { garchForecast, realisedBetween, tailDof } from './volplus.js';
 import { strikeToRange } from '../classify.js';
 
 function ewmaVar(closes, lambda) {
@@ -16,27 +17,48 @@ function ewmaVar(closes, lambda) {
   return v;
 }
 
+/** bars (time + close) from the source; sources that only expose closes (older mocks, custom feeds) get evenly spaced timestamps */
+async function barsOf(ctx, coin, gran) {
+  if (typeof ctx.sources.bars === 'function') return ctx.sources.bars(coin, gran);
+  const cl = await ctx.sources.closes(coin, gran), end = ctx.now();
+  return cl.map((c, i) => ({ t: end - (cl.length - 1 - i) * gran * 1000, c }));
+}
+
 export async function volPerRootSec(coin, ctx) {
   const key = `vol|${coin}`;
   let v = ctx.cache.get(key);
   if (v && ctx.now() - v.t < 120_000) return v.val;
-  const [c5, c60] = await Promise.all([ctx.sources.closes(coin, 300), ctx.sources.closes(coin, 3600).catch(() => [])]);
+  const [b5, b60] = await Promise.all([barsOf(ctx, coin, 300), barsOf(ctx, coin, 3600).catch(() => [])]);
+  const c5 = b5.map((b) => b.c), c60 = b60.map((b) => b.c);
   const v5 = ewmaVar(c5.slice(-288), 0.97);
   const v60 = c60.length > 24 ? ewmaVar(c60.slice(-168), 0.985) : null;
   if (v5 === null) return null;
   const s5 = Math.sqrt(v5 / 300);
   const s60 = v60 === null ? s5 : Math.sqrt(v60 / 3600);
   const realised = 0.6 * s5 + 0.4 * s60;
-  // The options market's own forecast of volatility (Deribit DVOL) is a premium input realised vol cannot see: it moves
-  // before price does around scheduled events. Blend it in (BTC/ETH); fall back to realised alone if the feed is down.
-  let val = realised, iv = null;
+  // independent forecasters: fast EWMA, slow EWMA, a mean-reverting (GARCH-style) one, and the options market's own forecast (Deribit DVOL)
+  const fc = { ewma5: s5, ewma60: s60 };
+  const lv = ewmaVar(c5.slice(-2016), 0.999);
+  const g = lv ? garchForecast(v5 / 300, lv / 300, 48) : NaN; // per-second variance, mean-reverting over ~4 h
+  if (Number.isFinite(g)) fc.garch = g;
+  let iv = null;
   if (ctx.settings.crypto.useImplied !== false) {
-    try {
-      const r = await ctx.sources.impliedVol(coin);
-      if (r) { iv = r.iv; const impl = r.iv / Math.sqrt(31536000); val = (1 - IV_WEIGHT) * realised + IV_WEIGHT * Math.max(impl, realised * 0.6); }
-    } catch { /* feed optional */ }
+    try { const r = await ctx.sources.impliedVol(coin); if (r) { iv = r.iv; fc.implied = r.iv / Math.sqrt(31536000); } } catch { /* feed optional */ }
   }
-  const out = { val, realised, iv };
+  let val, learned = false, parts = null;
+  const book = ctx.vol;
+  if (book) {
+    book.record(coin, ctx.now(), fc);
+    book.evaluate(coin, ctx.now(), (t0, t1) => realisedBetween(b5, t0, t1));
+    const c = book.combine(coin, fc);
+    val = c.val; learned = c.learned; parts = c.parts.map((p) => ({ name: p.name, w: +p.w.toFixed(2) }));
+  } else {
+    val = realised;
+    if (iv) val = (1 - IV_WEIGHT) * realised + IV_WEIGHT * Math.max(iv / Math.sqrt(31536000), realised * 0.6);
+  }
+  // tail heaviness from the data itself (kurtosis of 5-minute returns over the last ~7 days)
+  const rets = []; for (let i = 1; i < c5.length; i++) rets.push(Math.log(c5[i] / c5[i - 1]));
+  const out = { val, realised, iv, learned, parts, rets };
   ctx.cache.set(key, { t: ctx.now(), val: out });
   return out;
 }
@@ -70,7 +92,8 @@ export async function predictCrypto(m, cls, ctx) {
   const age = (ctx.now() - spot.ts) / 1000;
   const disp = spot.dispersion || 0; // venues disagreeing by more than ~0.4% means one of the feeds is broken — do not trade on either
   const sigma = sig0 * ctx.settings.crypto.volMult;
-  const nu = ctx.settings.crypto.tailDof;
+  const nuFit = ctx.settings.crypto.fitTails === false ? null : tailDof(volInfo.rets || [], Math.max(1, T / 300));
+  const nu = nuFit ?? ctx.settings.crypto.tailDof;
   const Teff = effectiveSeconds(T, ctx.settings.crypto.settleAvgSec ?? 0);
   const args = { S0: spot.price, lo: range[0], hi: range[1], T: Teff, nu };
   const p = probCrypto({ ...args, sigma });
@@ -80,6 +103,6 @@ export async function predictCrypto(m, cls, ctx) {
   return {
     family: 'crypto', p, se, tradeable: ok,
     note: ok ? '' : age >= 20 ? 'spot price stale' : `price feeds disagree by ${(disp * 100).toFixed(2)}% — not trading until they agree`,
-    features: { coin: cls.coin, spot: spot.price, src: spot.src, venues: spot.venues?.length ?? 1, venueSpread: +(disp * 100).toFixed(3), hoursLeft: +(T / 3600).toFixed(2), annVol: +(sigma * Math.sqrt(31536000)).toFixed(3), realisedVol: +(volInfo.realised * Math.sqrt(31536000)).toFixed(3), impliedVol: volInfo.iv ? +volInfo.iv.toFixed(3) : null, lo: range[0], hi: range[1] },
+    features: { coin: cls.coin, spot: spot.price, src: spot.src, venues: spot.venues?.length ?? 1, venueSpread: +(disp * 100).toFixed(3), hoursLeft: +(T / 3600).toFixed(2), annVol: +(sigma * Math.sqrt(31536000)).toFixed(3), tailDof: +nu.toFixed(1), volLearned: !!volInfo.learned, volMix: volInfo.parts ? volInfo.parts.map((p) => `${p.name}:${p.w}`).join(' ') : undefined, realisedVol: +(volInfo.realised * Math.sqrt(31536000)).toFixed(3), impliedVol: volInfo.iv ? +volInfo.iv.toFixed(3) : null, lo: range[0], hi: range[1] },
   };
 }

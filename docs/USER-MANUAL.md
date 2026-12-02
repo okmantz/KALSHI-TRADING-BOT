@@ -13,12 +13,14 @@
 7. [How the bot checks its own work](#how-the-bot-checks-its-own-work)
 8. [What the bot trades](#what-the-bot-trades)
 9. [How the bot decides](#how-the-bot-decides)
-10. [Going live, safely](#going-live-safely)
-11. [Running 24/7 while you are away](#running-247-while-you-are-away)
-12. [Reading the screens](#reading-the-screens)
-13. [Troubleshooting](#troubleshooting)
-14. [Glossary](#glossary)
-15. [Honest limits](#honest-limits)
+10. [How the bot keeps its probabilities honest](#how-the-bot-keeps-its-probabilities-honest)
+11. [The Research page](#the-research-page)
+12. [Going live, safely](#going-live-safely)
+13. [Running 24/7 while you are away](#running-247-while-you-are-away)
+14. [Reading the screens](#reading-the-screens)
+15. [Troubleshooting](#troubleshooting)
+16. [Glossary](#glossary)
+17. [Honest limits](#honest-limits)
 
 ## What this app is
 
@@ -42,7 +44,7 @@ It runs three ways: **Demo** (a simulated exchange, no account needed), **Paper*
 There is no company server. Your account is a locked vault on this device: your password is stretched with PBKDF2 (600,000 rounds) into an AES-256 key that encrypts your Kalshi key. The password itself is never stored.
 
 - **Forgot your password?** It cannot be recovered. Create a new account and a new Kalshi key (delete the old key on Kalshi).
-- **Another device?** Settings → Account → Download account backup, then "Restore from a backup file" on the sign-in screen of the new device. The backup is still encrypted by your password.
+- **Another device?** Easiest: deploy `worker/account-sync.js` (a free Cloudflare Worker, two minutes), then Settings → Account → **Sync across devices**. On the new device choose **New device? Sign in from your sync server** and use the same email and password. The server holds only your encrypted vault and a hash of a separate sign-in token — it never sees your password or your Kalshi key. No server? Download the account backup and use "Restore from a backup file" on the new device instead.
 - **Shared computer?** Do not tick "Keep me signed in", and sign out when finished.
 
 ## Connecting your Kalshi account
@@ -103,10 +105,14 @@ A model that sounds confident is not the same as a model that is right. These sa
 
 | Market | How it is priced | Data sources |
 | --- | --- | --- |
-| Daily high / low temperature | Share of ~100 forecast-model runs landing in each bracket, corrected for each city's known forecast bias, then locked in by readings already taken today. | Open-Meteo ensembles (GFS, ECMWF, ICON), NWS forecast and station observations, Kalshi settled results |
+| Daily high / low temperature | Share of ~100 forecast-model runs landing in each bracket, corrected for each model system's bias in each city, with uncertainty that shrinks as the hour of the high or low approaches (a forecast 6 hours out is not trusted like one 24 hours out), widened when the systems disagree or keep revising, then locked in by readings already taken today. Days follow the NWS climate day (local standard time). | Open-Meteo ensembles (GFS, ECMWF, ICON), NWS forecast and station observations, Kalshi settled results |
 | Will it rain? | Share of model runs whose rainfall total reaches the threshold, widened because raw rain forecasts are over-confident. | Open-Meteo precipitation ensembles, NWS |
 | Bitcoin & Ethereum price ranges | Probability the price finishes above/below a level, from current price, recent volatility and what the options market expects. | Coinbase, Kraken, Deribit volatility index |
-| Sports games | Live score + clock win probability; before the game, the average of sportsbook prices with their margin removed. | ESPN, The Odds API (optional free key) |
+| Snowfall | Each ensemble member's snowfall total for the climate day, spread by a lead-time-dependent snow-to-liquid uncertainty; zero-snow members stay zero. | Open-Meteo snowfall ensembles |
+| Sports games (NFL, NBA, MLB, NHL, college, soccer) | Several independent estimates pooled with weights learned from this bot's own results: the sportsbook line (margin removed), a team-strength model fitted on the season, Elo, and a live game simulation (injuries and pitchers applied only to the strength models, since the line already prices them). | ESPN scores, season results and injuries, The Odds API (optional free key) |
+| Tennis | A live point-by-point match simulation from the scoreboard (sets, games, who serves); before a match it only has the ranking, so it is research-only. | ESPN tennis scoreboard |
+| Esports (optional) | The match state and team strength from PandaScore. | PandaScore (your own free key in Settings) |
+| Politics & public events | Executive-order counts from the Federal Register (official), approval and race polls (VoteHub), bill status (GovTrack) and the same question on Polymarket as an independent cross-check. If the sources disagree, the error bar widens; with no official or independent source, it is research-only. News flow can widen the error bar, never set a probability. | Federal Register, VoteHub, GovTrack, Polymarket, GDELT |
 | Stock indexes, oil and gold (runner only) | Probability the S&P 500, Nasdaq-100, Dow, WTI or gold finishes above/below a level, from the live quote, trading-hours-only variance, the blend of implied (VIX-type) and recent realised volatility, and fat-tailed (Student-t) moves. | Yahoo Finance quotes and volatility indices. Browsers cannot reach this feed, so these markets are only priced by the headless runner. |
 | Mispriced price bands | Patterns in Kalshi's own settled history that held up out-of-sample. | Kalshi history (Strategy Lab) |
 | Arbitrage | Sets of outcomes whose combined price is below what they must pay. | Kalshi order books |
@@ -125,6 +131,33 @@ Every market is only traded if its rules text matches what the model measures (f
 6. **Throttle on losses.** The deeper the drawdown, the smaller the bets. A losing streak pauses trading. A daily loss limit and a drawdown kill switch stop everything.
 
 > **Tip:** In Live mode a strategy that has not yet passed the statistical gate trades on a **proving ground**: simulated trades at real prices that build its track record. Real orders start only once it passes. This is why a brand-new live account may place no real orders for a while — by design.
+
+## How the bot keeps its probabilities honest
+
+- **Independent calibration.** Every model's probability is passed through a correction learned from its own settled results — separately for each model, city / coin / league, market type (spread vs winner) and hours-to-settlement. A correction is only used if it beats the raw number on markets it was not trained on, and it fades in as evidence builds. With no history it changes nothing.
+- **Learned weights.** Where several sources feed one answer (sports), their weights are learned per league from how each source actually performed.
+- **Volatility scorecard.** Crypto and index volatility come from several independent forecasters; the bot scores each against what volatility really turned out to be and weights the better ones more. Tail fatness is measured from the data.
+- **Event detection.** If a price jumps while the bot's own estimate did not move, someone may know something: the bet waits. If the bot's estimate moved and the price did not, that is noted as a fresh edge. A burst of reliable news shrinks bet size. News never sets a probability.
+- **Source reliability.** Each news outlet starts with a tier (official records, wire services, major outlets, everything else) and drifts with how often its stories are independently confirmed.
+
+## The Research page
+
+Side menu → **Research** (or `npm run research` on the runner) shows twelve measures, each with how much data is behind it and a plain-English read. Small samples are shown but flagged as too few to judge.
+
+| Measure | The question it answers |
+| --- | --- |
+| Brier Skill Score | Do the model's probabilities beat the market's own? Above 0% means yes. |
+| Log Loss | How good are the probabilities when confident mistakes are punished hard? Compared with the market's. |
+| Calibration Error | When it says 70%, does 70% happen? |
+| Closing Line Value | Did we buy at a better price than the market ended at? The earliest honest sign of a real edge. |
+| Net EV Accuracy | Did the profit the model predicted actually show up? |
+| Execution Slippage | How much did actually trading cost versus the plan? |
+| Return on Capital | Profit per dollar tied up, annualised. |
+| Risk-adjusted Return | Sharpe, Sortino and Calmar: does the profit justify the swings? |
+| Maximum Drawdown | The worst peak-to-trough fall. |
+| Edge Decay | How fast the market closes a gap the bot found (half-life in hours). |
+| Model Drift | Is a model getting worse than it used to be? |
+| Opportunity Capture | Of the bets that qualified, how many were actually taken? |
 
 ## Going live, safely
 

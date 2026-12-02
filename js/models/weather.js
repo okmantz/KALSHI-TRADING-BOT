@@ -5,7 +5,8 @@
 // ensemble mixture, optionally replaced by a per-city calibrated Gaussian (from the Backtest tab).
 // Kalshi settles on the NWS Daily Climate Report (whole °F) so we work in integer space.
 
-import { normCdf, sum, std, ymd } from '../util.js';
+import { normCdf, sum, std, ymd, lstDate, lstOfLocal, climateDayWindow, isNum } from '../util.js';
+import { priorSigma, hoursToExtreme, disagreement, nowcastShift, revisionPenalty } from './wxplus.js';
 import { parseTickerDate } from '../kalshi.js';
 import { strikeToIntRange } from '../classify.js';
 
@@ -77,20 +78,28 @@ export function findCity(m) {
   return null;
 }
 
-const localHour = (ms, tz) => parseInt(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hour12: false }).format(new Date(ms)), 10) % 24;
 const dayDiff = (a, b) => Math.round((Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 86400000);
-const LEAD_FACTOR = [0.5, 1, 1.3, 1.6, 1.9];
+/** wall-clock hour string 'YYYY-MM-DDTHH:00' for `ms` in `tz` — comparable with Open-Meteo's local time strings */
+const localHourStr = (ms, tz) => { const d = ymd(new Date(ms), tz); const h = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hour12: false }).format(new Date(ms)); return `${d}T${String(parseInt(h, 10) % 24).padStart(2, '0')}:00`; };
+const DEFAULT_SIG_TABLE = [1.0, 2.0, 2.8, 3.5, 4.2];
 
-/** shared (per city/date/direction) forecast bundle — cached by the caller */
+/**
+ * shared (per city / climate day / direction) forecast bundle — cached by the caller.
+ * Everything is on the NWS CLIMATE DAY (local standard time), per-system bias is removed using the tracker, and the bundle carries
+ * the quantities the sigma model needs: hours to the extreme, inter-system disagreement, revisions, and a nowcast shift.
+ */
 export async function gatherForecast(city, date, dir, ctx) {
   const now = ctx.now();
-  const today = ymd(new Date(now), city.tz);
-  const lead = dayDiff(date, today);
+  const lstToday = lstDate(now, city.tz);
+  const lead = dayDiff(date, lstToday);
   if (lead < 0) return null;
-  const hr = localHour(now, city.tz);
+  const nowLocal = localHourStr(now, city.tz);
+  const [w0] = climateDayWindow(date, city.tz);
   const ext = dir === 'high' ? Math.max : Math.min;
   const pts = [];
   const sources = [];
+  const sysMeans = {}; // raw (un-corrected) mean extreme per model system — what the tracker scores
+  const fcT = ctx.fc || null;
 
   const models = ctx.settings.weather.ensembleModels;
   const ens = await Promise.allSettled(models.map((mm) => ctx.sources.ensemble(city.lat, city.lon, city.tz, mm)));
@@ -98,7 +107,7 @@ export async function gatherForecast(city, date, dir, ctx) {
     if (r.status !== 'fulfilled') continue;
     const { model, times, members } = r.value;
     const idx = [];
-    for (let i = 0; i < times.length; i++) if (times[i].startsWith(date) && (lead > 0 || parseInt(times[i].slice(11, 13), 10) >= hr)) idx.push(i);
+    for (let i = 0; i < times.length; i++) if (lstOfLocal(times[i], city.tz) === date && (lead > 0 || times[i] >= nowLocal)) idx.push(i);
     if (!idx.length) continue;
     const vals = [];
     for (const mem of members) {
@@ -106,27 +115,50 @@ export async function gatherForecast(city, date, dir, ctx) {
       if (xs.length >= Math.max(1, Math.floor(idx.length * 0.7))) vals.push(xs.reduce((a, b) => ext(a, b)));
     }
     if (!vals.length) continue;
-    vals.forEach((x) => pts.push({ x, w: 1 / vals.length }));
+    const raw = vals.reduce((a, b) => a + b, 0) / vals.length;
+    sysMeans[model] = raw;
+    const bias = fcT ? fcT.biasOf(city.key, model).bias : 0;
+    vals.forEach((x) => pts.push({ x: x + bias, w: 1 / vals.length }));
     sources.push(`${model}(${vals.length})`);
   }
+  let nwsNow = null;
   try {
-    const hourly = await ctx.sources.nwsHourly(city.lat, city.lon);
-    const xs = hourly.filter((h) => h.date === date && (lead > 0 || h.hour >= hr)).map((h) => h.tempF);
-    if (xs.length) { pts.push({ x: xs.reduce((a, b) => ext(a, b)), w: 1 }); sources.push('NWS'); }
+    const hourly = await ctx.sources.nwsHourly(city.lat, city.lon, city.tz);
+    const mine = hourly.filter((h) => (h.lst ?? h.date) === date && (lead > 0 || h.ts === undefined || h.ts >= now - 1800_000));
+    const xs = mine.map((h) => h.tempF);
+    if (xs.length) {
+      const raw = xs.reduce((a, b) => ext(a, b));
+      sysMeans.NWS = raw;
+      const bias = fcT ? fcT.biasOf(city.key, 'NWS').bias : 0;
+      pts.push({ x: raw + bias, w: 1 }); sources.push('NWS');
+    }
+    if (lead === 0) { const cur = hourly.find((h) => h.ts !== undefined && Math.abs(h.ts - now) < 3600_000); nwsNow = cur ? cur.tempF : null; }
   } catch { /* NWS optional */ }
   if (!pts.length) return null;
 
-  let obsInt = null;
+  let obsInt = null, obsLatest = null;
   if (lead === 0) {
     try {
-      const obs = (await ctx.sources.nwsObservations(city.station, city.tz)).filter((o) => o.date === date);
-      if (obs.length) obsInt = Math.round(obs.map((o) => o.tempF).reduce((a, b) => ext(a, b)));
+      const obs = (await ctx.sources.nwsObservations(city.station, city.tz)).filter((o) => (o.lst ?? o.date) === date && isNum(o.tempF));
+      if (obs.length) {
+        obsInt = Math.round(obs.map((o) => o.tempF).reduce((a, b) => ext(a, b)));
+        obsLatest = obs.reduce((a, b) => (b.ts > a.ts ? b : a));
+      }
     } catch { /* obs optional */ }
+  }
+  const h = hoursToExtreme(date, dir, now, w0);
+  let nowShift = 0;
+  if (lead === 0 && h > 0 && obsLatest && isNum(nwsNow) && now - obsLatest.ts < 2 * 3600_000) {
+    nowShift = nowcastShift(obsLatest.tempF, nwsNow, h);
+    if (nowShift) for (const p of pts) p.x += nowShift;
   }
   const W = sum(pts.map((p) => p.w));
   const mu = sum(pts.map((p) => p.x * p.w)) / W;
   const spread = std(pts.map((p) => p.x));
-  return { pts, W, mu, spread, lead, hr, obsInt, sources };
+  const disagree = disagreement(sysMeans);
+  fcT?.record(city.key, date, dir, { ts: now, mu, spread, models: sysMeans, h, station: city.station, tz: city.tz });
+  const rev = fcT ? fcT.revisions(city.key, date, dir, now) : { d1: 0, d6: 0, d24: 0, vol: 0, n: 0 };
+  return { pts, W, mu, spread, lead, hr: parseInt(nowLocal.slice(11, 13), 10), obsInt, sources, h, disagree, rev, nowShift, sysMeans, lst: date };
 }
 
 export function intCdf(fc, sigma, bias, dir) {
@@ -145,24 +177,25 @@ export function intCdf(fc, sigma, bias, dir) {
 
 export function probRange(F, [kLo, kHi]) { return Math.min(1, Math.max(0, F(kHi) - F(kLo - 1))); }
 
-export function weatherSigma(fc, dir, settings, cityKey) {
+export function weatherSigma(fc, dir, settings, cityKey, tracker = null) {
   const cal = settings.weather.cal?.[cityKey];
-  const lf = LEAD_FACTOR[Math.min(fc.lead, LEAD_FACTOR.length - 1)];
+  const h = isNum(fc.h) ? fc.h : [12, 24, 48, 72, 96][Math.min(fc.lead, 4)];
+  const L = tracker ? tracker.sigmaAt(cityKey, h) : { sigma: priorSigma(h), learned: false, n: 0 };
+  // the user's own per-lead-day table (Strategies → Weather) still scales the curve if they changed it from the default
+  const tbl = settings.weather.sigmaByLeadDays, li = Math.min(fc.lead, DEFAULT_SIG_TABLE.length - 1);
+  const user = tbl && isNum(tbl[li]) ? tbl[li] / DEFAULT_SIG_TABLE[li] : 1;
   let sigma, bias = 0, calibrated = false, single = false;
   if (cal && Number.isFinite(cal.sigma)) {
-    // calibrated Gaussian around the weighted-mean forecast; blend in ensemble spread so it can widen
-    sigma = Math.max(cal.sigma * lf, 0.7 * (fc.spread || 0));
+    // backtest-calibrated Gaussian (fitted at ~1-day lead) rescaled to THIS lead time; the ensemble spread can still widen it
+    sigma = Math.max(cal.sigma * (L.sigma / priorSigma(24)), 0.7 * (fc.spread || 0));
     bias = cal.bias || 0; calibrated = true; single = true;
-  } else {
-    const tbl = settings.weather.sigmaByLeadDays;
-    sigma = tbl[Math.min(fc.lead, tbl.length - 1)];
-  }
-  if (fc.lead === 0 && fc.obsInt !== null) {
-    const late = dir === 'high' ? fc.hr >= 16 : fc.hr >= 9;
-    sigma *= late ? 0.5 : 0.8;
-  }
+  } else sigma = L.sigma * user;
+  // independent model systems that disagree make the day harder; forecasts that keep being revised are less settled
+  if (fc.disagree > 0) sigma = Math.sqrt(sigma * sigma + (0.5 * fc.disagree) ** 2);
+  const pen = fc.rev ? revisionPenalty(fc.rev, sigma) : 0;
+  sigma *= 1 + pen;
   sigma *= settings.weather.sigmaMult ?? 1; // user-tunable forecast caution (Strategies → Weather)
-  return { sigma: Math.max(sigma, 0.45), bias, calibrated, single };
+  return { sigma: Math.max(sigma, 0.45), bias, calibrated, single, learned: L.learned, learnedN: L.n, revPenalty: pen };
 }
 
 export async function predictWeather(m, cls, ctx) {
@@ -180,7 +213,7 @@ export async function predictWeather(m, cls, ctx) {
   }
   const fc = await pending;
   if (!fc) return null;
-  const { sigma, bias, calibrated, single } = weatherSigma(fc, dir, ctx.settings, city.key);
+  const { sigma, bias, calibrated, single, learned, revPenalty } = weatherSigma(fc, dir, ctx.settings, city.key, ctx.fc);
   const fcUse = single ? { ...fc, pts: [{ x: fc.mu, w: 1 }], W: 1 } : fc;
   const p = probRange(intCdf(fcUse, sigma, bias, dir), range);
   // parameter-uncertainty band → standard error
@@ -192,6 +225,6 @@ export async function predictWeather(m, cls, ctx) {
   return {
     family: 'weather', p, se, tradeable,
     note: tradeable ? '' : sc === 'mismatch' ? `This market's rules name a different station than the one we model for ${city.name} — research only` : `Station for ${city.name} not confirmed by this market's rules — research only`,
-    features: { city: city.key, date, dir, lead: fc.lead, ensMean: +fc.mu.toFixed(2), ensSd: +(fc.spread || 0).toFixed(2), sigma: +sigma.toFixed(2), bias, calibrated, obs: fc.obsInt, src: fc.sources.join('+'), station: city.station, stationCheck: sc, lat: city.lat, lon: city.lon },
+    features: { city: city.key, date, dir, lead: fc.lead, hrsToExtreme: +fc.h.toFixed(1), ensMean: +fc.mu.toFixed(2), ensSd: +(fc.spread || 0).toFixed(2), modelGap: +(fc.disagree || 0).toFixed(2), rev6h: +(fc.rev?.d6 || 0).toFixed(2), revPenalty: +(revPenalty || 0).toFixed(3), nowcast: +(fc.nowShift || 0).toFixed(2), sigma: +sigma.toFixed(2), sigmaLearned: !!learned, bias, calibrated, obs: fc.obsInt, src: fc.sources.join('+'), station: city.station, stationCheck: sc, lat: city.lat, lon: city.lon },
   };
 }
