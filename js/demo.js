@@ -464,6 +464,19 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     }
     return { latitude: u.searchParams.get('latitude'), hourly_units: { temperature_2m: '°F' }, hourly };
   }
+  /** NBM / HRRR (Open-Meteo forecast API): one deterministic run near the truth with a per-system offset; HRRR stops after 36 h (nulls) */
+  function hires(url, t) {
+    const u = new URL(url), key = cityAt(+u.searchParams.get('latitude'), +u.searchParams.get('longitude'));
+    const model = u.searchParams.get('models') || 'ncep_nbm_conus';
+    const days = weatherDays(key, t), times = hourlyTimes(days);
+    const off = (hstr(model) % 5) / 10 - 0.2, horizonMs = /hrrr/.test(model) ? 36 * 3600_000 : Infinity;
+    const adj = 0.6 * gauss(rngOf(`hires|${key}|${model}|${Math.floor(t / (15 * MIN))}`)) + off;
+    const vals = days.flatMap((d) => Array.from({ length: 24 }, (_, h) => +curve(h, d.max + adj).toFixed(1)));
+    const tz = CITIES[key].tz, hr = parseInt(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hour12: false }).format(new Date(t)), 10) % 24;
+    const nowIdx = Math.max(0, times.indexOf(`${ymd(new Date(t), tz)}T${String(hr).padStart(2, '0')}:00`));
+    const lastIdx = Number.isFinite(horizonMs) ? nowIdx + horizonMs / 3600_000 : Infinity;
+    return { hourly_units: { temperature_2m: '°F' }, hourly: { time: times, temperature_2m: vals.map((v, i) => (i > lastIdx ? null : v)) } };
+  }
   function nwsPoints(url) { const m = /points\/([-\d.]+),([-\d.]+)/.exec(url); return { properties: { forecastHourly: `https://api.weather.gov/gridpoints/SIM/${cityAt(+m[1], +m[2])}/forecast/hourly` } }; }
   function nwsHourly(url, t) {
     const key = /gridpoints\/SIM\/([A-Z]+)\//.exec(url)[1], days = weatherDays(key, t, 0.4);
@@ -616,6 +629,13 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
       return [200, { result: { data: [[t - 3600_000, 0, 0, 0, c.vol * 100]], continuation: null } }];
     }
     if (u.host === 'api.exchange.coinbase.com') { const r = coinbase(url, t); return r ? [200, r] : [404, { message: 'unknown product' }]; }
+    if (u.host === 'api.open-meteo.com' && u.pathname === '/v1/forecast') return [200, hires(url, t)];
+    // the other BRTI constituent venues quote the same simulated index price to within a basis point
+    if (u.host === 'api.kraken.com' && /Ticker/.test(u.pathname)) { const pair = u.searchParams.get('pair') || '', c = pair === 'XBTUSD' ? 'BTC' : pair.replace(/USD$/, ''); if (!COINS[c]) return [200, { error: ['EQuery:Unknown asset pair'] }]; return [200, { error: [], result: { [pair]: { c: [(spot(c, t) * (1 + 0.00003)).toFixed(2), '0.1'] } } }]; }
+    if (u.host === 'www.bitstamp.net') { const c = /ticker\/([a-z]+)usd/.exec(u.pathname)?.[1]?.toUpperCase(); if (!COINS[c]) return [404, {}]; return [200, { last: (spot(c, t) * (1 - 0.00003)).toFixed(2), timestamp: String(Math.floor(t / 1000)) }]; }
+    if (u.host === 'api.gemini.com') { const c = /pubticker\/([a-z]+)usd/.exec(u.pathname)?.[1]?.toUpperCase(); if (!COINS[c]) return [400, {}]; return [200, { last: (spot(c, t) * (1 + 0.00001)).toFixed(2), volume: { timestamp: t } }]; }
+    if (u.host === 'api.crypto.com') { const c = /([A-Z]+)_USD/.exec(u.searchParams.get('instrument_name') || '')?.[1]; if (!COINS[c]) return [400, { code: 40004 }]; const p = spot(c, t) * (1 + 0.00005); return [200, { code: 0, result: { data: [{ i: `${c}_USD`, a: p.toFixed(2), b: (p - 0.5).toFixed(2), k: (p + 0.5).toFixed(2), t }] } }]; }
+    if (u.host === 'api.exchange.bullish.com') { const c = /markets\/([A-Z]+?)USDC?\/tick/.exec(u.pathname)?.[1]; if (!COINS[c]) return [404, { message: 'market not found' }]; const p = spot(c, t) * (1 - 0.00005); return [200, { last: p.toFixed(4), bestBid: (p - 0.5).toFixed(4), bestAsk: (p + 0.5).toFixed(4), createdAtTimestamp: String(t) }]; }
     return [404, { message: 'demo world: host not simulated: ' + u.host }];
   }
 

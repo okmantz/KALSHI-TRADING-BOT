@@ -114,6 +114,7 @@ export const DEFAULTS = {
   alerts: { webhookUrl: '' }, // Discord / Slack / ntfy.sh / JSON webhook for trade + safety alerts
   weather: {
     ensembleModels: ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps', 'ecmwf_aifs025'],
+    deterministicModels: ['ncep_nbm_conus', 'ncep_hrrr_conus'], // NOAA National Blend of Models + HRRR (US high-resolution; each bias-tracked per city). [] = off
     sigmaByLeadDays: [1.0, 2.0, 2.8, 3.5, 4.2],
     cal: {}, // per-city { bias, sigma } produced by the weather backtest
     allowUnverifiedStations: false,

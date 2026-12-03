@@ -1,5 +1,5 @@
 // models/weather.js — daily high/low temperature markets.
-// Inputs (all free): Open-Meteo multi-model ensembles (GFS, ECMWF IFS, ICON), NWS hourly forecast,
+// Inputs (all free): Open-Meteo multi-model ensembles (GFS, ECMWF IFS/AIFS, ICON), NOAA NBM + HRRR (high-resolution, bias-tracked), NWS hourly forecast,
 // NWS station observations (to lock in "max/min so far" on the day itself).
 // Output: P(settlement integer °F falls inside the market's strike range) using a kernel-smoothed
 // ensemble mixture, optionally replaced by a per-city calibrated Gaussian (from the Backtest tab).
@@ -120,6 +120,29 @@ export async function gatherForecast(city, date, dir, ctx) {
     const bias = fcT ? fcT.biasOf(city.key, model).bias : 0;
     vals.forEach((x) => pts.push({ x: x + bias, w: 1 / vals.length }));
     sources.push(`${model}(${vals.length})`);
+  }
+  // High-resolution deterministic systems (NBM, HRRR): one voter each, weight 1 like NWS, with their own per-city bias learned on settlement.
+  // A system must cover ≥90% of the hours it is asked about AND reach the end of the climate day — HRRR's 18–48 h horizon often stops short
+  // of tomorrow's afternoon, and a "maximum" over a truncated window would be biased low (never used that way).
+  const hires = ctx.settings.weather.deterministicModels || [];
+  if (hires.length && ctx.sources.deterministic) {
+    const det = await Promise.allSettled(hires.map((mm) => ctx.sources.deterministic(city.lat, city.lon, city.tz, mm)));
+    for (const r of det) {
+      if (r.status !== 'fulfilled') continue;
+      const { label, times, members } = r.value;
+      const vals = members[0] || [];
+      const idx = [];
+      for (let i = 0; i < times.length; i++) if (lstOfLocal(times[i], city.tz) === date && (lead > 0 || times[i] >= nowLocal)) idx.push(i);
+      if (!idx.length) continue;
+      const xs = idx.map((i) => vals[i]).filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+      const lastIdx = idx[idx.length - 1];
+      const reachesEnd = vals[lastIdx] !== null && vals[lastIdx] !== undefined && lstOfLocal(times[Math.min(times.length - 1, lastIdx + 1)], city.tz) !== date;
+      if (xs.length < Math.ceil(idx.length * 0.9) || !reachesEnd) continue;
+      const raw = xs.reduce((a, b) => ext(a, b));
+      sysMeans[label] = raw;
+      const bias = fcT ? fcT.biasOf(city.key, label).bias : 0;
+      pts.push({ x: raw + bias, w: 1 }); sources.push(label);
+    }
   }
   let nwsNow = null;
   try {

@@ -1,8 +1,10 @@
 // sources.js — free data sources, all CORS-enabled public endpoints (verified by docs/design, not from this sandbox):
 //   Open-Meteo ensemble + previous-runs APIs   (weather model ensembles, archived forecasts)
+//   Open-Meteo forecast API                    (NOAA National Blend of Models + HRRR: high-resolution US systems, bias-tracked per city)
 //   api.weather.gov (NWS)                      (hourly forecast, station observations — settlement source family)
 //   ESPN public scoreboard JSON                (live scores, clock, pregame odds)
-//   Coinbase Exchange, Kraken, Bitstamp, Gemini (crypto spot: a multi-venue consensus, like the index Kalshi settles on; candles from Coinbase/Kraken)
+//   Coinbase Exchange, Kraken, Bitstamp, Gemini, Crypto.com, Bullish (crypto spot: six of the seven CME CF BRTI constituent exchanges — the
+//                                              index Kalshi settles on — as a median consensus; LMAX Digital has no public API; candles from Coinbase/Kraken)
 //   Deribit public API                         (BTC/ETH implied volatility index — what the options market expects)
 //   The Odds API (optional, needs a free key)  (sportsbook consensus moneylines, de-vigged)
 //   Yahoo Finance chart endpoint               (S&P 500 / Nasdaq / Dow / oil / gold + VIX-type implied-vol indices; runner only — no browser CORS)
@@ -27,6 +29,19 @@ export const ENSEMBLE_ALIASES = {
   ecmwf_ifs025: ['ecmwf_ifs025_ensemble'],
   ecmwf_aifs025: ['ecmwf_aifs025_ensemble'],
 };
+/**
+ * High-resolution US deterministic systems from Open-Meteo's forecast API, each one more independent "voter" for the weather model:
+ *   ncep_nbm_conus  — NOAA National Blend of Models (hourly updates, the statistically calibrated blend NWS forecasters start from)
+ *   ncep_hrrr_conus — HRRR 3 km, hourly updates, 18–48 h horizon (the best same-day system for US highs/lows)
+ * Same alias rule as the ensembles: a rejected name is retried under known aliases; an outage is never mistaken for a wrong name.
+ */
+export const DETERMINISTIC_ALIASES = {
+  ncep_nbm_conus: ['nbm_conus', 'gfs_nbm'],
+  ncep_hrrr_conus: ['gfs_hrrr', 'hrrr_conus'],
+};
+/** short, stable names for the per-city bias tracker and the explanation text */
+export const DETERMINISTIC_LABEL = { ncep_nbm_conus: 'NBM', ncep_hrrr_conus: 'HRRR' };
+
 const isBadName = (e) => /HTTP (400|404|422)\b/.test(String(e?.message || e));
 
 const KRAKEN = { BTC: 'XBTUSD', ETH: 'ETHUSD', SOL: 'SOLUSD', XRP: 'XRPUSD', DOGE: 'XDGUSD', ADA: 'ADAUSD', LINK: 'LINKUSD', AVAX: 'AVAXUSD', LTC: 'LTCUSD', DOT: 'DOTUSD' };
@@ -69,20 +84,20 @@ export class Sources {
 
   // ---------- weather ----------
   /** one Open-Meteo ensemble request for `model`, trying its aliases if (and only if) the API rejects the name — see ENSEMBLE_ALIASES */
-  async ensembleJson(model, buildUrl) {
+  async ensembleJson(model, buildUrl, { health = 'open-meteo-ensemble', aliases = ENSEMBLE_ALIASES, ttlMs = 20 * 60_000 } = {}) {
     this.modelAlias = this.modelAlias || {};
-    const names = [...new Set([this.modelAlias[model] || model, model, ...(ENSEMBLE_ALIASES[model] || [])])];
+    const names = [...new Set([this.modelAlias[model] || model, model, ...(aliases[model] || [])])];
     let lastErr;
     for (let i = 0; i < names.length; i++) {
       try {
-        const j = await this.json('open-meteo-ensemble', buildUrl(names[i]), 20 * 60_000, { quiet: true });
-        this.health['open-meteo-ensemble'] = { ok: true, ms: 0, ts: this.now() };
+        const j = await this.json(health, buildUrl(names[i]), ttlMs, { quiet: true });
+        this.health[health] = { ok: true, ms: 0, ts: this.now() };
         if (names[i] !== model && this.modelAlias[model] !== names[i]) this.modelAlias[model] = names[i];
         return j;
       } catch (e) {
         lastErr = e;
         // an outage, a 5xx or a rate limit is not a wrong name: report it (health table) and stop — never try another name for it
-        if (!isBadName(e) || i === names.length - 1) { this.health['open-meteo-ensemble'] = { ok: false, err: String(e?.message || e), ts: this.now() }; if (!isBadName(e)) throw e; }
+        if (!isBadName(e) || i === names.length - 1) { this.health[health] = { ok: false, err: String(e?.message || e), ts: this.now() }; if (!isBadName(e)) throw e; }
       }
     }
     throw lastErr;
@@ -93,6 +108,21 @@ export class Sources {
     const unitC = /C/.test(j.hourly_units?.temperature_2m || '');
     const members = Object.keys(h).filter((k) => k.startsWith('temperature_2m')).map((k) => h[k].map((v) => (v === null ? null : unitC ? v * 1.8 + 32 : v)));
     return { model, times: h.time || [], members };
+  }
+  /**
+   * One deterministic high-resolution run (NBM / HRRR) as hourly °F on local time — same shape as ensemble() with a single member.
+   * Hours beyond the model's horizon come back as null; the weather model only uses a system that covers the climate-day window it needs.
+   * Refreshed every 15 min (both systems update hourly).
+   */
+  async deterministic(lat, lon, tz, model) {
+    const j = await this.ensembleJson(model, (mm) => `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m&models=${encodeURIComponent(mm)}&forecast_days=3&temperature_unit=fahrenheit&timezone=${encodeURIComponent(tz)}`,
+      { health: 'open-meteo-hires', aliases: DETERMINISTIC_ALIASES, ttlMs: 15 * 60_000 });
+    const h = j.hourly || {};
+    const key = Object.keys(h).find((k) => k === 'temperature_2m') || Object.keys(h).find((k) => k.startsWith('temperature_2m'));
+    if (!key) throw new Error(`${model}: no temperature_2m in the answer`);
+    const unitC = /C/.test(j.hourly_units?.[key] || '');
+    const vals = (h[key] || []).map((v) => (v === null || v === undefined || !Number.isFinite(+v) ? null : unitC ? v * 1.8 + 32 : +v));
+    return { model, label: DETERMINISTIC_LABEL[model] || model, times: h.time || [], members: [vals] };
   }
   /** hourly precipitation (inches) for every ensemble member — same shape as ensemble() */
   async ensemblePrecip(lat, lon, tz, model) {
@@ -299,6 +329,15 @@ export class Sources {
     jobs.push(
       ['bitstamp', false, async () => { const j = await this.json('bitstamp', `https://www.bitstamp.net/api/v2/ticker/${lo}usd/`, 3_000, { quiet: true }); return { price: num(j.last), ts: (num(j.timestamp, 0) * 1000) || t }; }],
       ['gemini', false, async () => { const j = await this.json('gemini', `https://api.gemini.com/v1/pubticker/${lo}usd`, 3_000, { quiet: true }); return { price: num(j.last), ts: num(j.volume?.timestamp, 0) || t }; }],
+      // BRTI constituents added since 2024 (Bullish from Dec 2024, Crypto.com from Mar 2025). Optional voters: a response we cannot read yields no
+      // price (dropped and backed off for 10 min); a price that is wrong is out-voted by the 0.5% median rule below, so neither can block trading.
+      ['cryptocom', false, async () => { const j = await this.json('cryptocom', `https://api.crypto.com/exchange/v1/public/get-tickers?instrument_name=${coin}_USD`, 3_000, { quiet: true }); return parseCryptoCom(j, coin, t); }],
+      ['bullish', false, async () => {
+        let j;
+        try { j = await this.json('bullish', `https://api.exchange.bullish.com/trading-api/v1/markets/${coin}USD/tick`, 3_000, { quiet: true }); }
+        catch { j = await this.json('bullish', `https://api.exchange.bullish.com/trading-api/v1/markets/${coin}USDC/tick`, 3_000, { quiet: true }); } // some coins list only against USDC
+        return parseBullish(j, t);
+      }],
     );
     const live = jobs.filter(([name, core]) => core || (this._down.get(`${name}|${coin}`) || 0) < t);
     const res = await Promise.allSettled(live.map(([, , f]) => f()));
@@ -488,4 +527,24 @@ export function parseRss(xml, source = '') {
     if (title && Number.isFinite(ts)) items.push({ title, link, ts, source });
   }
   return items.sort((a, b) => b.ts - a.ts);
+}
+
+// ---------- venue parsers (exported for tests) ----------
+/** mid of a sane bid/ask if both are present (less noisy than the last trade), else the last trade; NaN if neither is usable */
+function midOrLast(bid, ask, last) {
+  const b = num(bid, NaN), a = num(ask, NaN), l = num(last, NaN);
+  if (Number.isFinite(b) && Number.isFinite(a) && b > 0 && a >= b && (a - b) / a < 0.002) return (a + b) / 2;
+  return Number.isFinite(l) && l > 0 ? l : NaN;
+}
+/** Crypto.com Exchange v1 public/get-tickers: { result: { data: [{ i, b (bid), k (ask), a (last), t (ms) }] } } */
+export function parseCryptoCom(j, coin, now) {
+  const rows = j?.result?.data || [];
+  const r = rows.find((x) => String(x.i || x.instrument_name || '').toUpperCase() === `${coin}_USD`) || rows[0];
+  if (!r) return { price: NaN, ts: now };
+  return { price: midOrLast(r.b, r.k, r.a), ts: num(r.t, 0) || now };
+}
+/** Bullish /v1/markets/{symbol}/tick: { last, bestBid, bestAsk, createdAtTimestamp (ms, string) } */
+export function parseBullish(j, now) {
+  if (!j || typeof j !== 'object') return { price: NaN, ts: now };
+  return { price: midOrLast(j.bestBid, j.bestAsk, j.last ?? j.lastPrice), ts: num(j.createdAtTimestamp, 0) || Date.parse(j.createdAtDatetime || '') || now };
 }

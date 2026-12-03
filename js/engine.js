@@ -822,13 +822,16 @@ export class Engine {
     for (const mdl of this.s.weather.ensembleModels) {
       await run(`Open-Meteo ensemble · ${mdl}`, async () => { const e = await this.sources.ensemble(40.78, -73.97, 'America/New_York', mdl); if (!e.members.length) throw new Error('answered with no ensemble members'); const alias = this.sources.modelAlias?.[mdl]; return `${e.members.length} members${alias ? ` (the API knows it as ${alias})` : ''}`; });
     }
+    for (const mdl of this.s.weather.deterministicModels || []) {
+      await run(`Open-Meteo high-res · ${mdl}`, async () => { const e = await this.sources.deterministic(40.78, -73.97, 'America/New_York', mdl); const n = (e.members[0] || []).filter((v) => v !== null).length; if (!n) throw new Error('answered with no temperatures'); const alias = this.sources.modelAlias?.[mdl]; return `${n} hourly values${alias ? ` (the API knows it as ${alias})` : ''}`; });
+    }
     await run('Open-Meteo previous-runs', async () => `${(await this.sources.previousRunsDaily(40.78, -73.97, 'America/New_York', 7, 1)).length} days`);
     await run('NWS hourly forecast', async () => `${(await this.sources.nwsHourly(40.78, -73.97)).length} periods`);
     await run('NWS observations', async () => `${(await this.sources.nwsObservations('KNYC', 'America/New_York')).length} obs`);
     await run('ESPN scoreboard', async () => `${(await this.sources.espnScoreboard('basketball/nba')).length} NBA games`);
     await run('Deribit implied volatility', async () => { const r = await this.sources.impliedVol('BTC'); if (!r) throw new Error('no usable value'); return `BTC DVOL ${(r.iv * 100).toFixed(0)}%`; });
     if (this.s.sports.oddsApiKey) await run('The Odds API', async () => `${(await this.sources.oddsConsensus('basketball_nba', this.s.sports.oddsApiKey, 1))?.length ?? 0} NBA games with sportsbook consensus`);
-    await run('Coinbase spot', async () => `BTC ${(await this.sources.spot('BTC')).price}`);
+    await run('Crypto spot consensus', async () => { const r = await this.sources.spot('BTC'); return `BTC ${r.price.toFixed(2)} from ${r.n} venue(s): ${r.venues.join(', ')}${r.n > 1 ? ` · spread ${(r.dispersion * 100).toFixed(3)}%` : ''}`; });
     return out;
   }
 
