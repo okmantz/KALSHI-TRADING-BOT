@@ -345,8 +345,15 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
   }
 
   // ------------------------------------------------------------------ simulated trading account
-  const demoExchange = { active: true, trading: true };
-  const acct = { cash: 1000, orders: new Map(), seq: 1, positions: new Map(), costs: new Map() };
+  // failNextOrder: { status, afterMatch } — the next V2 order request fails with `status`; with afterMatch the order IS matched first and only the response is lost (the dangerous case)
+  const demoExchange = { active: true, trading: true, failNextOrder: null };
+  const acct = { cash: 1000, orders: new Map(), seq: 1, fillSeq: 1, positions: new Map(), costs: new Map(), fills: [], deposits: [], withdrawals: [], orderRequests: 0 };
+  const cashMove = (kind, usd) => { // a deposit (+) or withdrawal (−) applied to the balance, as Kalshi lists it
+    acct.cash += kind === 'deposit' ? usd : -usd;
+    const rec = { id: `${kind[0]}${acct.seq++}`, status: 'applied', type: 'ach', amount_cents: Math.round(usd * 100), fee_cents: 0, created_ts: Math.floor(now() / 1000), finalized_ts: Math.floor(now() / 1000) };
+    (kind === 'deposit' ? acct.deposits : acct.withdrawals).push(rec);
+    return rec;
+  };
   const orderJson = (o) => ({
     order_id: o.id, client_order_id: o.cid, ticker: o.ticker, side: o.side, action: o.action, type: 'limit', status: o.status, initial_count: o.count, fill_count: o.filled, remaining_count: o.status === 'resting' ? o.count - o.filled : 0,
     fill_count_fp: o.filled.toFixed(2), remaining_count_fp: (o.status === 'resting' ? o.count - o.filled : 0).toFixed(2), initial_count_fp: o.count.toFixed(2),
@@ -381,6 +388,14 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
   }
   /** V2 (single YES-book) request → our internal buy/sell yes/no order, then back into the V2 response shape */
   function placeOrderV2(b, t) {
+    acct.orderRequests++;
+    const fail = demoExchange.failNextOrder;
+    if (fail) {
+      demoExchange.failNextOrder = null;
+      if (!fail.afterMatch) return [fail.status, { error: { code: 'internal_server_error', message: 'simulated failure before matching' } }];
+      placeOrderV2(b, t); // matched…
+      return [fail.status, { error: { code: 'internal_server_error', message: 'simulated failure after matching (response lost)' } }]; // …but we never hear about it
+    }
     if (!b.ticker || !['bid', 'ask'].includes(b.side) || !(+b.count >= 1) || !(+b.price > 0 && +b.price < 1)) return [400, { error: { message: 'invalid V2 order' } }];
     if (!b.time_in_force || !b.self_trade_prevention_type) return [400, { error: { message: 'time_in_force and self_trade_prevention_type are required' } }];
     const yp = +b.price, n = Math.floor(+b.count);
@@ -390,8 +405,8 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     else if (b.reduce_only && hasYes) { side = 'yes'; action = 'sell'; limit = yp; } else if (b.reduce_only) return [400, { error: { message: 'reduce_only with nothing to reduce' } }]; else { side = 'no'; action = 'buy'; limit = 1 - yp; }
     const [st, body] = placeOrder({ ticker: b.ticker, side, action, count: n, limit, client_order_id: b.client_order_id, post_only: !!b.post_only }, t);
     if (st >= 400) return [st, body];
-    const o = body.order, filled = o.fill_count, px = filled ? (o.taker_fill_cost_dollars + o.maker_fill_cost_dollars) / filled : null;
-    const fee = o.taker_fees_dollars + o.maker_fees_dollars;
+    const o = body.order, filled = o.fill_count, px = filled ? (+o.taker_fill_cost_dollars + +o.maker_fill_cost_dollars) / filled : null;
+    const fee = +o.taker_fees_dollars + +o.maker_fees_dollars;
     const rest = o.status === 'resting' ? n - filled : 0;
     return [201, { order_id: o.order_id, client_order_id: o.client_order_id, fill_count: filled.toFixed(2), remaining_count: rest.toFixed(2), ...(filled ? { average_fill_price: d4(side === 'yes' ? px : 1 - px), average_fee_paid: d4(fee / filled) } : {}), ts_ms: t }];
   }
@@ -403,6 +418,9 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     acct.positions.set(key, had + sgn * n);
     o.filled += n;
     if (taker) { o.takerCost += n * px; o.takerFee += fee; } else { o.makerCost += n * px; o.makerFee += fee; }
+    // the fills ledger: every fill carries BOTH prices (px is the price of the side being traded); outcome_side is the exposure gained (buy yes / sell no → yes)
+    const yesP = o.side === 'yes' ? px : 1 - px, outcome = (o.action === 'buy') === (o.side === 'yes') ? 'yes' : 'no';
+    acct.fills.push({ fill_id: `fill-${acct.fillSeq++}`, order_id: o.id, ticker: o.ticker, outcome_side: outcome, book_side: outcome === 'yes' ? 'bid' : 'ask', yes_price_dollars: d4(yesP), no_price_dollars: d4(1 - yesP), count_fp: n.toFixed(2), fee_cost: d4(fee), is_taker: !!taker, created_time: new Date(now()).toISOString(), ts: Math.floor(now() / 1000) });
   }
   function refreshOrder(o, t) {
     if (o.status !== 'resting') return;
@@ -553,6 +571,9 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
     if (method === 'GET' && p === '/portfolio/balance') return [200, { balance: Math.round(acct.cash * 100), balance_dollars: d4(acct.cash), portfolio_value: 0 }];
     if (method === 'GET' && p === '/exchange/status') return [200, { exchange_active: demoExchange.active, trading_active: demoExchange.trading }];
     if (method === 'GET' && p === '/portfolio/positions') return [200, { market_positions: [...acct.positions].filter(([, v]) => v > 0).map(([k, v]) => { const [tk, sd] = k.split('|'); return { ticker: tk, position_fp: ((sd === 'no' ? -1 : 1) * v).toFixed(2), market_exposure_dollars: d4(acct.costs.get(k) || 0), total_traded_dollars: d4(acct.costs.get(k) || 0), fees_paid_dollars: '0.0000', realized_pnl_dollars: '0.0000' }; }), event_positions: [], cursor: '' }];
+    if (method === 'GET' && p === '/portfolio/fills') return [200, { fills: acct.fills.filter((f) => (!q.order_id || f.order_id === q.order_id) && (!q.ticker || q.ticker.split(',').includes(f.ticker))), cursor: '' }];
+    if (method === 'GET' && p === '/portfolio/deposits') return [200, { deposits: acct.deposits, cursor: '' }];
+    if (method === 'GET' && p === '/portfolio/withdrawals') return [200, { withdrawals: acct.withdrawals, cursor: '' }];
     if (method === 'GET' && p === '/portfolio/orders') return [200, { orders: [...acct.orders.values()].filter((o) => o.status === 'resting').map(orderJson), cursor: '' }];
     if (method === 'GET' && (m = /^\/portfolio\/orders\/([^/]+)$/.exec(p))) {
       const o = acct.orders.get(decodeURIComponent(m[1]));
@@ -608,6 +629,8 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
   return {
     fetchImpl, seed, schedule: DEMO_SCHEDULE,
     account: acct, exchange: demoExchange,
+    /** move money in or out of the simulated account the way a real deposit / withdrawal would show up */
+    deposit: (usd) => cashMove('deposit', usd), withdraw: (usd) => cashMove('withdrawal', usd),
     /** every simulated event open right now (for tests / the UI) */
     events: (t = now()) => activeEvents(t),
     /** look a simulated market up by ticker (settled or open) */

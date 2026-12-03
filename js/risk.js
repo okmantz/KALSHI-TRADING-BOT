@@ -111,7 +111,10 @@ export class RiskManager {
       }
       if (count === 0) { feeBlocked = true; reasons.push('fee rounding eats the edge on an order this small'); }
     }
-    const spend = count > 0 ? (feeFn ? count * cand.price + feeFn(count) : count * cost) : 0;
+    // Last line of defence: whatever the rounding above did, an order must fit in the cash we have and under the absolute dollar cap.
+    const costOf = (n) => (feeFn ? n * cand.price + feeFn(n) : n * cost);
+    while (count > 0 && (costOf(count) > snap.cash + 1e-9 || costOf(count) > r.maxOrderUsd + 1e-9)) count--;
+    const spend = count > 0 ? costOf(count) : 0;
     if (count === 0 || spend < r.minOrderUsd) { if (!feeBlocked) reasons.push(`order below $${r.minOrderUsd} minimum`); count = 0; }
     return { count, stake: count > 0 ? spend : 0, reasons };
   }

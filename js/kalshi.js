@@ -13,10 +13,21 @@ export const ENVS = {
 
 export class KalshiError extends Error {
   constructor(msg, status, body) { super(msg); this.status = status; this.body = body; }
+  /** Kalshi's machine-readable error code (e.g. `insufficient_balance`, `order_already_exists`), '' if none */
+  get code() { const b = this.body; return (b && typeof b === 'object' ? b.error?.code || b.code : '') || ''; }
+  /**
+   * True when we cannot tell whether a WRITE took effect: no response at all (network failure / timeout), HTTP 408, or any 5xx.
+   * Kalshi's order-error guide: "the exchange may have processed the request — don't assume rejection and don't resubmit blindly".
+   */
+  get unknownOutcome() { return !(this.status > 0) || this.status === 408 || this.status >= 500; }
 }
 
+/** every order id we create starts with this, so a stray resting order of ours can be told apart from one the user placed by hand (≤64 chars; letters, digits and - are allowed) */
+export const CID_PREFIX = 'kqe-';
+
 export class KalshiClient {
-  constructor({ env = 'prod', proxy = '', signer = null, fetchImpl = null, rps = 8, orderApi = 'auto' } = {}) {
+  constructor({ env = 'prod', proxy = '', signer = null, fetchImpl = null, rps = 8, orderApi = 'auto', timeoutMs = null } = {}) {
+    this.timeoutMs = timeoutMs; // null = 20 s for reads, 15 s for writes
     this.env = env;
     this.orderApi = orderApi; // 'auto' (V2, fall back to legacy only if V2 does not exist) | 'v2' | 'legacy'
     this.skewMs = null; // our clock minus Kalshi's, learned from the Date header when the host exposes it
@@ -44,25 +55,28 @@ export class KalshiClient {
     const url = this.root + path + (qs ? '?' + qs : '');
     const headers = { Accept: 'application/json' };
     if (body) headers['Content-Type'] = 'application/json';
-    if (auth) {
-      if (!this.signer) throw new KalshiError('Not signed in: add an API key ID and private key in Settings', 401);
-      Object.assign(headers, await this.signer.sign(method, this.basePath + path));
-    }
+    if (auth && !this.signer) throw new KalshiError('Not signed in: add an API key ID and private key in Settings', 401);
     let attempt = 0;
+    const timeoutMs = this.timeoutMs ?? (method === 'GET' ? 20_000 : 15_000); // a hung connection must never freeze the bot; a timed-out WRITE is an "unknown outcome" (see KalshiError)
     while (true) {
       await this._throttle();
+      if (auth) Object.assign(headers, await this.signer.sign(method, this.basePath + path)); // signed per attempt: Kalshi rejects a timestamp more than ~30 s old
       this.stats.requests++;
-      let res;
+      let res, text;
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
       try {
-        res = await this.fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+        res = await this.fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: ctl?.signal });
+        text = await res.text(); // read inside the timer: a stalled body is as bad as a stalled connection
       } catch (e) {
         this.stats.errors++;
         this.stats.lastError = String(e);
+        const why = e?.name === 'AbortError' ? `no answer after ${timeoutMs / 1000}s` : String(e);
         throw new KalshiError(
-          `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' ? ' If this is a browser CORS block, deploy worker/cors-proxy.js and set it as the proxy URL in Settings.' : ' Check this machine\'s internet connection and that outbound HTTPS is allowed.'} (${e})`,
+          `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' ? ' If this is a browser CORS block, deploy worker/cors-proxy.js and set it as the proxy URL in Settings.' : ' Check this machine\'s internet connection and that outbound HTTPS is allowed.'} (${why})`,
           0,
         );
-      }
+      } finally { if (timer) clearTimeout(timer); }
       this.stats.last = Date.now();
       try { const d = Date.parse(res.headers?.get?.('date') || ''); if (Number.isFinite(d)) this.skewMs = Date.now() - d; } catch { /* header not exposed */ }
       if (res.status === 429 && attempt < retries) {
@@ -71,8 +85,9 @@ export class KalshiClient {
         await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra, 20) * 1000 : 800 * attempt * attempt);
         continue;
       }
-      if (res.status >= 500 && attempt < 1) { attempt++; await sleep(600); continue; }
-      const text = await res.text();
+      // Retry a server error ONCE, but only for reads. Re-sending an order (or a cancel) after a 5xx can double-fill it: the first attempt may
+      // already have matched, and Kalshi's duplicate-client-id protection ends as soon as an IOC order closes.
+      if (res.status >= 500 && attempt < 1 && method === 'GET') { attempt++; await sleep(600); continue; }
       let json = null;
       try { json = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
       if (!res.ok) {
@@ -86,10 +101,10 @@ export class KalshiClient {
   }
   get(path, params, opts = {}) { return this.request('GET', path, { params, ...opts }); }
 
-  async *paginate(path, params, key, { maxPages = 10 } = {}) {
+  async *paginate(path, params, key, { maxPages = 10, auth = false } = {}) {
     let cursor = '';
     for (let i = 0; i < maxPages; i++) {
-      const r = await this.get(path, { ...params, cursor: cursor || undefined });
+      const r = await this.get(path, { ...params, cursor: cursor || undefined }, { auth });
       yield r[key] || [];
       cursor = r.cursor;
       if (!cursor) return;
@@ -147,6 +162,20 @@ export class KalshiClient {
   }
   orders(params = { status: 'resting' }) { return this.get('/portfolio/orders', params, { auth: true }); }
   fills(params = {}) { return this.get('/portfolio/fills', params, { auth: true }); }
+  /** every resting order on the account (paged) */
+  restingOrders() { return this.listAll('/portfolio/orders', { status: 'resting', limit: 1000 }, 'orders', { auth: true }); }
+  /**
+   * What an order really did, from the fills ledger: GET /portfolio/fills?order_id=… carries BOTH `yes_price_dollars` and `no_price_dollars`
+   * for every fill, so the price on the side we trade is unambiguous (the order object's cost fields do not say which side they quote).
+   * Returns { count, cost, fees, avg, rows, incomplete } — see aggregateFills.
+   */
+  async orderFills(orderId, side) {
+    const rows = await this.listAll('/portfolio/fills', { order_id: orderId, limit: 1000 }, 'fills', { auth: true, maxPages: 3 });
+    return aggregateFills(rows, side);
+  }
+  /** deposits / withdrawals that have been applied to the balance (amount_cents, status 'applied') — used to keep P&L and drawdown limits free of cash movements */
+  deposits() { return this.listAll('/portfolio/deposits', { limit: 500 }, 'deposits', { auth: true, maxPages: 4 }); }
+  withdrawals() { return this.listAll('/portfolio/withdrawals', { limit: 500 }, 'withdrawals', { auth: true, maxPages: 4 }); }
 
   /**
    * Place a limit order for `count` contracts of `side` ('yes'|'no') at `price` (that side's own price, dollars).
@@ -199,7 +228,7 @@ export class KalshiClient {
   }
 }
 
-const newClientId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `kqe-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+export const newClientId = () => CID_PREFIX + (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 /**
  * Valid prices on a market form a grid (Market.price_ranges = [{start,end,step}] in dollars). Snap to it without ever
@@ -223,8 +252,8 @@ export function normalizeV2Order(r, { side, yesPx, cid }) {
   const filled = num(r.fill_count, 0), remaining = num(r.remaining_count, 0);
   const avgYes = num(r.average_fill_price, NaN);
   const avgPrice = isNum(avgYes) ? (side === 'yes' ? avgYes : 1 - avgYes) : null;
-  const feePer = num(r.average_fee_paid, 0);
-  return { orderId: r.order_id, clientOrderId: r.client_order_id || cid, filled, remaining, avgPrice, fee: feePer * filled, raw: r, api: 'v2', limitYes: yesPx };
+  const feePer = num(r.average_fee_paid, NaN);
+  return { orderId: r.order_id, clientOrderId: r.client_order_id || cid, filled, remaining, avgPrice, fee: isNum(feePer) ? feePer * filled : (filled > 0 ? null : 0), raw: r, api: 'v2', limitYes: yesPx };
 }
 export function normalizeLegacyOrder(o, cid) {
   const f = parseFill(o);
@@ -237,6 +266,24 @@ export function parseFill(o) {
   const cost = num(o.taker_fill_cost_dollars, num(o.taker_fill_cost, 0) / 100) + num(o.maker_fill_cost_dollars, num(o.maker_fill_cost, 0) / 100);
   const fees = num(o.taker_fees_dollars, num(o.taker_fees, 0) / 100) + num(o.maker_fees_dollars, num(o.maker_fees, 0) / 100);
   return { count, cost, fees };
+}
+
+/**
+ * Sum a list of fill records (GET /portfolio/fills) into the count, cost and fees on ONE side of the market. A fill carries the YES and the
+ * NO price, and buying or selling the side we hold trades at that side's own price, so cost = Σ count × (yes|no)_price_dollars.
+ * `incomplete` is true if any fill could not be priced — callers then fall back to the order-creation response.
+ */
+export function aggregateFills(rows, side) {
+  let count = 0, cost = 0, fees = 0, incomplete = false;
+  for (const r of rows || []) {
+    const n = num(r.count_fp, num(r.count, 0));
+    if (!(n > 0)) continue;
+    let p = num(side === 'yes' ? r.yes_price_dollars : r.no_price_dollars, NaN);
+    if (!isNum(p)) { const c = num(side === 'yes' ? r.yes_price : r.no_price, NaN); p = isNum(c) ? c / 100 : NaN; }
+    if (!(p > 0 && p < 1)) { incomplete = true; continue; }
+    count += n; cost += n * p; fees += num(r.fee_cost, 0);
+  }
+  return { count, cost, fees, avg: count > 0 ? cost / count : null, rows: (rows || []).length, incomplete };
 }
 
 /** /portfolio/positions → [{ ticker, side, count, exposure, fees, realized }]  (position_fp > 0 = YES, < 0 = NO) */
@@ -280,8 +327,8 @@ export function normalizeMarket(m) {
   const nask = dollarsFrom(m.no_ask_dollars, centsFrom(m.no_ask));
   const yesBid = isNum(bid) && bid > 0 ? bid : (isNum(nask) && nask < 1 ? 1 - nask : null);
   const yesAsk = isNum(ask) && ask > 0 && ask < 1 ? ask : (isNum(nbid) && nbid > 0 ? 1 - nbid : null);
-  const eventTicker = m.event_ticker || '';
-  const series = m.series_ticker || eventTicker.split('-')[0] || (m.ticker || '').split('-')[0];
+  const eventTicker = String(m.event_ticker ?? '');
+  const series = m.series_ticker || eventTicker.split('-')[0] || String(m.ticker ?? '').split('-')[0];
   const closeMs = Date.parse(m.close_time || m.expiration_time || m.latest_expiration_time || '');
   return {
     ticker: m.ticker,

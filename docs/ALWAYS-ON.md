@@ -58,6 +58,19 @@ npm run bot            # or one of the supervisors below
 
 Health check: `curl localhost:8787/healthz`. Set `KQE_STATUS_TOKEN` to read `/status` (equity, open bets, Turbo state, last scan).
 
+## C. Recommended for real money: a small always-on US server
+GitHub Actions has gaps and Kalshi blocks some regions, so for live trading use a host that never sleeps in the **US**: Fly.io (`deploy/fly.toml`, ~$2-4/mo), any US VPS with Docker, or a home machine that stays on. The runner restarts itself if a scan hangs (watchdog), and your supervisor (Docker `restart: unless-stopped`, pm2, systemd, Fly) brings it straight back.
+
+**Do these, in order, before the first real dollar:**
+1. Create a Kalshi API key with **read + trading scopes only** (never a key that can transfer money). Put it in the host's secrets, not in the repo.
+2. `npm run check:connection` — confirms the signature, balance and clock.
+3. On the **demo** environment: `npm run verify:orders` — places and cancels a 1¢ order end to end (never runs against real money).
+4. Run `KQE_MODE=paper` for at least a week. Open the Research page: a strategy only gets real money after it passes the statistical gate.
+5. Set `KQE_HEARTBEAT_URL` to a free healthchecks.io check so you are told if the bot ever stops — the one thing it cannot report itself.
+6. Then `KQE_MODE=live KQE_ARM_LIVE=I_UNDERSTAND` with a small `KQE_MAX_ORDER_USD`. Watch `/status` → `execution` (fills vs. what the bot expected: slippage, fee model vs. actual) and `cashDrift` (should stay ~$0).
+
+Deposits and withdrawals are detected from Kalshi and do not count as profit or loss, so taking money out can never trip the drawdown kill switch.
+
 ## Safety rails that apply to both
 - Paper first. Live needs the explicit `KQE_ARM_LIVE=I_UNDERSTAND`, a per-order dollar cap, a daily deployment cap, a daily loss limit, a drawdown kill switch (persisted across restarts), a losing-streak pause, and a statistical gate each strategy must pass before it can use real money.
 - `bot.config.json` can never carry credentials or arm live trading (the runner ignores those fields).

@@ -3,10 +3,10 @@
 // signer present, model family passed the statistical gate (or the user placed the order manually),
 // and the order is under the absolute dollar cap. Everything else is paper.
 
-import { walkBook, parseFill } from './kalshi.js';
+import { walkBook, parseFill, CID_PREFIX } from './kalshi.js';
 import { feeDollars } from './fees.js';
 import { rescaleArb } from './arb.js';
-import { num, isNum } from './util.js';
+import { num, isNum, sleep } from './util.js';
 import { buildWhy } from './explain.js';
 
 const uuid = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `kqe-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -28,6 +28,10 @@ export class Executor {
     this.deployed = { day: '', usd: 0 }; // dollars sent to the exchange today (unattended-safety cap)
     this._ex = null;
     this.lastReconcile = null;
+    this._reconciled = false; // true after the first successful account read (drift is only meaningful from then on)
+    this.cashDrift = null; // { at, drift } — what Kalshi's balance differed from the bot's own books by at the last reconcile
+    this.audit = { orders: 0, fromFills: 0, mismatches: 0, modelFee: 0, actualFee: 0, slippageUsd: 0, _warnedAt: 0 }; // execution-quality ledger (see _audit)
+    this.flowRetryMs = 1500;
   }
 
   snapshot() { return this.ledger.snapshot(this.getMarkets()); }
@@ -87,40 +91,95 @@ export class Executor {
       const { res, f } = await this._placeLive({
         ticker: cand.ticker, side: cand.side, action: 'buy', count, price: maker ? cand.price : worst,
         tif: maker ? 'gtc' : 'ioc', postOnly: maker, expiresAtS: maker ? Math.floor(Date.now() / 1000) + 300 : null, ranges: this.getMarkets().get(cand.ticker)?.priceRanges,
+        intended: maker ? cand.price : avg, feeCtx: { role, ...feeMeta },
       });
       this._deployAdd(f.count ? f.cost + f.fees : maker ? count * cand.price : 0);
       if (f.count > 0) {
         this.ledger.buy({ ticker: cand.ticker, side: cand.side, count: f.count, price: f.cost / f.count, fee: f.fees, meta, ts: this.now() });
         this.log('trade', `LIVE BUY ${cand.side.toUpperCase()} ${f.count}/${count} ${cand.ticker} @ ${((f.cost / f.count) * 100).toFixed(1)}¢ fee $${f.fees.toFixed(2)}`);
       } else if (!maker) this.log('info', `LIVE order for ${cand.ticker} did not fill (price moved) — nothing was bought`);
-      if (maker && res.remaining > 0 && res.orderId) { this.liveResting.set(res.orderId, { cand, filled: f.count, meta, ticker: cand.ticker }); this.log('info', `LIVE maker order resting: ${cand.side.toUpperCase()} ${count} ${cand.ticker} @ ${(cand.price * 100).toFixed(0)}¢`); }
+      if (maker && res.remaining > 0 && res.orderId) { this.liveResting.set(res.orderId, { cand, filled: f.count, cost: f.cost, fees: f.fees, meta, ticker: cand.ticker }); this.log('info', `LIVE maker order resting: ${cand.side.toUpperCase()} ${count} ${cand.ticker} @ ${(cand.price * 100).toFixed(0)}¢`); }
       return { ok: true, live: true, order: res.raw, count: f.count, resting: maker && res.remaining > 0 };
     } catch (e) {
-      return this._fail(`exchange error: ${e.message}`);
+      return this._fail(await this._explain(e));
     }
   }
 
+  /** turn an exchange error into a clear reason, and react to the ones that mean the bot's picture of the world is wrong */
+  async _explain(e) {
+    const code = e?.code || '';
+    if (code === 'insufficient_balance') { await this.reconcileLive().catch(() => {}); return 'Kalshi says the account balance cannot cover this order — re-read the account'; }
+    if (code === 'trading_is_paused' || code === 'exchange_is_paused' || code === 'market_inactive') { this._ex = { t: this.now(), v: { ok: false, reason: `Kalshi ${code.replace(/_/g, ' ')}` } }; return `Kalshi ${code.replace(/_/g, ' ')}`; }
+    if (e?.status === 403 && /location|region|restrict|jurisdiction/i.test(String(e.message))) return `Kalshi refused this request because of where the bot is running — host the bot on a US-based server (${e.message})`;
+    return `exchange error: ${e?.message || e}`;
+  }
+
   // ------------------------------------------------------------------ live plumbing
-  /** one place that talks to the exchange. Returns { res, f } where f = authoritative fills { count, cost, fees } */
+  /**
+   * One place that talks to the exchange. Returns { res, f } where f = what the order really did on OUR side of the market:
+   * { count, cost, fees, src }. Source of truth, in order: the fills ledger (explicit YES and NO prices per fill) → the matching
+   * engine's create response → our own limit price (the worst case, only if both look wrong). A fill can never be worse than the limit we sent.
+   */
   async _placeLive(o) {
     const client = this.getClient();
     let res;
     try { res = await client.placeOrder(o); } catch (e) {
-      // A timeout / 5xx means we do NOT know whether the order exists — never guess; re-read the account.
-      if (!(e.status > 0 && e.status < 500)) {
+      // 408, 5xx or no response at all: we do NOT know whether the order exists. Never guess and never re-send — re-read the account first.
+      if (e.unknownOutcome || e.code === 'order_already_exists') {
         this.log('warn', `order outcome unknown (${e.message}) — re-reading your Kalshi account before doing anything else`);
         await this.reconcileLive().catch((er) => this.log('warn', 'reconcile failed: ' + er.message));
       }
       throw e;
     }
-    let f = { count: res.filled, cost: res.filled * (isNum(res.avgPrice) ? res.avgPrice : o.price), fees: res.fee || 0 };
-    if (res.filled > 0 && res.orderId) {
-      try { const g = parseFill(await client.order(res.orderId)); if (g.count > 0 && g.cost / g.count > 0 && g.cost / g.count < 1) f = g; } catch { /* use the create response */ }
+    const buy = o.action === 'buy';
+    const sane = (p) => p > 0 && p < 1 && (buy ? p <= o.price + 1e-6 : p >= o.price - 1e-6); // never worse than the limit we sent
+    let f = null;
+    if (res.filled > 0) {
+      // 1) the fills ledger — every fill carries explicit YES and NO prices, so the price on our side is unambiguous
+      if (res.orderId) {
+        try {
+          const g = await client.orderFills(res.orderId, o.side);
+          if (g.count > 0 && !g.incomplete) {
+            if (Math.abs(g.count - res.filled) < 0.005 && sane(g.avg)) {
+              if (isNum(res.avgPrice) && Math.abs(g.avg - res.avgPrice) > 0.011) { this.audit.mismatches++; this.log('warn', `fill price check: order response said ${(res.avgPrice * 100).toFixed(1)}¢ but the fills ledger says ${(g.avg * 100).toFixed(1)}¢ on ${o.ticker} — using the fills ledger`); }
+              f = { count: g.count, cost: g.cost, fees: g.fees, src: 'fills' };
+            } else { this.audit.mismatches++; this.log('warn', `fill records for order ${String(res.orderId).slice(0, 8)} (${g.count} @ ${((g.avg || 0) * 100).toFixed(1)}¢) do not match the order response (${res.filled}) — not used`); }
+          }
+        } catch { /* fills not readable yet (read lag) or not permitted for this key */ }
+      }
+      // 2) the matching engine's own answer to the order
+      if (!f && isNum(res.avgPrice) && isNum(res.fee) && sane(res.avgPrice)) f = { count: res.filled, cost: res.filled * res.avgPrice, fees: res.fee, src: 'create' };
+      // 3) the order object. Its cost fields do not say which side they quote, so it is only believed if it passes the limit-price check
+      if (!f && res.orderId) {
+        try {
+          const g = parseFill(await client.order(res.orderId));
+          if (g.count > 0 && Math.abs(g.count - res.filled) < 0.005 && sane(g.cost / g.count)) f = { count: g.count, cost: g.cost, fees: g.fees, src: 'order' };
+        } catch { /* try the worst case below */ }
+      }
+      // 4) nothing trustworthy: book the worst case we could have received — our limit price — and the modelled fee (never a zero fee)
+      if (!f) {
+        const fee = isNum(res.fee) ? res.fee : o.feeCtx ? feeDollars({ price: o.price, count: res.filled, ...o.feeCtx }) : 0;
+        this.log('warn', `could not read the fill price of ${res.filled} contract(s) on ${o.ticker} — booking the limit price ${(o.price * 100).toFixed(1)}¢ (the conservative case); the next account check will correct it`);
+        f = { count: res.filled, cost: res.filled * o.price, fees: fee, src: 'limit' };
+      }
     }
-    if (f.count > 0 && !(f.cost / f.count > 0 && f.cost / f.count < 1)) f = { count: f.count, cost: f.count * o.price, fees: f.fees }; // implausible price → fall back to our limit (conservative)
-    this.orderLog.push({ ts: Date.now(), body: { ticker: o.ticker, side: o.side, action: o.action, count: o.count, price: o.price }, status: res.remaining > 0 && o.tif === 'gtc' ? 'resting' : 'done', fill: f, id: res.orderId, api: res.api });
+    if (!f) f = { count: 0, cost: 0, fees: 0, src: 'none' };
+    if (f.count > 0) this._audit(o, f);
+    this.orderLog.push({ ts: Date.now(), body: { ticker: o.ticker, side: o.side, action: o.action, count: o.count, price: o.price }, status: res.remaining > 0 && o.tif === 'gtc' ? 'resting' : 'done', fill: f, id: res.orderId, cid: res.clientOrderId, api: res.api });
     if (this.orderLog.length > 300) this.orderLog.shift();
     return { res, f };
+  }
+
+  /** execution quality: how much we paid versus the price we expected, and how Kalshi's real fees compare with the fee model the sizing uses */
+  _audit(o, f) {
+    const a = this.audit;
+    a.orders++; if (f.src === 'fills') a.fromFills++;
+    if (o.feeCtx) { a.modelFee += feeDollars({ price: f.cost / f.count, count: f.count, ...o.feeCtx }); a.actualFee += f.fees; }
+    if (isNum(o.intended)) a.slippageUsd += o.action === 'buy' ? f.cost - o.intended * f.count : o.intended * f.count - f.cost;
+    if (a.orders >= 10 && a.orders - a._warnedAt >= 50 && a.actualFee > a.modelFee * 1.05 + 0.05) {
+      a._warnedAt = a.orders;
+      this.log('warn', `fees are running above the model: Kalshi charged $${a.actualFee.toFixed(2)} over ${a.orders} orders, the sizing model expected $${a.modelFee.toFixed(2)} — edges are a little more optimistic than they look (check this series' fee type)`);
+    }
   }
 
   /** exchange open? clock sane? — checked (cached) before every live order */
@@ -148,24 +207,81 @@ export class Executor {
   _deployAdd(usd) { this.deployed.usd += usd; }
 
   /**
+   * Deposits and withdrawals are cash movements, not trading results. Read the ones Kalshi has applied to the balance and shift the ledger's
+   * baselines (start, peak, day start) by the same amount, so withdrawing profit can never look like a drawdown — which would trip the
+   * persistent kill switch — and a deposit can never look like a gain. The first read only records what already exists.
+   */
+  async syncCashFlows() {
+    const c = this.getClient(), L = this.ledger;
+    const [dep, wd] = await Promise.all([c.deposits(), c.withdrawals()]);
+    const rows = [
+      ...dep.filter((r) => r.status === 'applied').map((r) => ({ key: `d:${r.id}`, usd: Math.max(0, num(r.amount_cents, 0) - num(r.fee_cents, 0)) / 100, kind: 'deposit' })),
+      ...wd.filter((r) => r.status === 'applied').map((r) => ({ key: `w:${r.id}`, usd: -num(r.amount_cents, 0) / 100, kind: 'withdrawal' })),
+    ];
+    const seen = new Set(L.flowSeen || []);
+    const fresh = [];
+    if (L.flowInit) for (const r of rows) if (!seen.has(r.key) && r.usd) fresh.push(r);
+    for (const r of rows) seen.add(r.key);
+    L.flowInit = true;
+    L.flowSeen = [...seen].slice(-500);
+    let adj = 0;
+    for (const r of fresh) { L.applyFlow(r.usd, this.now()); adj += r.usd; this.log('warn', `${r.kind} of $${Math.abs(r.usd).toFixed(2)} noticed — profit/loss, drawdown and daily-loss limits are adjusted so it does not count as trading`); }
+    return { adj, fresh };
+  }
+
+  /** payouts from markets the bot has settled in the last 45 minutes — Kalshi may not have credited them to the balance yet */
+  _pendingPayouts() {
+    const since = this.now() - 45 * 60_000;
+    let sum = 0;
+    for (const r of this.ledger.closed) if (r.closedAt >= since && String(r.reason).startsWith('settle:') && r.proceeds > 0) sum += r.proceeds;
+    return sum;
+  }
+
+  /**
    * Make our books match Kalshi's: cash from the balance, positions from /portfolio/positions.
    * Positions we do not know about (opened by hand, or by a previous run) are adopted and held to settlement.
+   * Also: cash movements are separated from trading results, the bot's own cash is audited against Kalshi's (a drift means a fill was
+   * booked wrongly), and any resting order of ours that the bot no longer tracks is cancelled.
    */
   async reconcileLive() {
     const c = this.getClient();
     if (!c.signer) return null;
-    const [b, pos] = await Promise.all([c.balance(), c.positionsAll()]);
-    const cash = num(b.balance_dollars, num(b.balance, 0) / 100);
     const L = this.ledger;
-    const out = { cash, portfolioValue: num(b.portfolio_value, 0) / 100, adopted: [], adjusted: [], dropped: [], at: this.now() };
+    let b, pos, flowAdj = 0;
+    for (let i = 0; i < 2; i++) {
+      // flows first, then the balance: anything applied before the balance read is then already in the flows list
+      const fl = await this.syncCashFlows().catch((e) => { if (!this._flowWarned) { this._flowWarned = true; this.log('warn', 'could not read deposits/withdrawals (cash movements will look like profit or loss): ' + e.message); } return null; });
+      if (fl) flowAdj += fl.adj;
+      [b, pos] = await Promise.all([c.balance(), c.positionsAll()]);
+      const now$ = num(b.balance_dollars, num(b.balance, 0) / 100);
+      if (i === 1 || !this._reconciled || Math.abs(now$ - (L.cash + flowAdj)) < 1) break;
+      await sleep(this.flowRetryMs); // a deposit/withdrawal may have landed between the two reads — look once more before believing the difference
+    }
+    let cash = num(b.balance_dollars, num(b.balance, 0) / 100);
+    const out = { cash, portfolioValue: num(b.portfolio_value, 0) / 100, adopted: [], adjusted: [], dropped: [], strays: 0, flows: flowAdj, drift: 0, at: this.now() };
+    // audit: after cash movements, the bot's own books should match Kalshi's balance to the cent
+    if (this._reconciled) {
+      let drift = cash - L.cash;
+      const pending = this._pendingPayouts();
+      if (pending > 0 && drift < -0.02 && drift > -(pending + 0.05)) { cash = L.cash; out.pendingPayout = pending; out.cash = cash; drift = 0; } // our settlement credit has not reached the balance yet — not a loss
+      out.drift = +drift.toFixed(4);
+      const eq = Math.max(cash, L.startBankroll, 0); // a scale for the threshold only — snapshot() would ratchet the peak using the OLD cash, undoing a withdrawal adjustment
+      if (Math.abs(drift) > Math.max(0.5, 0.01 * Math.max(eq, 0))) this.log('warn', `reconciled: Kalshi's cash differs from the bot's books by ${drift >= 0 ? '+' : '−'}$${Math.abs(drift).toFixed(2)} — a fill, fee or settlement may have been booked differently (balance now taken from Kalshi)`);
+    }
+    this.cashDrift = { at: this.now(), drift: out.drift };
     const markets = this.getMarkets();
     const seen = new Set();
+    // A market the bot has just settled (or whose result is already published) can still be listed by Kalshi for a short while. Adopting it
+    // again would pay the same contracts out twice in the bot's books — and the phantom gain would ratchet the peak up and later look like a drawdown.
+    const settling = new Set(L.closed.filter((r) => r.closedAt >= this.now() - 45 * 60_000 && String(r.reason).startsWith('settle:')).map((r) => `${r.ticker}|${r.side}`));
+    out.settling = [];
     for (const p of pos) {
       const key = `${p.ticker}|${p.side}`;
       seen.add(key);
       const mine = L.positions.get(key);
       if (!mine) {
         const m = markets.get(p.ticker);
+        if (settling.has(key) || m?.result === 'yes' || m?.result === 'no') { out.settling.push(key); continue; }
         L.positions.set(key, {
           ticker: p.ticker, side: p.side, count: p.count, cost: p.exposure, fees: p.fees, openedAt: this.now(), event: m?.event || p.ticker.split('-').slice(0, 2).join('-'), category: m?.cls?.category || 'Other',
           family: m?.cls?.family || 'other', title: m?.title || p.ticker, closeMs: m?.closeMs ?? null, mode: 'live', adopted: true,
@@ -185,9 +301,30 @@ export class Executor {
       L.positions.delete(key); out.dropped.push(key);
     }
     L.cash = cash;
+    this._reconciled = true;
     this.lastReconcile = out;
+    out.strays = await this.cancelStrays().catch(() => 0);
     if (out.adopted.length || out.adjusted.length || out.dropped.length) this.log('warn', `reconciled with Kalshi: ${out.adopted.length} adopted, ${out.adjusted.length} resized, ${out.dropped.length} no longer held`);
     return out;
+  }
+
+  /**
+   * Cancel resting orders that carry OUR client-id prefix but that this process is not tracking: left behind by a crash or restart, or by an
+   * order whose outcome we never learned. Orders placed by hand (any other id) are never touched. Only orders older than 20 s, so one being placed right now is safe.
+   */
+  async cancelStrays() {
+    const c = this.getClient();
+    if (!c.signer) return 0;
+    const rows = await c.restingOrders();
+    let n = 0;
+    for (const o of rows) {
+      if (!String(o.client_order_id || '').startsWith(CID_PREFIX) || this.liveResting.has(o.order_id)) continue;
+      const age = this.now() - (Date.parse(o.created_time || '') || 0);
+      if (age < 20_000) continue;
+      try { await c.cancelOrder(o.order_id, o.ticker); n++; } catch (e) { if (e.status !== 404) this.log('warn', `could not cancel stray order ${o.order_id}: ${e.message}`); }
+    }
+    if (n) this.log('warn', `cancelled ${n} resting order(s) the bot had left behind`);
+    return n;
   }
 
   /** close a live position now (IOC sell at the bid, reduce-only so it can never flip us into the other side) */
@@ -202,10 +339,10 @@ export class Executor {
     const gate = await this.liveGate();
     if (!gate.ok) return this._fail(gate.reason);
     try {
-      const { f } = await this._placeLive({ ticker, side, action: 'sell', count: p.count, price: Math.max(0.01, bid - 0.01), tif: 'ioc', reduceOnly: true, ranges: m.priceRanges });
+      const { f } = await this._placeLive({ ticker, side, action: 'sell', count: p.count, price: Math.max(0.01, bid - 0.01), tif: 'ioc', reduceOnly: true, ranges: m.priceRanges, intended: bid, feeCtx: { role: 'taker', ...this.getFeeMeta(m.series) } });
       if (f.count > 0) { this.ledger.sell({ ticker, side, count: f.count, price: f.cost / f.count, fee: f.fees, reason, ts: this.now() }); this.log('trade', `LIVE SELL ${side.toUpperCase()} ${f.count} ${ticker} @ ${((f.cost / f.count) * 100).toFixed(0)}¢`); }
       return { ok: f.count > 0, count: f.count, reason: f.count ? '' : 'no fill (the bid moved)' };
-    } catch (e) { return this._fail(`exchange error: ${e.message}`); }
+    } catch (e) { return this._fail(await this._explain(e)); }
   }
 
   async submitArb(arb) {
@@ -247,7 +384,7 @@ export class Executor {
     const order = [...arb.legs].sort((x, y) => (x.size ?? 0) - (y.size ?? 0));
     for (const l of order) {
       try {
-        const { f } = await this._placeLive({ ticker: l.ticker, side: l.side, action: 'buy', count: arb.n, price: Math.min(0.99, l.price + 0.01), tif: 'ioc', ranges: markets.get(l.ticker)?.priceRanges });
+        const { f } = await this._placeLive({ ticker: l.ticker, side: l.side, action: 'buy', count: arb.n, price: Math.min(0.99, l.price + 0.01), tif: 'ioc', ranges: markets.get(l.ticker)?.priceRanges, intended: l.price, feeCtx: { role: 'taker', ...(l.feeMeta || {}) } });
         this._deployAdd(f.cost + f.fees);
         if (f.count > 0) this.ledger.buy({ ticker: l.ticker, side: l.side, count: f.count, price: f.cost / f.count, fee: f.fees, meta: meta(l) });
         if (f.count < arb.n) { this.log('error', `ARB leg ${l.ticker} filled ${f.count}/${arb.n} — basket is now PARTIAL, review positions`); return { ok: false, reason: 'partial basket', done }; }
@@ -279,12 +416,15 @@ export class Executor {
     for (const [id, st] of [...this.liveResting]) {
       try {
         const o = await client.order(id);
-        const f = parseFill(o);
-        if (f.count > st.filled) {
-          const d = f.count - st.filled;
-          this.ledger.buy({ ticker: st.cand.ticker, side: st.cand.side, count: d, price: f.cost / f.count, fee: f.fees * (d / f.count), meta: st.meta });
-          this.log('trade', `LIVE maker filled ${st.cand.side.toUpperCase()} ${d} ${st.cand.ticker}`);
-          st.filled = f.count;
+        let f = null;
+        try { const g = await client.orderFills(id, st.cand.side); if (!g.incomplete) f = g; } catch { /* fills not readable — fall back to the order object */ }
+        if (!f) f = parseFill(o);
+        if (f.count > st.filled + 1e-9) {
+          const d = f.count - st.filled, dc = Math.max(0, f.cost - (st.cost || 0)), df = Math.max(0, f.fees - (st.fees || 0));
+          const px = dc / d > 0 && dc / d < 1 ? dc / d : st.cand.price; // this slice's own price (earlier partial fills may have been cheaper or dearer)
+          this.ledger.buy({ ticker: st.cand.ticker, side: st.cand.side, count: d, price: px, fee: df, meta: st.meta, ts: this.now() });
+          this.log('trade', `LIVE maker filled ${st.cand.side.toUpperCase()} ${d} ${st.cand.ticker} @ ${(px * 100).toFixed(1)}¢`);
+          st.filled = f.count; st.cost = f.cost; st.fees = f.fees;
         }
         if (o.status !== 'resting') this.liveResting.delete(id);
       } catch (e) { if (e.status === 404) this.liveResting.delete(id); /* else retry next cycle */ }

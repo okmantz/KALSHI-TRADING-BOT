@@ -33,6 +33,7 @@ import { gateStatus, FAMILIES } from './analytics.js';
 import { pMap, sleep, isNum } from './util.js';
 
 const MAX_PREDS = 60000;
+const LADDER = [25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
 const LOG_EVERY_MS = 10 * 60_000;
 
 export class Engine {
@@ -143,6 +144,7 @@ export class Engine {
     const kill = await st.get('kv', 'kill');
     if (kill?.on) this.risk.kill = kill;
     this.famPause = (await st.get('kv', 'famPause')) || {};
+    this._ms = (await st.get('kv', 'milestones')) || {};
     try {
       const cb = await st.get('kv', 'calibBook'); if (cb) this.calib = CalibrationBook.from(cb);
       const ft = await st.get('kv', 'fcTrack'); if (ft) this.fc = new ForecastTracker(ft);
@@ -227,7 +229,7 @@ export class Engine {
         this.logMsg('warn', `closing-window query failed (${e.message}); falling back to status=open`);
         raw = await this.client.openMarkets({ maxPages: this.s.scan.maxPages });
       }
-      const all = raw.map(normalizeMarket).filter((m) => (m.status === 'active' || m.status === 'open') && m.closeMs && m.closeMs > this.now() && m.closeMs < this.now() + H * 3600_000 && (m.bid !== null || m.ask !== null));
+      const all = raw.map(normalizeMarket).filter((m) => (m.status === 'active' || m.status === 'open') && m.marketType !== 'scalar' && m.closeMs && m.closeMs > this.now() && m.closeMs < this.now() + H * 3600_000 && (m.bid !== null || m.ask !== null));
       this.mcache.clear();
       const next = new Map(all.map((m) => [m.ticker, m]));
       for (const [k, v] of this.markets) if (!next.has(k) && (this.ledger.positions.has(`${k}|yes`) || this.ledger.positions.has(`${k}|no`))) next.set(k, v);
@@ -568,6 +570,7 @@ export class Engine {
     this._syncEquity();
     const snap = this.ledger.snapshot(this.markets, t);
     this.ledger.recordEquity(snap.equity, t);
+    this.noteMilestones(snap.equity);
     this.risk.noteTrades(this.ledger.closedTrades(), t);
     if (this.s.mode === 'live') this.shadowRisk.noteTrades(this.ledgers.paper.closedTrades(), t);
     this.risk.checkSystem(snap);
@@ -582,6 +585,22 @@ export class Engine {
     if (t - this._lastCalib > (this.s.calib?.refitMin ?? 60) * 60_000) { this._lastCalib = t; this.refitCalibration(); }
     if (t - this._lastCal > 3600_000) { this._lastCal = t; this.autoCalibrateWeather(); } // background, non-blocking
     await this.persist();
+  }
+
+  /**
+   * The compounding ladder. Tell the owner each time equity first crosses a rung ($50, $100, $250, $500, $1,000 …) so growth is visible
+   * without watching the screen. The first reading only sets the starting rung (no alert for rungs the account already stood above).
+   */
+  noteMilestones(equity) {
+    if (!(equity > 0)) return;
+    const mode = this.s.mode === 'live' ? 'live' : 'paper';
+    const reached = [...LADDER].reverse().find((x) => equity >= x) ?? 0;
+    const prev = this._ms?.[mode];
+    if (prev === undefined) { this._ms = { ...(this._ms || {}), [mode]: reached }; this.store.put('kv', 'milestones', this._ms); return; }
+    if (reached > prev) {
+      this._ms[mode] = reached; this.store.put('kv', 'milestones', this._ms);
+      this.logMsg('info', `MILESTONE: ${mode} equity crossed $${reached.toLocaleString('en-US')} (now $${equity.toFixed(2)})`);
+    }
   }
 
   async resolveAll() {
@@ -765,7 +784,8 @@ export class Engine {
     if (!b) throw new Error('could not read your Kalshi account');
     if (this.ledgers.live.startBankroll === 0) {
       const eq = b.cash + [...this.ledgers.live.positions.values()].reduce((x, p) => x + p.cost, 0);
-      this.ledgers.live = Object.assign(new Ledger({ bankroll: eq, mode: 'live' }), { cash: b.cash, positions: this.ledgers.live.positions });
+      const old = this.ledgers.live; // keep what reconcile just recorded about cash movements, so a deposit made right now is not mistaken for a gain
+      this.ledgers.live = Object.assign(new Ledger({ bankroll: eq, mode: 'live' }), { cash: b.cash, positions: old.positions, flowSeen: old.flowSeen, flowInit: old.flowInit });
       this.executor.ledger = this.ledger;
     }
     this.s.liveArmed = true;

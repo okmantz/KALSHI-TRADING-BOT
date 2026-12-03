@@ -103,6 +103,20 @@ export class Ledger {
     return { equity, cash: this.cash, mtm, peak: this.peak, dayStart: this.day.start, exposure, openCount: this.positions.size };
   }
 
+  /**
+   * A deposit (+) or withdrawal (−) is not profit or loss. Shift every baseline that equity is compared against by the same amount, so a
+   * withdrawal can never look like a drawdown (and trip the persistent kill switch) and a deposit can never look like a gain.
+   * Cash itself is NOT touched here: live mode takes it from the exchange balance, which already includes the movement.
+   */
+  applyFlow(amount, ts = Date.now()) {
+    if (!Number.isFinite(amount) || amount === 0) return;
+    this.startBankroll += amount;
+    this.peak += amount;
+    this.day.start += amount;
+    this.equityHistory = this.equityHistory.map(([t, e]) => [t, +(e + amount).toFixed(4)]);
+    this.flows = [...(this.flows || []), { ts, amount: +amount.toFixed(2) }].slice(-200);
+  }
+
   recordEquity(equity, ts = Date.now()) {
     const last = this.equityHistory[this.equityHistory.length - 1];
     if (!last || ts - last[0] >= 60_000) this.equityHistory.push([ts, +equity.toFixed(4)]);

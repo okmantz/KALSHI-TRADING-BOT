@@ -4,6 +4,7 @@
 //   node cli/run.mjs                      start the bot (reads settings from environment / .env / --config)
 //   node cli/run.mjs --check              connect, test every feed + your Kalshi key, print a report, exit (0 = all good)
 //   node cli/run.mjs --demo [--minutes N] bot vs the simulated exchange, then exit (no account needed)
+//   node cli/run.mjs --verify-orders     (Kalshi DEMO only) place → see → cancel a 1¢ test order with your key, then exit (0 = the whole order path works)
 //   node cli/run.mjs --minutes N          run for N minutes, then stop cleanly (state saved, resting orders cancelled). The GitHub Actions
 //                                         workflow uses this: each run lasts under an hour and the next one picks up from the saved state.
 //
@@ -15,12 +16,16 @@
 //   KQE_ARM_LIVE=I_UNDERSTAND (live only)   KQE_MAX_ORDER_USD=25
 //   KQE_WEBHOOK_URL  (Discord / Slack / ntfy / any JSON webhook)     KQE_ODDS_API_KEY (optional sports consensus)
 //   KQE_STATUS_PORT=8787  KQE_STATUS_TOKEN=<secret>   (health + status page for your phone / uptime monitor)
+//   KQE_HEARTBEAT_URL   a "dead-man's switch" URL (healthchecks.io, Better Stack, Uptime Kuma push…): pinged every 5 min while the bot is healthy, so YOU get
+//                       alerted if the server dies, loses internet or the bot hangs — the one failure the bot cannot report itself
 import fs from 'node:fs';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { Engine } from '../js/engine.js';
 import { DEFAULTS, deepMerge, applyPreset, PRESETS, migrateSettings } from '../js/config.js';
 import { openStore } from '../js/store.js';
 import { Notifier } from '../js/alerts.js';
+import { watchdogLimitMs, isStalled, pingHeartbeat } from '../js/health.js';
 
 try { if (fs.existsSync('.env') && process.loadEnvFile) process.loadEnvFile('.env'); } catch (e) { console.error('Could not read .env:', e.message); process.exit(2); } // KEY=value lines; real environment variables win
 if (process.argv.includes('--demo')) { await import('./demo.mjs'); process.exit(0); }
@@ -72,6 +77,14 @@ if (checkOnly) {
   process.exit(bad ? 1 : 0);
 }
 
+if (process.argv.includes('--verify-orders')) {
+  const steps = await engine.verifyOrderPath(); // refuses anything but the Kalshi demo environment
+  for (const st of steps) console.log(`${st.ok ? '  OK ' : ' FAIL'}  ${st.step} — ${st.detail}`);
+  const bad = steps.filter((x) => !x.ok).length;
+  console.log(bad ? `\n${bad} step(s) failed — do not go live until this passes on the demo environment.` : '\nThe order path works with your key (demo).');
+  process.exit(bad ? 1 : 0);
+}
+
 if (wantLive) {
   if (!engine.signer) { console.error('Live mode needs KALSHI_KEY_ID and KALSHI_PRIVATE_KEY_FILE (or KALSHI_PRIVATE_KEY).'); process.exit(2); }
   if (E.KQE_ARM_LIVE !== 'I_UNDERSTAND') console.log('Live mode selected but KQE_ARM_LIVE=I_UNDERSTAND is not set — running as a read-only observer (no orders will be sent).');
@@ -95,7 +108,9 @@ const status = () => {
     kill: st.kill, pause: st.pause?.until > Date.now() ? st.pause : null, dayHalt: st.dayHalt.on ? st.dayHalt : null,
     lastScan: st.scan.lastFull, markets: st.scan.nMarkets, candidates: engine.cands.length, errors: st.scan.errors,
     niche: Object.fromEntries(Object.entries(st.niche || {}).map(([k, v]) => [k, { status: v.status, mult: +v.mult.toFixed(2) }])),
-    lastReconcile: engine.executor.lastReconcile?.at || null, recent: engine.logs.slice(-15).map((l) => `${new Date(l.ts).toISOString()} ${l.level} ${l.text}`),
+    lastReconcile: engine.executor.lastReconcile?.at || null, cashDrift: engine.executor.cashDrift, milestone: engine._ms?.[s.mode === 'live' ? 'live' : 'paper'] ?? null,
+    execution: { orders: engine.executor.audit.orders, fromFillsLedger: engine.executor.audit.fromFills, mismatches: engine.executor.audit.mismatches, slippageUsd: +engine.executor.audit.slippageUsd.toFixed(2), feeModelUsd: +engine.executor.audit.modelFee.toFixed(2), feeActualUsd: +engine.executor.audit.actualFee.toFixed(2) },
+    recent: engine.logs.slice(-15).map((l) => `${new Date(l.ts).toISOString()} ${l.level} ${l.text}`),
   };
 };
 const port = +(E.KQE_STATUS_PORT || 0), token = E.KQE_STATUS_TOKEN || '';
@@ -104,7 +119,8 @@ if (port) {
   http.createServer((req, res) => {
     const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (req.url === '/healthz') { const o = status(); return send(o.ok ? 200 : 503, { ok: o.ok }); }
-    if (req.url === '/status' && token && req.headers.authorization === `Bearer ${token}`) return send(200, status());
+    const sha = (x) => crypto.createHash('sha256').update(String(x)).digest();
+    if (req.url === '/status' && token && crypto.timingSafeEqual(sha(req.headers.authorization || ''), sha(`Bearer ${token}`))) return send(200, status());
     send(404, { error: 'not found' });
   }).listen(port, E.KQE_STATUS_HOST || '0.0.0.0', () => console.log(`status endpoint on :${port}  (/healthz${token ? ', /status' : ''})`));
 }
@@ -114,6 +130,23 @@ const beat = () => { try { fs.writeFileSync(stateFile + '.heartbeat', JSON.strin
 setInterval(() => { beat(); const o = status(); console.log(`equity=$${o.equity.toFixed(2)} open=${o.open} cands=${o.candidates} niche=${JSON.stringify(o.niche)}`); }, 60_000).unref?.();
 beat();
 setInterval(() => notifier.push('info', `daily summary — equity $${status().equity}, ${status().open} open position(s)`), 24 * 3600_000).unref?.();
+
+// ---- watchdog: a hung scan must never leave a live bot silently dead while the process still looks alive. If nothing has completed for
+// a long time, exit non-zero so the supervisor (Docker / pm2 / systemd / the next Actions run) starts a fresh process. State is saved first.
+const wdLimit = watchdogLimitMs(s);
+setInterval(() => {
+  const st = engine.getState();
+  if (isStalled({ running: engine.running, lastFull: st.scan.lastFull, lastHot: st.scan.lastHot, startedAt, limitMs: wdLimit })) bye(1, `watchdog: no scan has completed for ${Math.round(wdLimit / 60_000)}+ min — restarting`);
+}, 60_000).unref?.();
+
+// ---- dead-man's switch: ping an external monitor while healthy (it alerts YOU when the pings stop)
+const hb = E.KQE_HEARTBEAT_URL;
+if (hb) {
+  const ping = () => pingHeartbeat(hb, status().ok);
+  setInterval(ping, 5 * 60_000).unref?.();
+  setTimeout(ping, 20_000).unref?.();
+  console.log('heartbeat pings enabled (every 5 min while healthy)');
+}
 
 // ---- shutdown / crash handling: persist, cancel resting live orders, exit so the supervisor restarts us
 let closing = false;

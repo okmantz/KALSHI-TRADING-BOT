@@ -57,7 +57,8 @@ export class Notifier {
     engine.on('log', (l) => {
       if (l.level === 'trade') this.push('trade', l.text);
       else if (l.level === 'error') this.push('error', l.text);
-      else if (l.level === 'warn' && /KILL|kill|ARMED|reconciled|unknown|paused|limit|cooling|clock/.test(l.text)) this.push('warn', l.text);
+      else if (l.level === 'warn' && /KILL|kill|ARMED|reconciled|unknown|paused|limit|cooling|clock|deposit|withdrawal|fees are running|stood down|left behind|fill price check|implausible fill/.test(l.text)) this.push('warn', l.text);
+      else if (l.level === 'info' && /^MILESTONE/.test(l.text)) this.push('info', l.text);
     });
     engine.on('update', () => {
       const k = engine.risk.kill.on;
