@@ -130,13 +130,19 @@ export class Engine {
     this.logs.push(e);
     if (this.logs.length > 500) this.logs.shift();
     this.emit('log', e);
+    if (level === 'trade') this._persistSoon(); // every fill / sell / settlement is saved within a moment, not at the next 20 s save
+  }
+  _persistSoon() {
+    if (this._psTimer) return;
+    this._psTimer = setTimeout(() => { this._psTimer = null; this.persist(true).catch(() => {}); }, 250);
+    this._psTimer.unref?.();
   }
 
   _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo ? '' : this.s.proxy, signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8, orderApi: this.s.exec?.orderApi || 'auto' }); }
 
   async init() {
     const st = this.store;
-    for (const mode of ['paper', 'live']) {
+    for (const mode of this._bookModes()) {
       const saved = await st.get('kv', `ledger:${mode}`);
       if (saved) this.ledgers[mode] = Ledger.from(saved);
     }
@@ -721,11 +727,15 @@ export class Engine {
   /** every trade (open, pending, closed) with the data behind it — for the Trades page and exports */
   trades() { return tradeRows(this); }
 
+  /** books that are saved between sessions. The demo's practice "live" book mirrors a simulated exchange that is rebuilt on every
+   * load, so only its paper book is kept (restoring the other would look like phantom positions to the reconcile audit). */
+  _bookModes() { return this.isDemo ? ['paper'] : ['paper', 'live']; }
+
   async persist(force = false) {
     const t = this.now();
     if (!force && t - this._lastPersist < 20_000) return;
     this._lastPersist = t;
-    for (const mode of ['paper', 'live']) await this.store.put('kv', `ledger:${mode}`, JSON.parse(JSON.stringify(this.ledgers[mode])));
+    for (const mode of this._bookModes()) await this.store.put('kv', `ledger:${mode}`, JSON.parse(JSON.stringify(this.ledgers[mode])));
     const kvs = { calibBook: this.calib, fcTrack: this.fc, volBook: this.vol, srcScores: this.srcScores };
     for (const [k, v] of Object.entries(kvs)) { try { await this.store.put('kv', k, JSON.parse(JSON.stringify(v))); } catch { /* best effort */ } }
     await this.store.put('kv', 'stack', this.stack);

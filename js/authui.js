@@ -3,7 +3,7 @@ import { h, icon } from './ui.js';
 import { passwordStrength, validEmail } from './accounts.js';
 import { createSync } from './sync.js';
 
-const SYNC_KEY = 'kqe.syncurl';
+const SYNC_KEY = 'kqe.syncurl', REMEMBER_KEY = 'kqe.remember';
 const lsGet = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 
@@ -18,11 +18,12 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
     function paint() {
       const err = h('div', { class: 'autherr', role: 'alert', 'aria-live': 'polite' });
       const email = h('input', { type: 'email', autocomplete: 'username', placeholder: 'you@example.com', required: true, inputmode: 'email', autocapitalize: 'off', spellcheck: 'false' });
-      const pw = h('input', { type: 'password', autocomplete: mode === 'up' ? 'new-password' : 'current-password', placeholder: mode === 'up' ? 'At least 10 characters' : 'Your password', required: true });
-      const pw2 = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'Repeat password' });
+      const noFix = { autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' }; // a phone must never "fix" a password while it is shown
+      const pw = h('input', { type: 'password', autocomplete: mode === 'up' ? 'new-password' : 'current-password', placeholder: mode === 'up' ? 'At least 10 characters' : 'Your password', required: true, ...noFix });
+      const pw2 = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'Repeat password', ...noFix });
       const meter = h('div', { class: 'meter' }, h('i'), h('i'), h('i'), h('i'));
       const mlabel = h('small', { class: 'mlabel' }, '');
-      let remember = false;
+      let remember = lsGet(REMEMBER_KEY) !== '0'; // stay signed in by default (a refresh or reopening the app should not ask again)
       const syncUrl = h('input', { type: 'url', placeholder: 'https://your-sync.workers.dev', value: lsGet(SYNC_KEY), autocapitalize: 'off', spellcheck: 'false' });
       const eye = h('button', { type: 'button', class: 'eye', 'aria-label': 'Show password', onClick: () => { const show = pw.type === 'password'; pw.type = show ? 'text' : 'password'; if (mode === 'up') pw2.type = pw.type; eye.replaceChildren(icon(show ? 'eyeoff' : 'eye', 18)); } }, icon('eye', 18));
       pw.addEventListener('input', () => {
@@ -43,7 +44,8 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
             const got = await createSync({ url }).pull(email.value, pw.value);
             if (!accounts.list().some((u) => u.email === email.value.trim().toLowerCase())) await accounts.importAccount(got.backup);
           }
-          const session = mode === 'up' ? await accounts.create(email.value, pw.value, { adoptLegacy: hasLegacy }) : await accounts.signIn(email.value, pw.value, { remember });
+          lsSet(REMEMBER_KEY, remember ? '1' : '0');
+          const session = mode === 'up' ? await accounts.create(email.value, pw.value, { adoptLegacy: hasLegacy, remember }) : await accounts.signIn(email.value, pw.value, { remember });
           finish({ session, fresh: mode === 'up' });
         } catch (e) { err.textContent = e.message || String(e); submit.disabled = false; submit.classList.remove('busy'); }
       } },
@@ -51,7 +53,7 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
       h('label', { class: 'f' }, 'Password', h('div', { class: 'pwwrap' }, pw, eye), mode === 'up' ? h('div', { class: 'strength' }, meter, mlabel) : null),
       mode === 'up' ? h('label', { class: 'f' }, 'Confirm password', pw2) : null,
       mode === 'in' && viaSync ? h('label', { class: 'f' }, 'Sync server address', syncUrl) : null,
-      mode === 'in' ? h('label', { class: 'chk' }, h('input', { type: 'checkbox', onChange: (e) => { remember = e.target.checked; } }), 'Keep me signed in on this device') : null,
+      h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: remember, onChange: (e) => { remember = e.target.checked; } }), 'Keep me signed in on this device'),
       err, submit);
 
       const restore = h('label', { class: 'linkbtn' }, 'Restore from a backup file', h('input', { type: 'file', accept: '.json,application/json', hidden: true, onChange: async (ev) => {

@@ -58,7 +58,7 @@ export function createAccounts({ storage = globalThis.localStorage, session = gl
     legacyAdopted: () => read().users.some((u) => u.legacy),
 
     /** first account on a device that already has pre-account data adopts it (legacy namespace '') */
-    async create(email, password, { adoptLegacy = false } = {}) {
+    async create(email, password, { adoptLegacy = false, remember = false } = {}) {
       if (!subtle()) throw new AccountError('Secure storage needs HTTPS (GitHub Pages is) or localhost.', 'nocrypto');
       email = normEmail(email);
       if (!validEmail(email)) throw new AccountError('Enter a valid email address.', 'email');
@@ -70,7 +70,7 @@ export function createAccounts({ storage = globalThis.localStorage, session = gl
       d.users.push(user); write(d);
       storage.setItem(VAULT(user.id), JSON.stringify(await seal(key, {})));
       const sess = api._session(user, key);
-      await api._persistSession(sess, false);
+      await api._persistSession(sess, remember);
       return sess;
     },
 
@@ -79,14 +79,23 @@ export function createAccounts({ storage = globalThis.localStorage, session = gl
       if (Date.now() < lockUntil) throw new AccountError(`Too many attempts. Try again in ${Math.ceil((lockUntil - Date.now()) / 1000)}s.`, 'locked');
       email = normEmail(email);
       const user = read().users.find((u) => u.email === email);
-      const key = user ? await deriveKey(password, unb64(user.salt), user.iter) : null;
-      try {
-        if (!user) throw new Error('no user');
-        const chk = await open(key, user.check);
-        if (chk.ok !== 'kqe-v1') throw new Error('bad');
-      } catch {
+      // The account list is stored in plain sight on this device anyway, so saying "not on this device" leaks nothing — and it is
+      // the most common sign-in problem (accounts live in the browser that created them: another browser, a private tab, the
+      // home-screen app vs Safari, or a different web address each have their own storage).
+      if (!user) {
+        const others = read().users.length;
+        throw new AccountError(others ? 'No account with this email in this browser. Check the spelling, or restore a backup / use your sync server if you created it somewhere else.' : 'No accounts exist in this browser yet. Accounts are stored in the browser that created them — restore a backup, use your sync server, or create the account again.', 'nouser');
+      }
+      // a password manager or phone keyboard can add a stray space; try the exact text first, then the trimmed text
+      const tries = [password, ...(String(password).trim() !== password ? [String(password).trim()] : [])];
+      let key = null;
+      for (const pw of tries) {
+        const k = await deriveKey(pw, unb64(user.salt), user.iter);
+        try { const chk = await open(k, user.check); if (chk.ok === 'kqe-v1') { key = k; break; } } catch { /* wrong password */ }
+      }
+      if (!key) {
         fails++; if (fails >= 3) lockUntil = Date.now() + Math.min(60_000, 2 ** fails * 1000);
-        throw new AccountError('Email or password is incorrect.', 'bad');
+        throw new AccountError('That password is incorrect for this account (passwords are case-sensitive).', 'bad');
       }
       fails = 0;
       const s = api._session(user, key);

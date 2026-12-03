@@ -260,6 +260,10 @@ function deepMerge(base, over) {
 const LS_KEY = 'kqe.settings.v1';
 /** each account (and the guest) keeps its own settings: '' = pre-account data on this device */
 const nsKey = (ns) => (ns ? `${LS_KEY}.${ns}` : LS_KEY);
+/** true when this namespace has settings saved on this device */
+export function hasSavedSettings(ns = '') {
+  try { return typeof localStorage !== 'undefined' && localStorage.getItem(nsKey(ns)) != null; } catch { return false; }
+}
 
 export function loadSettings(ns = '') {
   try {

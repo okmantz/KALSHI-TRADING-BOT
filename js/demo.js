@@ -641,6 +641,16 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
 }
 
 /** settings overrides that make the engine feel lively against the simulated exchange */
+/** settings the simulated exchange needs regardless of what was saved (its fixed scan pace and weather systems) */
+const DEMO_FIXED = ['env', 'mode', 'liveArmed', 'keyId', 'rememberKey', 'proxy', 'scan', 'weather'];
+/** demo settings with the owner's saved choices (bankroll, style, risk, models, auto-trade …) laid back on top, so they survive a refresh */
+export function mergeDemoSettings(base, saved) {
+  const s = demoSettings(base);
+  if (!saved) return s;
+  for (const k of Object.keys(saved)) if (!DEMO_FIXED.includes(k) && k in s) s[k] = structuredClone(saved[k]);
+  s.liveArmed = false;
+  return s;
+}
 export function demoSettings(base) {
   const s = structuredClone(base);
   s.env = 'demo';

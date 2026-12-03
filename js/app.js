@@ -1,6 +1,6 @@
 // app.js — boot, shell, router, mode switch (Demo / Paper / Live). Engine logic lives in engine.js; this file wires the UI.
 import { Engine } from './engine.js';
-import { loadSettings, saveSettings } from './config.js';
+import { loadSettings, saveSettings, hasSavedSettings } from './config.js';
 import { createAccounts } from './accounts.js';
 import { authScreen, logoSvg } from './authui.js';
 import { openWizard } from './connect.js';
@@ -8,7 +8,7 @@ import { Notifier } from './alerts.js';
 import { sourcesPage, guidePage } from './datapages.js';
 import { researchPage } from './researchui.js';
 import { openStore, MemStore } from './store.js';
-import { createDemoWorld, demoSettings } from './demo.js';
+import { createDemoWorld, mergeDemoSettings } from './demo.js';
 import { DEFAULTS } from './config.js';
 import { h, pill, btn, icon, toast, toggle, modal } from './ui.js';
 import { fmtUsd, fmtDur } from './util.js';
@@ -32,6 +32,8 @@ async function boot() {
   document.documentElement.dataset.theme = lsGet(LS.theme) || (matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 
   // ---- who is using this device? an account (encrypted vault + its own data) or a guest (demo / paper only)
+  // ask the browser to keep this site's storage (trades, history, learning) instead of clearing it when space runs low
+  try { navigator.storage?.persist?.().catch(() => {}); } catch { /* unsupported */ }
   const accounts = createAccounts();
   let session = await accounts.restore(), fresh = false;
   let guest = !session && sessionStorage?.getItem(LS.guest) === '1';
@@ -50,30 +52,37 @@ async function boot() {
   const notifier = new Notifier({ url: s.alerts?.webhookUrl || '', name: 'Kalshi Quant' });
   notifier.attach(real);
   const kAuto = 'kqe.autostart.' + (ns || 'main');
-
-  // Demo engine: simulated exchange + feeds, in-memory store, never persisted.
+  const kAutoDemo = kAuto + '.demo';
+  const kMode = LS.mode + '.' + (ns || 'main');
+  // Demo engine: simulated exchange + feeds. Its trades, history, learning and settings are saved in their own per-account
+  // storage (separate from paper/live), so a refresh picks up exactly where it left off.
+  const demoNs = (ns || 'main') + '.demo';
   let demo = null;
   const makeDemo = async () => {
     const world = createDemoWorld({ now: () => Date.now(), seed: 'kqe-live-demo' });
-    const d = new Engine({ settings: demoSettings(DEFAULTS), store: new MemStore(), fetchImpl: world.fetchImpl, now: () => Date.now(), demo: true });
+    const ds = mergeDemoSettings(DEFAULTS, hasSavedSettings(demoNs) ? loadSettings(demoNs) : null);
+    let dstore;
+    try { dstore = await openStore({ ns: demoNs }); } catch { dstore = new MemStore(); }
+    const d = new Engine({ settings: ds, store: dstore, fetchImpl: world.fetchImpl, now: () => Date.now(), demo: true });
     await d.init();
     return d;
   };
+  const saveDemo = () => { if (demo) saveSettings(demo.s, demoNs); };
 
   const A = {
     real, s, store, tab: {}, mode: 'paper', engine: real, accounts, account: session, guest, ns, notifier,
-    save: () => { if (A.engine === real) saveSettings(s, ns); },
+    save: () => { if (A.engine === real) saveSettings(s, ns); else if (A.engine === demo) saveDemo(); },
     nav: (id) => { if ((location.hash || '#home').slice(1) === id) route(); else location.hash = id; }, top: () => renderTop(), focus: null,
     coach: (q) => openCoach(A, typeof q === 'string' ? q : ''),
     coachDo: (g) => coachDo(g),
-    start: () => { A.engine.start(); lsSet(kAuto, A.mode === 'demo' ? '' : '1'); renderTop(); route(); },
-    stop: () => { A.engine.stop(); lsSet(kAuto, ''); renderTop(); route(); },
-    setMode: async (m) => {
+    start: () => { A.engine.start(); lsSet(A.mode === 'demo' ? kAutoDemo : kAuto, '1'); renderTop(); route(); },
+    stop: () => { A.engine.stop(); lsSet(A.mode === 'demo' ? kAutoDemo : kAuto, ''); renderTop(); route(); },
+    setMode: async (m, quiet = false) => {
       if (m === A.mode && A.engine) return;
       A.engine.stop();
       if (m === 'demo') { demo = demo || await makeDemo(); A.engine = demo; }
       else { A.engine = real; s.mode = m === 'live' ? 'live' : 'paper'; if (m !== 'live') s.liveArmed = false; saveSettings(s, ns); real.applySettings(); }
-      A.mode = m; lsSet(LS.mode, m); bind(); route(); toast(m === 'demo' ? 'Demo mode — simulated exchange, no account needed.' : m === 'live' ? 'Live mode selected. Nothing is sent until you arm it in Trade.' : 'Paper mode — real market data, simulated fills.', m === 'live' ? 'bad' : 'good');
+      A.mode = m; lsSet(kMode, m); bind(); route(); if (!quiet) toast(m === 'demo' ? 'Demo mode — simulated exchange, no account needed.' : m === 'live' ? 'Live mode selected. Nothing is sent until you arm it in Trade.' : 'Paper mode — real market data, simulated fills.', m === 'live' ? 'bad' : 'good');
     },
   };
   window.KQE = A;
@@ -159,7 +168,18 @@ async function boot() {
   window.addEventListener('hashchange', route);
   route();
   setInterval(() => renderTop(), 5000);
-  if (lsGet(kAuto) === '1') { real.start(); renderTop(); }
+  // come back exactly as you left it: same mode (Demo / Paper / Live — Live is never re-armed), and running if it was running
+  const lastMode = lsGet(kMode);
+  if (lastMode === 'demo') { await A.setMode('demo', true); if (lsGet(kAutoDemo) === '1') A.start(); }
+  else {
+    if (real.s.mode === 'live' || lastMode === 'live') await A.setMode('live', true);
+    if (lsGet(kAuto) === '1') { real.start(); renderTop(); }
+  }
+  // save everything the moment the page is hidden or closed (the periodic save runs every 20 s; this closes the gap)
+  const flushAll = () => { for (const e of [real, demo]) if (e) e.persist(true).catch(() => {}); saveSettings(s, ns); saveDemo(); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
+  window.addEventListener('pagehide', flushAll);
+  A.ready = true;
 
   const wKey = LS.welcomed + '.' + (ns || 'main');
   if (!lsGet(wKey)) welcome();
