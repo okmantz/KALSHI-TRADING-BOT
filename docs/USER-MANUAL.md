@@ -45,7 +45,9 @@ There is no company server. Your account is a locked vault on this device: your 
 
 - **Forgot your password?** It cannot be recovered. Create a new account and a new Kalshi key (delete the old key on Kalshi).
 - **Another device?** Easiest: deploy `worker/account-sync.js` (a free Cloudflare Worker, two minutes), then Settings → Account → **Sync across devices**. On the new device choose **New device? Sign in from your sync server** and use the same email and password. The server holds only your encrypted vault and a hash of a separate sign-in token — it never sees your password or your Kalshi key. No server? Download the account backup and use "Restore from a backup file" on the new device instead.
-- **Shared computer?** Do not tick "Keep me signed in", and sign out when finished.
+- **What is saved, and where.** Everything — paper and live trades, history, the prediction log the models learn from, settings, and your Demo session — is saved per account in this browser and survives a refresh. The app reopens in the mode you left it in (Demo, Paper or Live; Live is never re-armed automatically). Demo keeps its own separate history: simulated results never count toward the evidence that unlocks live trading.
+- **Can't sign in?** Accounts live in the browser that created them. Another browser, a private tab, the home-screen app versus Safari, or a different web address each have their own storage — the sign-in screen tells you when the email is not in this browser. Use the backup file or the sync server to move an account.
+- **Shared computer?** Untick "Keep me signed in" (it is on by default), and sign out when finished.
 
 ## Connecting your Kalshi account
 
