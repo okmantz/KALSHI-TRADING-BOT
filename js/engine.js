@@ -710,6 +710,8 @@ export class Engine {
       const rz = this.realismFor(fam), rec = this.realism[fam];
       if (rz.paused) { this.niche[fam] = { ...e, status: 'stood-down', why: `Stood down: ${rz.reason}. It sits out until ${new Date(rz.until).toISOString().slice(0, 16)}Z, then restarts at half size.` }; }
       this.niche[fam].effMult = this.niche[fam].mult * (rz.paused ? 0 : Math.min(1, rz.mult)); // shown on the Edge Map: roughly how much of normal size this family gets
+      // the card must not say "sized at 100%" next to a bet size of 0%: say plainly when the settled trades have cut the size
+      if (!rz.paused && this.niche[fam].mult > 0 && rz.mult < 0.5 && rec) this.niche[fam].why += ` Right now only ${Math.round(this.niche[fam].effMult * 100)}% of that is used: its ${rec.n} settled trade${rec.n === 1 ? '' : 's'} earned $${rec.actual.toFixed(2)} against a predicted $${rec.expected.toFixed(2)}, so bets shrink until the results catch up.`;
       if (rec) this.niche[fam].realism = { n: rec.n, rho: rec.rho, z: rec.z };
       if (this.s.models[fam] !== false) { sum += turboEvidence(this.niche[fam]); k++; }
     }
@@ -806,7 +808,10 @@ export class Engine {
       await run('Kalshi positions', async () => `${(await this.client.positionsAll()).length} open position(s) on the account`);
       await run('Computer clock vs Kalshi', async () => { const k = this.client.skewMs; if (k === null) return 'not measurable from this connection (fine)'; if (Math.abs(k) > 25000) throw new Error(`clock is ${Math.round(k / 1000)}s off — fix your computer clock`); return `${(k / 1000).toFixed(1)}s difference`; });
     } else out.push({ name: 'Kalshi signed request (balance)', ok: null, detail: 'no key loaded' });
-    await run('Open-Meteo ensemble', async () => { const e = await this.sources.ensemble(40.78, -73.97, 'America/New_York', this.s.weather.ensembleModels[0]); return `${e.members.length} members`; });
+    // every configured ensemble system is tested on its own: a system whose name the API rejects drops out of the forecast without any other sign
+    for (const mdl of this.s.weather.ensembleModels) {
+      await run(`Open-Meteo ensemble · ${mdl}`, async () => { const e = await this.sources.ensemble(40.78, -73.97, 'America/New_York', mdl); if (!e.members.length) throw new Error('answered with no ensemble members'); const alias = this.sources.modelAlias?.[mdl]; return `${e.members.length} members${alias ? ` (the API knows it as ${alias})` : ''}`; });
+    }
     await run('Open-Meteo previous-runs', async () => `${(await this.sources.previousRunsDaily(40.78, -73.97, 'America/New_York', 7, 1)).length} days`);
     await run('NWS hourly forecast', async () => `${(await this.sources.nwsHourly(40.78, -73.97)).length} periods`);
     await run('NWS observations', async () => `${(await this.sources.nwsObservations('KNYC', 'America/New_York')).length} obs`);

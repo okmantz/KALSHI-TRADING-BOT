@@ -36,7 +36,7 @@ Keep it alive with Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.
 - **Transparency**: every market sheet and the Sources page show the feeds behind a prediction, with links and live health.
 
 ## Tests
-`npm test` (41 + 27 + 26 + 18 + 28 offline tests incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
+`npm test` (173 offline tests across 7 files, run in parallel; `npm run test:serial` for one at a time incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
 
 ## Caveats
 - Kalshi API shapes, fees and order semantics can change; `js/kalshi.js` implements the V2 order endpoint (YES-book bid/ask; the NO-side mapping is inferred from the docs — the practice-account order test exists to confirm it on your key).

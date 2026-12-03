@@ -1,7 +1,8 @@
 # Fly.io — an always-on US host for the runner (Kalshi geo-restricts some regions; keep this in the US).
 # One-time:  fly launch --no-deploy --copy-config   →   fly volumes create kqe_data --size 1 --region iad
-#            fly secrets set KALSHI_KEY_ID=… KALSHI_PRIVATE_KEY="$(cat kalshi.pem)" KQE_ENV=prod KQE_MODE=paper
-#            (paper first!) later: fly secrets set KQE_MODE=live KQE_ARM_LIVE=I_UNDERSTAND
+#            fly secrets set KALSHI_KEY_ID=… KALSHI_PRIVATE_KEY="$(cat kalshi.pem)" KALSHI_ENV=prod KQE_MODE=paper
+#            (paper first! practice money first: KALSHI_ENV=demo) later: fly secrets set KQE_MODE=live KQE_ARM_LIVE=I_UNDERSTAND
+#            Live mode refuses to start unless KALSHI_ENV is set to demo or prod on purpose.
 # Deploy:    fly deploy -c deploy/fly.toml   (run from the repo root; uses the repo Dockerfile)
 # Use API-key scopes read + trading only — never a key that can move money.
 app = "kalshi-quant-engine"

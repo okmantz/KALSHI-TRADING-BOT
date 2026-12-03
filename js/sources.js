@@ -15,6 +15,20 @@
 
 import { num, ymd, lstDate } from './util.js';
 
+/**
+ * Open-Meteo has renamed some ensemble model identifiers over time, and a wrong identifier is an HTTP 400 for that model only — the other
+ * systems keep answering, so the loss would be silent (the forecast just loses a voter). Each configured name is therefore tried first and then
+ * its known aliases; the first one the API accepts is remembered for the rest of the process. Network errors, 429 and 5xx are never
+ * treated as "wrong name" and are never retried under another name.
+ */
+export const ENSEMBLE_ALIASES = {
+  icon_seamless_eps: ['dwd_icon_seamless_eps', 'icon_seamless'],
+  gfs025: ['ncep_gefs025', 'gfs_seamless'],
+  ecmwf_ifs025: ['ecmwf_ifs025_ensemble'],
+  ecmwf_aifs025: ['ecmwf_aifs025_ensemble'],
+};
+const isBadName = (e) => /HTTP (400|404|422)\b/.test(String(e?.message || e));
+
 const KRAKEN = { BTC: 'XBTUSD', ETH: 'ETHUSD', SOL: 'SOLUSD', XRP: 'XRPUSD', DOGE: 'XDGUSD', ADA: 'ADAUSD', LINK: 'LINKUSD', AVAX: 'AVAXUSD', LTC: 'LTCUSD', DOT: 'DOTUSD' };
 
 export class Sources {
@@ -54,9 +68,27 @@ export class Sources {
   }
 
   // ---------- weather ----------
+  /** one Open-Meteo ensemble request for `model`, trying its aliases if (and only if) the API rejects the name — see ENSEMBLE_ALIASES */
+  async ensembleJson(model, buildUrl) {
+    this.modelAlias = this.modelAlias || {};
+    const names = [...new Set([this.modelAlias[model] || model, model, ...(ENSEMBLE_ALIASES[model] || [])])];
+    let lastErr;
+    for (let i = 0; i < names.length; i++) {
+      try {
+        const j = await this.json('open-meteo-ensemble', buildUrl(names[i]), 20 * 60_000, { quiet: true });
+        this.health['open-meteo-ensemble'] = { ok: true, ms: 0, ts: this.now() };
+        if (names[i] !== model && this.modelAlias[model] !== names[i]) this.modelAlias[model] = names[i];
+        return j;
+      } catch (e) {
+        lastErr = e;
+        // an outage, a 5xx or a rate limit is not a wrong name: report it (health table) and stop — never try another name for it
+        if (!isBadName(e) || i === names.length - 1) { this.health['open-meteo-ensemble'] = { ok: false, err: String(e?.message || e), ts: this.now() }; if (!isBadName(e)) throw e; }
+      }
+    }
+    throw lastErr;
+  }
   async ensemble(lat, lon, tz, model) {
-    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=temperature_2m&models=${encodeURIComponent(model)}&forecast_days=4&temperature_unit=fahrenheit&timezone=${encodeURIComponent(tz)}`;
-    const j = await this.json('open-meteo-ensemble', url, 20 * 60_000);
+    const j = await this.ensembleJson(model, (mm) => `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=temperature_2m&models=${encodeURIComponent(mm)}&forecast_days=4&temperature_unit=fahrenheit&timezone=${encodeURIComponent(tz)}`);
     const h = j.hourly || {};
     const unitC = /C/.test(j.hourly_units?.temperature_2m || '');
     const members = Object.keys(h).filter((k) => k.startsWith('temperature_2m')).map((k) => h[k].map((v) => (v === null ? null : unitC ? v * 1.8 + 32 : v)));
@@ -64,8 +96,7 @@ export class Sources {
   }
   /** hourly precipitation (inches) for every ensemble member — same shape as ensemble() */
   async ensemblePrecip(lat, lon, tz, model) {
-    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=precipitation&models=${encodeURIComponent(model)}&forecast_days=4&precipitation_unit=inch&timezone=${encodeURIComponent(tz)}`;
-    const j = await this.json('open-meteo-ensemble', url, 20 * 60_000);
+    const j = await this.ensembleJson(model, (mm) => `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=precipitation&models=${encodeURIComponent(mm)}&forecast_days=4&precipitation_unit=inch&timezone=${encodeURIComponent(tz)}`);
     const h = j.hourly || {};
     const mm = /mm/.test(j.hourly_units?.precipitation || '');
     const members = Object.keys(h).filter((k) => k.startsWith('precipitation')).map((k) => h[k].map((v) => (v === null ? null : mm ? v / 25.4 : v)));
@@ -73,8 +104,7 @@ export class Sources {
   }
   /** hourly snowfall (inches) for every ensemble member — same shape as ensemble() */
   async ensembleSnow(lat, lon, tz, model) {
-    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=snowfall&models=${encodeURIComponent(model)}&forecast_days=4&timezone=${encodeURIComponent(tz)}`;
-    const j = await this.json('open-meteo-ensemble', url, 20 * 60_000);
+    const j = await this.ensembleJson(model, (mm) => `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=snowfall&models=${encodeURIComponent(mm)}&forecast_days=4&timezone=${encodeURIComponent(tz)}`);
     const h = j.hourly || {};
     const cm = !/(inch|in$)/.test(j.hourly_units?.snowfall || 'cm'); // Open-Meteo reports snowfall in cm unless asked otherwise
     const members = Object.keys(h).filter((k) => k.startsWith('snowfall')).map((k) => h[k].map((v) => (v === null ? null : cm ? v / 2.54 : v)));

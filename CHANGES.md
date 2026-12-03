@@ -1,3 +1,16 @@
+# v4.5.0
+
+**Audit round: bugs found by reading every order, data and deploy path, each with a regression test (`tests/engine7.mjs`, 14 tests).**
+- **Wrong exchange by typo**: an unknown `KALSHI_ENV` (e.g. `production`) used to fall through to the real-money host. The runner now refuses it, and live mode refuses to start unless `KALSHI_ENV` is set to `demo` or `prod` on purpose. `deploy/fly.toml` told you to set `KQE_ENV`, which nothing reads; it now says `KALSHI_ENV`. A test checks that every `KQE_*`/`KALSHI_*` name in the deploy files is one the runner reads.
+- **Order endpoint fallback**: the V2 → legacy fallback fired on any 404, including real "market not found" answers. It now falls back only when the route itself is missing (405/501, or a 404 with no error code), and a 410 from the legacy endpoint resets the cached choice.
+- **Sports matching**: a series ticker's date no longer matches a game on a different day; "Texas" no longer matches Texas Tech; the YES side is chosen by the longest team-name match.
+- **Open-Meteo model names**: if a model ID is rejected, the engine tries known aliases and remembers the one that works; Diagnostics now reports each ensemble model separately, so a bad ID shows up as one red line instead of silent weather misses.
+- **Order-blocking crash**: a model whose explanation text hit a missing field could throw inside order placement. The explanation is now wrapped; the order goes through regardless.
+- **Edge Map**: when the realism circuit shrinks a family to under half size, the "why" text says how much of the edge is actually being used.
+- **`npm test` runs the seven test files in parallel** (`tests/all.mjs`, ~4 min on 2 cores instead of ~6+); `npm run test:serial` keeps the old one-after-another behavior.
+
+**What this does NOT claim**: the build sandbox cannot reach Kalshi or the live data feeds. Nothing here changes risk limits or sizing; the demo's per-category results are simulator output, not evidence of live edge.
+
 # v4.4.0
 
 **Order and fill accuracy (what the bot believes it owns = what Kalshi says it owns).** Fills are now read from Kalshi's explicit fills ledger (YES and NO price, fee, count per fill) instead of inferring them from order objects whose cost fields do not say which side they quote; the fallback chain never books a zero fee. A POST that times out or returns 5xx is **never retried** (a retry could double-fill); the outcome is reconciled from the exchange instead, and any resting order of ours (`kqe-` client id) that the bot is not tracking is cancelled, while orders you placed by hand are left alone. Every attempt is signed afresh, and requests time out instead of hanging.

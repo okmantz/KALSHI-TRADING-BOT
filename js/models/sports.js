@@ -5,8 +5,9 @@
 // The parameters are textbook priors, NOT fitted here — the prediction log + model scorecard decide whether
 // they earn the right to trade live.
 
-import { normCdf, normInv, isNum, clamp } from '../util.js';
+import { normCdf, normInv, isNum, clamp, ymd } from '../util.js';
 import { LEAGUES } from '../classify.js';
+import { parseTickerDate } from '../kalshi.js';
 import { ensembleMargin, ensembleSoccer, predictTennis, predictEsports } from './sportsplus.js';
 
 export const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -14,24 +15,39 @@ export const tokens = (t) => [t.loc, t.name, t.displayName, t.short].map(norm).f
 
 function suffix(ticker) { const p = (ticker || '').split('-'); return p[p.length - 1].toUpperCase(); }
 
+/** calendar dates (YYYY-MM-DD) a game can carry in a Kalshi ticker: its UTC, Eastern and Pacific date (the ticker convention is not documented, a late game differs between them) */
+export function gameDays(g) {
+  if (!isNum(g?.start)) return null;
+  return new Set(['UTC', 'America/New_York', 'America/Los_Angeles'].map((tz) => ymd(new Date(g.start), tz)));
+}
+
+/**
+ * The scoreboard only lists today's games, but Kalshi lists every game of a series (the same two teams on consecutive days) as its own market.
+ * Matching on team names alone would price TOMORROW's game with TODAY's score — a finished game would read as a certain winner. The date in the
+ * market's ticker (…-26JUN10NYYBOS-…) must therefore be one of the dates the game can carry; a market with no date in its ticker is not blocked.
+ * Among several games that fit, the most specific team-name match wins ("Texas Tech" beats "Texas"), then a live game, then the closest start.
+ */
 export function matchGame(m, games) {
   const hay = ' ' + norm(`${m.title} ${m.subtitle} ${m.yesSub} ${m.noSub}`) + ' ';
-  const hit = (t) => tokens(t).some((tok) => hay.includes(' ' + tok + ' ') || hay.includes(tok));
-  const cands = games.filter((g) => hit(g.home) && hit(g.away));
+  const best = (t) => Math.max(0, ...tokens(t).filter((tok) => hay.includes(' ' + tok + ' ')).map((tok) => tok.length));
+  const day = parseTickerDate(m.event) || parseTickerDate(m.ticker);
+  const dateOk = (g) => { if (!day) return true; const d = gameDays(g); return !d || d.has(day); };
+  const cands = games.filter((g) => best(g.home) > 0 && best(g.away) > 0 && dateOk(g));
   if (!cands.length) return null;
   const rank = (g) => (g.state === 'in' ? 0 : g.state === 'pre' ? 1 : 2);
-  cands.sort((a, b) => rank(a) - rank(b) || Math.abs(a.start - (m.closeMs || a.start)) - Math.abs(b.start - (m.closeMs || b.start)));
+  const spec = (g) => best(g.home) + best(g.away);
+  cands.sort((a, b) => spec(b) - spec(a) || rank(a) - rank(b) || Math.abs(a.start - (m.closeMs || a.start)) - Math.abs(b.start - (m.closeMs || b.start)));
   return cands[0];
 }
 
 /** which side does YES represent? 'home' | 'away' | 'tie' | null */
 export function yesSide(m, g) {
-  const ys = norm(m.yesSub);
+  const ys = ' ' + norm(m.yesSub) + ' ';
   if (/\b(tie|draw)\b/.test(ys)) return 'tie';
-  const hitH = ys && tokens(g.home).some((t) => ys.includes(t));
-  const hitA = ys && tokens(g.away).some((t) => ys.includes(t));
-  if (hitH && !hitA) return 'home';
-  if (hitA && !hitH) return 'away';
+  const best = (t) => Math.max(0, ...tokens(t).filter((tok) => ys.includes(' ' + tok + ' ')).map((tok) => tok.length));
+  const sh = ys.trim() ? best(g.home) : 0, sa = ys.trim() ? best(g.away) : 0;
+  if (sh > sa) return 'home'; // "Texas Tech" names Texas Tech, not Texas: the longer team-name match wins
+  if (sa > sh) return 'away';
   const sfx = suffix(m.ticker);
   if (sfx === g.home.abbr.toUpperCase()) return 'home';
   if (sfx === g.away.abbr.toUpperCase()) return 'away';

@@ -206,7 +206,7 @@ export class KalshiClient {
         const r = await this.request('POST', '/portfolio/events/orders', { body, auth: true, retries: 0 });
         return normalizeV2Order(r, { side, yesPx: px, cid });
       } catch (e) {
-        if (!(e instanceof KalshiError) || this.orderApi !== 'auto' || ![404, 405, 501].includes(e.status)) throw e;
+        if (!(e instanceof KalshiError) || this.orderApi !== 'auto' || !v2RouteMissing(e)) throw e;
         this._v2 = false; // this host has no V2 orders — use the legacy shape from now on
       }
     }
@@ -214,7 +214,13 @@ export class KalshiClient {
     if (tif === 'gtc') { body.time_in_force = 'good_till_canceled'; if (expiresAtS) body.expiration_ts = Math.floor(expiresAtS); } else body.time_in_force = 'immediate_or_cancel';
     if (postOnly) body.post_only = true;
     if (reduceOnly) body.reduce_only = true;
-    const r = await this.request('POST', '/portfolio/orders', { body, auth: true, retries: 0 });
+    let r;
+    try { r = await this.request('POST', '/portfolio/orders', { body, auth: true, retries: 0 }); } catch (e) {
+      // Kalshi answers the retired endpoint with 410 deprecated_v1_order_endpoint: the V2 path is the right one after all (a host that
+      // wrongly looked "V2-less" must not be stuck on the legacy endpoint for the rest of the session)
+      if (e instanceof KalshiError && e.status === 410 && this.orderApi === 'auto') this._v2 = undefined;
+      throw e;
+    }
     return normalizeLegacyOrder(r.order || r, cid);
   }
   /** back-compat shim: raw legacy-shaped body → normalised result */
@@ -226,6 +232,18 @@ export class KalshiClient {
     if (this.orderApi !== 'legacy' && this._v2 !== false) return this.request('DELETE', `/portfolio/events/orders/${encodeURIComponent(id)}`, { params: ticker ? { market_ticker: ticker } : undefined, auth: true, retries: 0 });
     return this.request('DELETE', `/portfolio/orders/${encodeURIComponent(id)}`, { auth: true, retries: 0 });
   }
+}
+
+/**
+ * Does this error from POST /portfolio/events/orders mean "this host has no such route" (→ legacy endpoint), as opposed to a real answer from
+ * the V2 exchange? A V2 404 usually IS a real answer (`market_not_found`, `order_group_not_found`, `insufficient_shard_balance`, `not_found`):
+ * treating it as a missing route would send every later order to the retired legacy endpoint. Only a 405/501, or a 404 that carries no
+ * Kalshi error code at all (a bare gateway/route 404), counts as "missing".
+ */
+export function v2RouteMissing(e) {
+  if (e?.status === 405 || e?.status === 501) return true;
+  if (e?.status === 404) return !e.code;
+  return false;
 }
 
 export const newClientId = () => CID_PREFIX + (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);

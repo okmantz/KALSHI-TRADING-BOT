@@ -25,6 +25,7 @@ import { Engine } from '../js/engine.js';
 import { DEFAULTS, deepMerge, applyPreset, PRESETS, migrateSettings } from '../js/config.js';
 import { openStore } from '../js/store.js';
 import { Notifier } from '../js/alerts.js';
+import { ENVS } from '../js/kalshi.js';
 import { watchdogLimitMs, isStalled, pingHeartbeat } from '../js/health.js';
 
 try { if (fs.existsSync('.env') && process.loadEnvFile) process.loadEnvFile('.env'); } catch (e) { console.error('Could not read .env:', e.message); process.exit(2); } // KEY=value lines; real environment variables win
@@ -43,7 +44,11 @@ if (cfgFile) {
   catch (e) { console.error(`Could not read ${cfgFile}: ${e.message}`); process.exit(2); }
   for (const k of ['keyId', 'rememberKey', 'liveArmed', 'mode']) s[k] = DEFAULTS[k]; // a config file can never carry credentials, arm live trading, or switch to live (only KQE_MODE can)
 }
-if (E.KALSHI_ENV) s.env = E.KALSHI_ENV;
+if (E.KALSHI_ENV) {
+  // an unknown name used to fall through to the real-money host without a word (KALSHI_ENV=production, KQE_ENV=demo…): refuse instead
+  if (!Object.hasOwn(ENVS, E.KALSHI_ENV)) { console.error(`KALSHI_ENV must be one of: ${Object.keys(ENVS).join(', ')} (got "${E.KALSHI_ENV}"). demo = practice money, prod = real money.`); process.exit(2); }
+  s.env = E.KALSHI_ENV;
+}
 if (E.KALSHI_KEY_ID) s.keyId = E.KALSHI_KEY_ID;
 if (E.KQE_MODE) s.mode = E.KQE_MODE;
 if (E.KQE_BANKROLL) s.paperBankroll = +E.KQE_BANKROLL;
@@ -54,6 +59,7 @@ if (E.KQE_GROWTH) { if (!['auto', 'always', 'off'].includes(E.KQE_GROWTH)) { con
 if (E.KQE_GROWTH_THRESHOLD) s.growth.threshold = Math.max(1, +E.KQE_GROWTH_THRESHOLD || 100);
 if (!['paper', 'live'].includes(s.mode)) { console.error('KQE_MODE must be paper or live'); process.exit(2); }
 const wantLive = s.mode === 'live';
+if (wantLive && !E.KALSHI_ENV) { console.error('Live mode needs KALSHI_ENV set on purpose: demo (practice money) or prod (real money). The default is not assumed for you.'); process.exit(2); }
 s.liveArmed = false; // armed below, only after the account has been read successfully
 
 const store = await openStore({ file: stateFile });

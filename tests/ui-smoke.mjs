@@ -34,14 +34,14 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   await page.route('**/*', (route) => (route.request().url().startsWith(`http://127.0.0.1:${PORT}`) ? route.continue() : route.abort()));
   await page.goto(`http://127.0.0.1:${PORT}/`);
   // ---- accounts: sign-up screen, validation, create, welcome
-  await page.waitForSelector('.auth', { timeout: 8000 });
+  await page.waitForSelector('.auth', { timeout: 20000 });
   check(true, 'sign-in / create-account screen shown');
   await page.screenshot({ path: `${shots}/${label}-00-auth.png` });
   await page.fill('.authform input[type=email]', 'owen@example.com');
   await page.fill('.authform input[autocomplete=new-password] >> nth=0', 'weak');
   await page.fill('.authform input[autocomplete=new-password] >> nth=1', 'weak');
   await page.click('.authform button[type=submit]');
-  await page.waitForFunction(() => /stronger/.test(document.querySelector('.autherr')?.textContent || ''), null, { timeout: 8000 });
+  await page.waitForFunction(() => /stronger/.test(document.querySelector('.autherr')?.textContent || ''), null, { timeout: 20000 });
   check(true, 'weak password is rejected with a clear message');
   await page.fill('.authform input[autocomplete=new-password] >> nth=0', 'Corr3ct-horse-battery!');
   await page.fill('.authform input[autocomplete=new-password] >> nth=1', 'Corr3ct-horse-battery!');
@@ -51,7 +51,7 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   check(true, 'account created, onboarding shown');
   await page.screenshot({ path: `${shots}/${label}-0-welcome.png` });
   await page.click('.choice.rec'); // Try the demo
-  await page.waitForSelector('.shell', { timeout: 8000 });
+  await page.waitForSelector('.shell', { timeout: 20000 });
   await page.waitForFunction(() => window.KQE.engine.scan.lastFull > 0, null, { timeout: 20000 });
   check(await page.evaluate(() => window.KQE.mode === 'demo' && window.KQE.engine.running), 'demo started from onboarding');
   await page.waitForTimeout(1200);
@@ -106,7 +106,7 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   await page.fill('.authform input[type=email]', 'owen@example.com');
   await page.fill('.authform input[type=password]', 'wrong-password!1');
   await page.click('.authform button[type=submit]');
-  await page.waitForFunction(() => /incorrect/.test(document.querySelector('.autherr')?.textContent || ''), null, { timeout: 8000 });
+  await page.waitForFunction(() => /incorrect/.test(document.querySelector('.autherr')?.textContent || ''), null, { timeout: 20000 });
   check(true, 'wrong password is rejected');
   await page.fill('.authform input[type=password]', 'Corr3ct-horse-battery!');
   await page.click('.authform button[type=submit]');

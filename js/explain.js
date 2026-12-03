@@ -48,7 +48,9 @@ export function explain(c) {
 
 /** snapshot stored with each position so exports stay meaningful after the market is gone */
 export function buildWhy(c, { avg, fee, count } = {}) {
-  const ex = explain(c);
+  // the explanation is text for humans: a model that left out a feature must never be able to stop an order (this runs inside Executor.submit)
+  let ex;
+  try { ex = explain(c); } catch { ex = { headline: `${String(c.side || '').toUpperCase()} · ${isNum(c.pSide) ? pct(c.pSide) : '—'} chance to win`, lines: [c.note || 'Model estimate.'] }; }
   return {
     headline: ex.headline, text: ex.lines.join(' '),
     modelWinProb: c.pSide, modelYes: c.p, modelRaw: c.pRaw, marketMid: c.q, bid: c.bid, ask: c.ask,
