@@ -1,3 +1,14 @@
+# v4.6.0
+
+**Nothing resets on refresh any more, and signing back in works.** Bugs behind the report "every refresh wipes my trades, history and learning, and I have trouble logging back in":
+- **Demo mode ran on a throw-away in-memory store** ("never persisted"), and its settings (e.g. a $25 bankroll) were never saved. Demo now has its own saved store and settings **per account** (`<account>.demo`, separate from paper/live, so simulated results never count toward the live gate). Its practice "live" book is not restored, because the simulated exchange behind it is rebuilt on every load.
+- **The app always reopened in Paper mode**: the last mode was written to storage but never read. It now reopens in the mode you left (Live is selected again but never re-armed) and resumes running if it was running — Demo included.
+- **Up to 20 s of trades could be lost** on refresh/close: every fill, sell and settlement is now saved within a moment, and everything is flushed when the page is hidden or closed. The app also asks the browser to keep its storage (`navigator.storage.persist`).
+- **Sign-in**: "Keep me signed in" is now offered on Create account too and is on by default, so reopening the app or a new tab does not ask again. An email that is not in this browser gets its own message (accounts live in the browser that created them — a different browser, private tab, home-screen app or web address has separate storage) instead of "email or password incorrect". Password boxes never auto-capitalise/auto-correct while shown, and a stray trailing space from a keyboard or password manager is tolerated.
+- **Tests**: `tests/engine8.mjs` (12) in `npm test`; `tests/ui-persist.mjs` (headless Chrome: create account → $25 demo trades → refresh → new tab → sign out and back in, same trades/learning/settings) in `npm run ui-test`. 185 unit tests + 31 self-test checks pass on Node 20 and 22.
+
+**What this does NOT claim**: nothing here changes risk limits, sizing or any model. The build sandbox cannot reach Kalshi or the data feeds. Demo results are simulator output (the simulator plants mispricings on purpose so the detector has something to find) and are not evidence of live edge.
+
 # v4.5.0
 
 **Audit round: bugs found by reading every order, data and deploy path, each with a regression test (`tests/engine7.mjs`, 14 tests).**
