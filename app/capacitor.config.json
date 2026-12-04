@@ -1,0 +1,11 @@
+{
+  "appId": "io.github.okmantz.kalshiquant",
+  "appName": "Kalshi Quant",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "android": { "allowMixedContent": false, "backgroundColor": "#07080b" },
+  "plugins": {
+    "CapacitorHttp": { "enabled": true },
+    "SplashScreen": { "launchShowDuration": 0 }
+  }
+}
