@@ -1,6 +1,8 @@
 // tests/mock.mjs — deterministic fake network used by the offline tests and the UI smoke test.
-export function mockWorld() {
-  const now = Date.now();
+/** the mock market is "tomorrow's NYC high"; its edge depends on hours-to-settlement, so every test pins the clock to the same
+ *  time of day (23:00 UTC; the mock was designed around ~1 day to settlement) — otherwise the result changes with the time the test happens to run. Pass `now` to the Engine too. */
+export const mockNow = (t = Date.now()) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 23); };
+export function mockWorld({ now = mockNow() } = {}) {
   const tz = 'America/New_York';
   const fmt = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
   const tomorrow = fmt(new Date(now + 26 * 3600_000));
@@ -41,5 +43,5 @@ export function mockWorld() {
     return { ok: false, status: 404, body: { message: 'not found' } };
   };
   const fetchImpl = async (url) => { const r = respond(url); return { ok: r.ok, status: r.status, text: async () => JSON.stringify(r.body), json: async () => r.body }; };
-  return { fetchImpl, respond, markets, event, calls };
+  return { fetchImpl, respond, markets, event, calls, now, t0: Date.now() };
 }

@@ -1,0 +1,98 @@
+/* app.css — loaded last. Phone-first fixes and finishing: bottom-sheet dialogs that always fit the screen, a compact
+   setup wizard, calmer notices, tidy stat strips, the connection-fix panel, and installed-app (standalone) spacing. */
+
+/* ---------- dialogs: never wider than the screen ---------- */
+html.modal-open, html.modal-open body { overflow: hidden; overscroll-behavior: none; }
+.overlay { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+.modal { min-width: 0; max-width: 100%; max-height: min(88dvh, 900px); overflow: hidden; }
+.modal .mbody { min-width: 0; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.modal .mbody > * { min-width: 0; }
+.modal > header { padding: 18px 22px 10px; } .modal .mbody { padding: 4px 22px 18px; }
+.modal .x { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; }
+.wiz, .wizbody, .wizbody > .stack, .testlist, .tl > div { min-width: 0; }
+.tl small { word-break: break-word; }
+
+/* step counter (phones) — the full stepper stays on wider screens */
+.stepcount { display: none; }
+
+/* ---------- connection-fix panel ---------- */
+.fixpanel { display: flex; flex-direction: column; gap: 12px; }
+.fixhead { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: 16px; background: color-mix(in srgb, var(--warn) 9%, var(--surface2)); border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--line)); }
+.fixhead b { display: block; font-size: 15px; } .fixhead small { display: block; color: var(--muted); font-size: 13px; line-height: 1.5; margin-top: 3px; }
+.fixic { flex: none; width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.fixopt { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 18px; border: 1px solid var(--line2); background: var(--surface2); }
+.fixopt.rec { border-color: color-mix(in srgb, var(--accent) 55%, var(--line2)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent) inset; }
+.fixtitle { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .fixtitle b { font: 500 19px var(--serif); }
+.fixtitle em, details.fixopt summary small { font: 600 10px var(--font); letter-spacing: .12em; text-transform: uppercase; padding: 3px 8px; border-radius: 99px; background: color-mix(in srgb, var(--pos) 16%, transparent); color: var(--pos); font-style: normal; }
+details.fixopt summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+details.fixopt summary::-webkit-details-marker { display: none; }
+details.fixopt summary b { font-size: 14.5px; } details.fixopt summary b::before { content: "+ "; color: var(--accent); } details.fixopt[open] summary b::before { content: "− "; }
+details.fixopt summary small { background: var(--surface3); color: var(--muted); letter-spacing: .04em; text-transform: none; font-size: 11.5px; }
+.relayrow { display: flex; gap: 8px; } .relayrow input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; }
+.hint.pos { color: var(--pos); } .hint.neg { color: var(--neg); }
+a.btn { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; }
+
+/* ---------- home: balance strip ---------- */
+.heromini { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.heromini > div { padding: 10px 12px; border-radius: 14px; background: color-mix(in srgb, var(--bg2) 55%, transparent); border: 1px solid var(--line); min-width: 0; }
+.heromini small { display: block; font: 600 10px var(--font); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+.heromini b { display: block; font-size: 15.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- notices ---------- */
+.toast { cursor: pointer; font-size: 13.5px; line-height: 1.45; padding: 11px 14px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); background: color-mix(in srgb, var(--surface3) 92%, transparent); }
+.toast.good { border-color: color-mix(in srgb, var(--pos) 45%, transparent); } .toast.bad { border-color: color-mix(in srgb, var(--neg) 50%, transparent); } .toast.warn { border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+
+/* ---------- side footer ---------- */
+.sidefoot .plat { display: block; margin-bottom: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* ---------- touch targets ---------- */
+@media (pointer: coarse) {
+  .btn { min-height: 44px; } .btn.sm { min-height: 40px; }
+  input, select, textarea { font-size: 16px; } /* below 16px phones zoom the page when a field is focused */
+}
+
+/* ---------- phones ---------- */
+@media (max-width: 640px) {
+  .overlay { display: flex; align-items: flex-end; justify-content: center; padding: 0; }
+  .modal, .modal.wide { width: 100%; max-width: 100vw; max-height: calc(100dvh - 12px); border-radius: 22px 22px 0 0; border-bottom: 0; }
+  .modal::before { content: ""; align-self: center; width: 38px; height: 4px; border-radius: 4px; background: var(--line2); margin-top: 8px; flex: none; }
+  .modal > header { padding: 10px 16px 6px; } .modal > header h3 { font-size: 19px; }
+  .modal .mbody { padding: 2px 16px calc(14px + var(--safe-b)); gap: 12px; }
+  .modal > footer { padding: 12px 16px calc(12px + var(--safe-b)); }
+
+  .wiz { gap: 14px; }
+  .stepper { gap: 4px; } .stepper li { min-width: 0; gap: 0; } .stepper li span, .stepper li b { display: none; }
+  .stepcount { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: var(--faint); letter-spacing: .04em; margin-top: -6px; }
+  .stepcount b { color: var(--text); font-size: 13px; letter-spacing: 0; }
+  .wizbody h2 { font-size: 23px; line-height: 1.15; } .wizbody .muted { font-size: 14px; }
+  .wizbody .grid.g2 { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .optcard { padding: 14px 16px; border-radius: 16px; } .optcard .ic { width: 36px; height: 36px; } .optcard b { font-size: 17px; padding-right: 26px; }
+  .tl { padding: 10px 12px; gap: 10px; } .tl b { font-size: 14px; }
+  .wizfoot { position: sticky; bottom: calc(-14px - var(--safe-b)); margin: 4px -16px calc(-14px - var(--safe-b)); padding: 12px 16px calc(12px + var(--safe-b)); background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); z-index: 2; flex-wrap: wrap; }
+  .wizfoot > .rowx { flex: 1; justify-content: flex-end; flex-wrap: nowrap; gap: 6px; }
+  .wizfoot .btn { padding-inline: 14px; } .wizfoot .btn.primary { flex: 1 1 auto; max-width: 220px; }
+  .dropzone { padding: 14px; }
+  .relayrow { flex-direction: column; } .relayrow .btn { width: 100%; }
+  .fixopt .rowx .btn.primary { flex: 1; justify-content: center; }
+
+  .heromini b { font-size: 14.5px; } .heromini > div { padding: 9px 10px; }
+  .top { padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
+  .banner { font-size: 12px; line-height: 1.4; }
+  #toasts { bottom: calc(96px + var(--safe-b)); left: 12px; right: 12px; gap: 6px; }
+  .conncard .rowx .btn, .acctactions .btn { flex: 1 1 calc(50% - 10px); justify-content: center; }
+}
+@media (max-width: 360px) { .heromini { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .heromini > div:last-child { grid-column: 1 / -1; } }
+
+/* ---------- installed app (home screen / Android app) ---------- */
+@media (display-mode: standalone) { .top { padding-top: calc(12px + env(safe-area-inset-top, 0px)); } }
+
+/* collapsed test results under the connection-fix panel */
+details.testdetails { border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; background: var(--surface2); }
+details.testdetails > summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; }
+details.testdetails[open] > summary { margin-bottom: 10px; }
+
+/* account / connection cards: icon beside the text on every screen width */
+.cc-head { flex-wrap: nowrap; align-items: center; } .cc-head > div { flex: 1; min-width: 0; } .cc-head > .sp { display: none; }
+.cc-head b { overflow-wrap: anywhere; } .cc-head .pill { flex: none; }
+@media (max-width: 640px) { .cc-head b { font-size: 17px; } .cc-ic { width: 42px; height: 42px; } }
+@media (max-width: 640px) { .cc-head .pill { display: none; } }

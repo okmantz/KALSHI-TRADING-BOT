@@ -10,6 +10,7 @@ catch { try { chromium = (await import('playwright')).chromium; } catch { consol
 const chromePath = process.env.CHROME_PATH || ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);
 const ROOT = new URL('..', import.meta.url).pathname, PORT = 8111;
 const srv = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1'], { cwd: ROOT, stdio: 'ignore' });
+process.on('exit', () => { try { srv.kill(); } catch { /* already gone */ } }); // a failed run must not leave a server holding the port (the next run would test stale files)
 await new Promise((r) => setTimeout(r, 800));
 let b;
 try { b = await chromium.launch({ ...(chromePath ? { executablePath: chromePath } : {}), args: ['--no-sandbox'] }); }

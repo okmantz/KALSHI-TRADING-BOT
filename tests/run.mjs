@@ -303,7 +303,7 @@ test('sweepReplay refuses small samples', () => { assert.ok(sweepReplay([], sett
 test('end-to-end (mocked network): scan → weather model → edge → size → paper trade → settle → log', async () => {
   const w = mockWorld();
   const s = settings(); s.autoTrade = true; s.edge.minEdge = 0.04; s.edge.minWinProb = 0; s.learn.enabled = false; s.exec.confirmScans = 1; // pipeline mechanics; filters, learning and the two-look confirmation have their own tests
-  const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: w.fetchImpl });
+  const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: w.fetchImpl, now: () => w.now + (Date.now() - w.t0) });
   eng.client.minGap = 0;
   await eng.init(); eng.running = true;
   await eng.scanFull();
@@ -331,7 +331,7 @@ test('end-to-end (mocked network): scan → weather model → edge → size → 
 test('end-to-end: live mode refuses to send orders unless armed + gate passed', async () => {
   const w = mockWorld();
   const s = settings(); s.mode = 'live'; s.autoTrade = true;
-  const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: w.fetchImpl });
+  const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: w.fetchImpl, now: () => w.now + (Date.now() - w.t0) });
   eng.client.minGap = 0; await eng.init(); eng.running = true;
   eng.ledgers.live = new Ledger({ bankroll: 1000, mode: 'live' }); eng.executor.ledger = eng.ledger;
   await eng.scanFull();

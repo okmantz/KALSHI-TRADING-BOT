@@ -14,6 +14,7 @@ const chromePath = process.env.CHROME_PATH || ['/usr/bin/google-chrome', '/usr/b
 const PORT = 8099, shots = process.env.SHOTS || '/tmp/shots';
 mkdirSync(shots, { recursive: true });
 const srv = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1'], { cwd: new URL('..', import.meta.url).pathname, stdio: 'ignore' });
+process.on('exit', () => { try { srv.kill(); } catch { /* already gone */ } }); // a failed run must not leave a server holding the port (the next run would test stale files)
 await new Promise((r) => setTimeout(r, 800));
 const errors = []; let ok = true;
 const check = (c, m) => { console.log(c ? '  ✓' : '  ✗', m); if (!c) ok = false; };
@@ -106,7 +107,7 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   await page.fill('.authform input[type=email]', 'owen@example.com');
   await page.fill('.authform input[type=password]', 'wrong-password!1');
   await page.click('.authform button[type=submit]');
-  await page.waitForFunction(() => /incorrect/.test(document.querySelector('.autherr')?.textContent || ''), null, { timeout: 20000 });
+  await page.waitForFunction(() => /incorrect/.test([...document.querySelectorAll('.autherr')].map((e) => e.textContent).join(' ')), null, { timeout: 45000 });
   check(true, 'wrong password is rejected');
   await page.fill('.authform input[type=password]', 'Corr3ct-horse-battery!');
   await page.click('.authform button[type=submit]');

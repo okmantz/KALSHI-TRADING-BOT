@@ -8,19 +8,20 @@
 2. [Quick start (10 minutes)](#quick-start-10-minutes)
 3. [Your account](#your-account)
 4. [Connecting your Kalshi account](#connecting-your-kalshi-account)
-5. [Safe, Balanced and Active](#safe-balanced-and-active)
-6. [Small-account Turbo ($100 or less)](#smallaccount-turbo-100-or-less)
-7. [How the bot checks its own work](#how-the-bot-checks-its-own-work)
-8. [What the bot trades](#what-the-bot-trades)
-9. [How the bot decides](#how-the-bot-decides)
-10. [How the bot keeps its probabilities honest](#how-the-bot-keeps-its-probabilities-honest)
-11. [The Research page](#the-research-page)
-12. [Going live, safely](#going-live-safely)
-13. [Running 24/7 while you are away](#running-247-while-you-are-away)
-14. [Reading the screens](#reading-the-screens)
-15. [Troubleshooting](#troubleshooting)
-16. [Glossary](#glossary)
-17. [Honest limits](#honest-limits)
+5. [The Android app (live trading from your phone)](#the-android-app-live-trading-from-your-phone)
+6. [Safe, Balanced and Active](#safe-balanced-and-active)
+7. [Small-account Turbo ($100 or less)](#smallaccount-turbo-100-or-less)
+8. [How the bot checks its own work](#how-the-bot-checks-its-own-work)
+9. [What the bot trades](#what-the-bot-trades)
+10. [How the bot decides](#how-the-bot-decides)
+11. [How the bot keeps its probabilities honest](#how-the-bot-keeps-its-probabilities-honest)
+12. [The Research page](#the-research-page)
+13. [Going live, safely](#going-live-safely)
+14. [Running 24/7 while you are away](#running-247-while-you-are-away)
+15. [Reading the screens](#reading-the-screens)
+16. [Troubleshooting](#troubleshooting)
+17. [Glossary](#glossary)
+18. [Honest limits](#honest-limits)
 
 ## What this app is
 
@@ -34,10 +35,11 @@ It runs three ways: **Demo** (a simulated exchange, no account needed), **Paper*
 
 1. **Try the demo.** On the first screen choose "Explore without an account" → "Try the demo". Press Start and watch it find and take simulated trades.
 2. **Create your account.** Email + password. Everything is stored encrypted on your device.
-3. **Connect Kalshi.** Settings → Account → Connect Kalshi. Start with a **practice** account (Kalshi Demo) — the wizard walks you through every click.
-4. **Pick a style.** Safe, Balanced or Active (see below). Balanced is a good start.
-5. **Run in Paper mode for a while.** Let it collect results. The Strategies and Sources pages show how accurate each model has been.
-6. **Go live only when you are ready.** Practice money first, then real money with a small per-order cap.
+3. **Install the Android app** for live trading (Settings → Get the Android app). The website does demo and paper; only the app can send orders to Kalshi without extra setup.
+4. **Connect Kalshi.** Settings → Account → Connect Kalshi. Start with a **practice** account (Kalshi Demo) — the wizard walks you through every click.
+5. **Pick a style.** Safe, Balanced or Active (see below). Balanced is a good start.
+6. **Run in Paper mode for a while.** Let it collect results. The Strategies and Sources pages show how accurate each model has been.
+7. **Go live only when you are ready.** Practice money first, then real money with a small per-order cap.
 
 ## Your account
 
@@ -60,6 +62,19 @@ The bot talks to Kalshi with an **API key**: a Key ID plus a private key file (.
 5. The wizard tests the connection (your balance, open positions, clock). On practice accounts it can also send and cancel a 1¢ test order so you see ordering really works.
 
 > **Tip:** Always start on the practice account. If the test order succeeds there, the same code path places real orders on a real account.
+
+## The Android app (live trading from your phone)
+
+Kalshi answers public prices to any web page, but it does **not** accept signed requests (balance, positions, orders) from a web page — the browser blocks them before they leave your phone. That is why, on the website, the connection test shows prices working but "Signed requests … blocked". Your key is fine. The **Android app** sends requests through the phone itself, so it connects with just your API key: no relay, no other account.
+
+1. Open the website on your phone → Settings → Account & Kalshi → **Get the Android app** (or the wizard's **Download the app** button). It downloads `KalshiQuant.apk` from your own repo's Releases page — GitHub builds it automatically each time you push.
+2. Open the download. If Android asks, allow your browser to **install unknown apps**, then tap Install.
+3. Open **Kalshi Quant**, create your account (or restore your account backup), and connect Kalshi with the same Key ID and private key.
+4. Updates: download the newest APK the same way and install it over the old one — your account, saved key and trades are kept.
+
+> **Tip:** The app keeps the screen on while it is open so the bot keeps scanning; Android pauses apps in the background. For trading with the phone off, use the 24/7 runner (see "Always on").
+
+**Install the website instead?** In Chrome: menu → **Add to Home screen / Install app**. It opens full-screen and works for demo and paper trading. Live orders from the website need the optional relay (`worker/cors-proxy.js`, Settings → Connection) — the Android app does not.
 
 ## Safe, Balanced and Active
 
@@ -202,7 +217,8 @@ A browser tab only trades while it is open and the computer is awake. For true 2
 | Problem | What to do |
 | --- | --- |
 | "Kalshi rejected the key" | The Key ID and private key must be from the same key, created on the same site (practice vs real) as the account type you chose. |
-| "Failed to fetch" / network error | The browser could not reach Kalshi or a data feed. Try another network. If only signed requests fail, add a free CORS helper: deploy `worker/cors-proxy.js` to a Cloudflare Worker and paste its address in Settings → Connection. |
+| Prices work but "Signed requests … blocked" | You are on the website: browsers may not send signed requests to Kalshi. Use the Android app (no setup) — see "The Android app". Your key is fine. |
+| "Failed to fetch" / network error | The phone could not reach Kalshi or a data feed at all. Check Wi-Fi / mobile data and try again. |
 | "Clock is off" | Turn on automatic time on your computer. Kalshi rejects requests more than 30 seconds out. |
 | It is not placing any real orders | Normal at first: strategies must pass the statistical gate (Home → Safety gate). Until then they trade on the paper proving ground. Also check: Live mode, ARMED, auto-trade on, kill switch clear, exchange open. |
 | It placed fewer trades than I expected | Safe is deliberately selective. Open Markets to see the reason each market was skipped, or use the Coach button → "Why isn't it trading?". |

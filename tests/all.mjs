@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 
-const FILES = ['run', 'engine2', 'engine3', 'engine4', 'engine5', 'engine6', 'engine7', 'engine8', 'engine9'].map((n) => `tests/${n}.mjs`);
+const FILES = ['run', 'engine2', 'engine3', 'engine4', 'engine5', 'engine6', 'engine7', 'engine8', 'engine9', 'engine10'].map((n) => `tests/${n}.mjs`);
 const width = Math.max(2, Math.min(FILES.length, os.cpus().length));
 const t0 = Date.now();
 const results = [];
