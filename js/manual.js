@@ -16,6 +16,7 @@ export const MANUAL = [
     { t: 'ol', items: [
       '**Try the demo.** On the first screen choose "Explore without an account" → "Try the demo". Press Start and watch it find and take simulated trades.',
       '**Create your account.** Email + password. Everything is stored encrypted on your device.',
+      '**Install the Android app** for live trading (Settings → Get the Android app). The website does demo and paper; only the app can send orders to Kalshi without extra setup.',
       '**Connect Kalshi.** Settings → Account → Connect Kalshi. Start with a **practice** account (Kalshi Demo) — the wizard walks you through every click.',
       '**Pick a style.** Safe, Balanced or Active (see below). Balanced is a good start.',
       '**Run in Paper mode for a while.** Let it collect results. The Strategies and Sources pages show how accurate each model has been.',
@@ -42,6 +43,17 @@ export const MANUAL = [
       'The wizard tests the connection (your balance, open positions, clock). On practice accounts it can also send and cancel a 1¢ test order so you see ordering really works.',
     ] },
     { t: 'tip', x: 'Always start on the practice account. If the test order succeeds there, the same code path places real orders on a real account.' },
+  ] },
+  { id: 'app', title: 'The Android app (live trading from your phone)', blocks: [
+    { t: 'p', x: 'Kalshi answers public prices to any web page, but it does **not** accept signed requests (balance, positions, orders) from a web page — the browser blocks them before they leave your phone. That is why, on the website, the connection test shows prices working but "Signed requests … blocked". Your key is fine. The **Android app** sends requests through the phone itself, so it connects with just your API key: no relay, no other account.' },
+    { t: 'ol', items: [
+      'Open the website on your phone → Settings → Account & Kalshi → **Get the Android app** (or the wizard\'s **Download the app** button). It downloads `KalshiQuant.apk` from your own repo\'s Releases page — GitHub builds it automatically each time you push.',
+      'Open the download. If Android asks, allow your browser to **install unknown apps**, then tap Install.',
+      'Open **Kalshi Quant**, create your account (or restore your account backup), and connect Kalshi with the same Key ID and private key.',
+      'Updates: download the newest APK the same way and install it over the old one — your account, saved key and trades are kept.',
+    ] },
+    { t: 'tip', x: 'The app keeps the screen on while it is open so the bot keeps scanning; Android pauses apps in the background. For trading with the phone off, use the 24/7 runner (see "Always on").' },
+    { t: 'p', x: '**Install the website instead?** In Chrome: menu → **Add to Home screen / Install app**. It opens full-screen and works for demo and paper trading. Live orders from the website need the optional relay (`worker/cors-proxy.js`, Settings → Connection) — the Android app does not.' },
   ] },
   { id: 'styles', title: 'Safe, Balanced and Active', blocks: [
     { t: 'p', x: 'One choice sets dozens of limits. You can still fine-tune each one in Settings.' },
@@ -172,7 +184,8 @@ export const MANUAL = [
   { id: 'trouble', title: 'Troubleshooting', blocks: [
     { t: 'table', head: ['Problem', 'What to do'], rows: [
       ['"Kalshi rejected the key"', 'The Key ID and private key must be from the same key, created on the same site (practice vs real) as the account type you chose.'],
-      ['"Failed to fetch" / network error', 'The browser could not reach Kalshi or a data feed. Try another network. If only signed requests fail, add a free CORS helper: deploy `worker/cors-proxy.js` to a Cloudflare Worker and paste its address in Settings → Connection.'],
+      ['Prices work but "Signed requests … blocked"', 'You are on the website: browsers may not send signed requests to Kalshi. Use the Android app (no setup) — see "The Android app". Your key is fine.'],
+      ['"Failed to fetch" / network error', 'The phone could not reach Kalshi or a data feed at all. Check Wi-Fi / mobile data and try again.'],
       ['"Clock is off"', 'Turn on automatic time on your computer. Kalshi rejects requests more than 30 seconds out.'],
       ['It is not placing any real orders', 'Normal at first: strategies must pass the statistical gate (Home → Safety gate). Until then they trade on the paper proving ground. Also check: Live mode, ARMED, auto-trade on, kill switch clear, exchange open.'],
       ['It placed fewer trades than I expected', 'Safe is deliberately selective. Open Markets to see the reason each market was skipped, or use the Coach button → "Why isn\'t it trading?".'],

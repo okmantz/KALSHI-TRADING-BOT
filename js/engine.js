@@ -1,6 +1,7 @@
 // engine.js — orchestrator: scan → classify → predict → evaluate edge → size → (auto)execute → manage → learn.
 // No DOM access: the same engine runs in the browser dashboard and in the headless Node runner (cli/run.mjs).
 
+import { isNativeApp } from './platform.js';
 import { KalshiClient, normalizeMarket } from './kalshi.js';
 import { Signer } from './auth.js';
 import { Sources } from './sources.js';
@@ -138,7 +139,8 @@ export class Engine {
     this._psTimer.unref?.();
   }
 
-  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo ? '' : this.s.proxy, signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8, orderApi: this.s.exec?.orderApi || 'auto' }); }
+  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo || isNativeApp() ? '' : this.s.proxy, // the Android app calls Kalshi directly; a relay is only for the website
+      signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8, orderApi: this.s.exec?.orderApi || 'auto' }); }
 
   async init() {
     const st = this.store;
@@ -811,10 +813,10 @@ export class Engine {
     const out = [];
     const run = async (name, fn) => { const t0 = Date.now(); try { const d = await fn(); out.push({ name, ok: true, ms: Date.now() - t0, detail: d || '' }); } catch (e) { out.push({ name, ok: false, ms: Date.now() - t0, detail: String(e.message || e) }); } };
     await run('Kalshi public markets', async () => { const r = await this.client.get('/markets', { limit: 1, status: 'open' }); return `${r.markets?.length ?? 0} market(s), host ${new URL(this.client.root).host}`; });
-    await run('Kalshi historical cutoff', async () => JSON.stringify(await this.client.historicalCutoff()).slice(0, 120));
+    await run('Kalshi historical cutoff', async () => { const r = await this.client.historicalCutoff(); const t = Date.parse(r?.market_settled_ts || ''); return Number.isFinite(t) ? `settled-market history available (archive up to ${new Date(t).toISOString().slice(0, 10)})` : 'answered'; });
     await run('Kalshi exchange status', async () => { const r = await this.client.exchangeStatus(); if (r.trading_active === false || r.exchange_active === false) throw new Error('Kalshi reports trading is currently paused'); return 'open for trading'; });
     if (this.signer) {
-      await run('Kalshi signed request (balance)', async () => { const b = await this.client.balance(); return `balance $${(b.balance_dollars ?? (b.balance || 0) / 100)}`; });
+      await run('Kalshi signed request (balance)', async () => { const b = await this.client.balance(); return `balance $${Number(b.balance_dollars ?? (b.balance || 0) / 100).toFixed(2)}`; });
       await run('Kalshi positions', async () => `${(await this.client.positionsAll()).length} open position(s) on the account`);
       await run('Computer clock vs Kalshi', async () => { const k = this.client.skewMs; if (k === null) return 'not measurable from this connection (fine)'; if (Math.abs(k) > 25000) throw new Error(`clock is ${Math.round(k / 1000)}s off — fix your computer clock`); return `${(k / 1000).toFixed(1)}s difference`; });
     } else out.push({ name: 'Kalshi signed request (balance)', ok: null, detail: 'no key loaded' });

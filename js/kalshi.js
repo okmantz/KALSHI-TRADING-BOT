@@ -73,7 +73,7 @@ export class KalshiClient {
         this.stats.lastError = String(e);
         const why = e?.name === 'AbortError' ? `no answer after ${timeoutMs / 1000}s` : String(e);
         throw new KalshiError(
-          `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' ? ' If this is a browser CORS block, deploy worker/cors-proxy.js and set it as the proxy URL in Settings.' : ' Check this machine\'s internet connection and that outbound HTTPS is allowed.'} (${why})`,
+          `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' && !globalThis.Capacitor?.isNativePlatform?.() ? (auth && !this.proxy ? ' Web browsers are not allowed to send signed requests to Kalshi — use the Android app (no setup) or a relay (Settings → Connection).' : ' Check your internet connection.') : ' Check this device\'s internet connection and that outbound HTTPS is allowed.'} (${why})`,
           0,
         );
       } finally { if (timer) clearTimeout(timer); }

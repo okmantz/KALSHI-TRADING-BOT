@@ -12,11 +12,13 @@ import { createDemoWorld, mergeDemoSettings } from './demo.js';
 import { DEFAULTS } from './config.js';
 import { h, pill, btn, icon, toast, toggle, modal } from './ui.js';
 import { fmtUsd, fmtDur } from './util.js';
+import { isNativeApp, platformLabel } from './platform.js';
 import { homePage, marketsPage, tradesPage, openCand, startStopBtn } from './pages.js';
 import { strategiesPage, settingsPage, openCoach } from './pages2.js';
 import { download, toCsv } from './ui.js';
 import { flattenTrade } from './trades.js';
 
+const VERSION = '4.8.0';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Strategies', strategiesPage], ['data', 'database', 'Sources', sourcesPage], ['settings', 'settings', 'Settings', settingsPage],
@@ -102,7 +104,7 @@ async function boot() {
       ...EXTRA.map(([id, ic, label]) => h('a', { class: 'nav sub' + (id === currentId ? ' on' : ''), href: '#' + id }, icon(ic, 20), label)),
       h('div', { class: 'acctchip' }, icon('user', 18), h('div', null, h('b', null, session ? session.email : 'Guest'), h('small', null, session ? 'Signed in · encrypted on this device' : 'Demo & paper only')), session ? btn('', () => { accounts.signOut(); location.reload(); }, { kind: 'sm ghost iconbtn', ico: 'logout', title: 'Sign out' }) : btn('Sign in', () => { try { sessionStorage.removeItem(LS.guest); } catch { /* ignore */ } location.reload(); }, { kind: 'sm' })),
       h('div', { class: 'modechip' }, h('div', { class: 'rowx' }, h('span', { class: 'dot ' + (A.engine.running ? 'on' : '') }), h('b', null, A.mode === 'demo' ? 'Demo' : A.mode === 'live' ? 'Live' : 'Paper'), h('span', { class: 'sp' }), btn('', () => { A.theme(); }, { kind: 'sm ghost iconbtn', ico: document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun', title: 'Toggle theme' }))),
-      h('div', { class: 'sidefoot' }, 'Research software. Not financial advice. Trading can lose money; no profit is implied or promised.'));
+      h('div', { class: 'sidefoot' }, h('span', { class: 'plat' }, `v${VERSION} · ${platformLabel()}`), 'Research software. Not financial advice. Trading can lose money; no profit is implied or promised.'));
     tabEl.replaceChildren(...NAV.map(([id, ic, label]) => h('a', { class: id === currentId ? 'on' : '', href: '#' + id }, icon(ic, 22), label)));
   }
   A.theme = () => { const t = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; document.documentElement.dataset.theme = t; lsSet(LS.theme, t); renderNav(); renderTop(); };
@@ -198,4 +200,14 @@ async function boot() {
     document.body.append(wel);
   }
 }
+// installable web app: the service worker is only for the website (https); the Android app ships its files inside the app
+function registerSW() {
+  try {
+    if (isNativeApp() || !('serviceWorker' in navigator) || location.protocol !== 'https:') return;
+    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('service worker not registered', e));
+  } catch { /* unsupported */ }
+}
+// Chrome's own install prompt: keep it so Settings can offer "Install on this device"
+window.addEventListener?.('beforeinstallprompt', (e) => { e.preventDefault(); window.__kqeInstall = e; });
+registerSW();
 boot().catch((e) => { document.getElementById('app').innerHTML = `<div class="boot"><b>Failed to start:</b>&nbsp;${String(e.message || e)}</div>`; console.error(e); });

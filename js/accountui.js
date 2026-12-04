@@ -34,7 +34,7 @@ export function accountCard(A) {
   };
   return h('div', { class: 'conncard' },
     h('div', { class: 'cc-head' }, h('span', { class: 'cc-ic on' }, icon('user', 22)), h('div', null, h('b', null, acc.email), h('small', null, 'Signed in · everything is encrypted on this device')), h('span', { class: 'sp' }), pill('Account', 'pos')),
-    h('div', { class: 'rowx wrap' },
+    h('div', { class: 'rowx wrap acctactions' },
       btn('Change password', changePw, { ico: 'lock' }),
       btn('Download account backup', () => { download('kalshi-quant-account-backup.json', A.accounts.exportAccount(acc), 'application/json'); toast('Backup saved. It is still protected by your password.', 'good'); }, { ico: 'download' }),
       btn('Sync across devices', syncNow, { ico: 'swap' }),

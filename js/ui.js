@@ -142,13 +142,15 @@ export function table(id, cols, rows, { empty: emptyText = 'Nothing yet.', onRow
 export function toast(msg, tone = '') {
   let box = document.getElementById('toasts');
   if (!box) { box = h('div', { id: 'toasts' }); document.body.append(box); }
-  const t = h('div', { class: 'toast ' + tone, role: 'status' }, msg);
+  const t = h('div', { class: 'toast ' + tone, role: 'status', onClick: () => t.remove() }, msg);
+  while (box.children.length >= 3) box.firstChild.remove(); // never stack a wall of notices over the page
   box.append(t);
-  setTimeout(() => t.remove(), tone === 'bad' ? 9000 : 5500);
+  setTimeout(() => t.remove(), tone === 'bad' ? 8000 : 3800);
 }
 
 export function modal(title, body, actions, { wide = false } = {}) {
-  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); if (!document.querySelector('.overlay')) document.documentElement.classList.remove('modal-open'); };
+  document.documentElement.classList.add('modal-open'); // the page behind must not scroll while a sheet is open (phones)
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   const ov = h('div', { class: 'overlay', onClick: (e) => { if (e.target === ov) close(); } },
     h('div', { class: 'modal' + (wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true' }, h('header', null, h('h3', null, title), h('button', { class: 'x', onClick: close, 'aria-label': 'Close' }, '×')), h('div', { class: 'mbody' }, body), actions ? h('footer', null, actions(close)) : null));

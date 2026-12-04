@@ -86,7 +86,7 @@ export function homePage(A) {
     const hero = card(null, h('div', { class: 'stack' },
       h('div', { class: 'rowx' }, h('span', { class: 'eyebrow' }, demo ? 'Demo account · simulated' : s.mode === 'live' ? 'Live account' : 'Paper account · simulated'), h('span', { class: 'sp' }), e.running ? pill('● running', 'pos') : pill('stopped')),
       h('div', { class: 'big' }, fmtUsd(snap.equity)),
-      h('div', { class: 'rowx' }, h('span', { class: 'num ' + cls(day) }, `${money(day)} today`), h('span', { class: 'muted' }, `· profit so far ${money(stats.pnl)} · cash ${fmtUsd(snap.cash)}`)),
+      h('div', { class: 'heromini' }, h('div', null, h('small', null, 'Today'), h('b', { class: 'num ' + cls(day) }, money(day))), h('div', null, h('small', null, 'Profit'), h('b', { class: 'num ' + cls(stats.pnl) }, money(stats.pnl))), h('div', null, h('small', null, 'Cash'), h('b', { class: 'num' }, fmtUsd(snap.cash)))),
       eq.length > 1 ? h('div', { style: { margin: '0 -6px' } }, sparkline(eq, { color: day >= 0 ? 'var(--pos)' : 'var(--neg)' })) : h('p', { class: 'muted' }, e.running ? 'Collecting data — the chart fills in as the bot works.' : 'Press Start and the chart fills in as the bot works.'),
       h('div', { class: 'rowx' }, startStopBtn(A), toggle(!!s.autoTrade, (v) => { s.autoTrade = v; A.save(); A.top(); render(); }, 'Auto-trade ' + (s.mode === 'live' && !demo ? '(real orders when armed)' : '(simulated)'))),
       h('div', { class: 'stack' }, h('div', { class: 'eyebrow' }, 'Trading style'),

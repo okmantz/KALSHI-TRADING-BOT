@@ -3,6 +3,7 @@
 import { h, card, btn, note, pill, icon, toast, modal } from './ui.js';
 import { PRESETS, applyPreset } from './config.js';
 import { fmtUsd } from './util.js';
+import { classifyConnection, isBrowserPage, isNativeApp, isIOSDevice, appDownloadUrl, releasesUrl } from './platform.js';
 
 const LINKS = {
   prod: { site: 'https://kalshi.com/account/profile', label: 'kalshi.com → Account & security → API Keys' },
@@ -92,6 +93,7 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
         try {
           const rows = (await real.diagnostics()).filter((r) => /^Kalshi|clock/i.test(r.name));
           st.tested = rows;
+          st.kind = classifyConnection(rows);
           const bal = rows.find((r) => /balance/i.test(r.name) && r.ok);
           st.balance = bal ? bal.detail : null;
           paintResult();
@@ -100,16 +102,22 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
       const paintOrder = h('div');
       const paintResult = () => {
         let rows = st.tested || [];
+        const kind = st.kind || classifyConnection(rows);
         const bad = rows.filter((r) => r.ok === false);
         const net = bad.filter((r) => /Network|CORS|fetch/i.test(r.detail));
-        if (net.length >= 2) rows = [{ name: 'Reaching Kalshi', ok: false, detail: `Could not connect (${net.length} requests failed).` }, ...rows.filter((r) => !net.includes(r))]; // one clear line instead of five identical ones
+        if (net.length >= 2) rows = [{ name: kind === 'blocked' ? 'Signed requests (balance, orders)' : 'Reaching Kalshi', ok: false, detail: kind === 'blocked' ? 'Blocked by this web browser — see below.' : `Could not connect (${net.length} requests failed).` }, ...rows.filter((r) => !net.includes(r))];
+        const blocked = kind === 'blocked' && isBrowserPage();
+        const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+        const list = h('div', { class: 'testlist' }, rows.map((r) => h('div', { class: 'tl ' + (r.ok === true ? 'ok' : r.ok === false ? 'bad' : 'na') }, h('span', null, icon(r.ok === true ? 'check' : r.ok === false ? 'x' : 'info', 16)), h('div', null, h('b', null, cap(r.name.replace(/^Kalshi /, ''))), h('small', null, r.detail)))));
         out.replaceChildren(
-          h('div', { class: 'testlist' }, rows.map((r) => h('div', { class: 'tl ' + (r.ok === true ? 'ok' : r.ok === false ? 'bad' : 'na') }, h('span', null, icon(r.ok === true ? 'check' : r.ok === false ? 'x' : 'info', 16)), h('div', null, h('b', null, r.name.replace(/^Kalshi /, '')), h('small', null, r.detail))))),
-          bad.length ? note(explainFail(net.length >= 2 ? net[0] : bad[0]), 'bad') : note(st.balance ? `Connected. Your ${st.env === 'demo' ? 'practice' : 'real'} ${st.balance.toLowerCase()}.` : 'Connected.', 'good'),
+          blocked ? blockedPanel(A, run) : list,
+          blocked ? h('details', { class: 'testdetails' }, h('summary', null, `Test details · ${rows.filter((r) => r.ok).length} passed, ${rows.filter((r) => r.ok === false).length} blocked`), list) : bad.length ? note(explainFail(net.length >= 2 ? net[0] : bad[0], kind), 'bad') : note(st.balance ? `Connected. Your ${st.env === 'demo' ? 'practice' : 'real'} ${st.balance.toLowerCase()}.` : 'Connected.', 'good'),
           st.env === 'demo' && !bad.length ? h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'Optional: prove the order system works. The bot places a 1-contract bid at 1¢ (it cannot fill), checks that it appears, then cancels it.'),
             btn('Test an order (practice money)', async () => { paintOrder.replaceChildren(h('div', { class: 'testing' }, h('span', { class: 'spin' }), 'Sending a test order…')); const r = await real.verifyOrderPath(); st.orderTest = r; paintOrder.replaceChildren(h('div', { class: 'testlist' }, r.map((x) => h('div', { class: 'tl ' + (x.ok ? 'ok' : 'bad') }, h('span', null, icon(x.ok ? 'check' : 'x', 16)), h('div', null, h('b', null, x.step), h('small', null, x.detail)))))); }, { ico: 'bolt' }), paintOrder)
-            : st.env === 'prod' ? note('For safety the order test only runs on Kalshi Demo. On a real-money account nothing is ordered until you arm live trading yourself.', '') : null,
-          h('div', { class: 'wizfoot' }, btn('Back', () => { step--; paint(); }, { kind: 'ghost' }), h('div', { class: 'rowx' }, btn('Run again', run, { kind: 'ghost', ico: 'refresh' }), btn('Continue', () => { step++; paint(); }, { kind: 'primary', disabled: !!bad.length }))));
+            : st.env === 'prod' && !bad.length ? note('For safety the order test only runs on Kalshi Demo. On a real-money account nothing is ordered until you arm live trading yourself.', '') : null,
+          h('div', { class: 'wizfoot' }, btn('Back', () => { step--; paint(); }, { kind: 'ghost' }), h('div', { class: 'rowx' }, btn('Retest', run, { kind: 'ghost', ico: 'refresh' }),
+            blocked ? btn('Continue with paper', () => { st.paperOnly = true; st.mode = 'paper'; step++; paint(); }, { kind: 'primary' })
+              : btn('Continue', () => { st.paperOnly = false; step++; paint(); }, { kind: 'primary', disabled: !!bad.length }))));
       };
       if (!st.tested) run(); else paintResult();
       return h('div', { class: 'stack' }, h('h2', null, 'Testing the connection'), out); },
@@ -120,16 +128,18 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
       h('h3', null, 'Start in…'),
       h('div', { class: 'grid g2' },
         optionCard('markets', 'Paper trading', 'Real prices, simulated fills. The bot builds the track record it needs before it may use real money.', st.mode === 'paper', () => { st.mode = 'paper'; paint(); }, 'Recommended'),
-        optionCard('bolt', st.env === 'demo' ? 'Live on practice money' : 'Live with real money', 'Real orders. Models trade small until they prove themselves; you stay in control with limits and a kill switch.', st.mode === 'live', () => { st.mode = 'live'; paint(); })),
+        st.paperOnly ? optionCard('bolt', 'Live trading', 'Needs the Android app (or a relay) — this browser cannot send orders to Kalshi. Paper trading works here.', false, () => toast('Live orders need the Android app — see the previous step.', 'warn'), 'Android app') : optionCard('bolt', st.env === 'demo' ? 'Live on practice money' : 'Live with real money', 'Real orders. Models trade small until they prove themselves; you stay in control with limits and a kill switch.', st.mode === 'live', () => { st.mode = 'live'; paint(); })),
       st.mode === 'live' ? note(st.env === 'demo' ? 'Practice money — a safe way to watch real orders flow.' : 'Real money. Orders happen only after you press ARM on the Trades page. Each order is capped at your "Max dollars per order" setting, and the kill switch stops everything.', st.env === 'demo' ? 'good' : 'warn') : null,
       nav(true, () => { finish(); }, 'Finish setup')),
   ];
   const optionCard = (ic, title, text, on, fn, tag) => h('button', { type: 'button', class: 'optcard' + (on ? ' on' : ''), onClick: fn }, h('span', { class: 'ic' }, icon(ic, 22)), h('b', null, title, tag ? h('em', null, tag) : null), h('small', null, text), on ? h('span', { class: 'tick' }, icon('check', 16)) : null);
-  function explainFail(r) {
+  function explainFail(r, kind) {
     const d = String(r.detail || '');
+    if (kind === 'offline') return isNativeApp() ? 'The app could not reach Kalshi. Check that the phone is online (Wi-Fi or data) and run the test again.' : 'Could not reach Kalshi at all. Check your internet connection; on a work or school network, try another one.';
+    if (kind === 'blocked') return 'Kalshi answered public requests but signed ones failed. If you set a relay address in Settings → Connection, check it is correct.';
     if (/401|403|signature|auth|INCORRECT/i.test(d)) return `Kalshi rejected the key (${d.slice(0, 120)}). Check that the Key ID matches the private key, and that this key was created on the ${st.env === 'demo' ? 'Demo' : 'real'} site you picked.`;
     if (/clock/i.test(r.name) || /clock/i.test(d)) return d;
-    if (/CORS|Network|fetch/i.test(d)) return 'The browser could not reach Kalshi. If you are on a work or school network try another network; if it keeps happening, add a free CORS helper (see the Guide → Troubleshooting).';
+    if (/CORS|Network|fetch/i.test(d)) return 'Could not reach Kalshi. Check your internet connection and run the test again.';
     return d.slice(0, 200) || 'Something failed — run the test again.';
   }
   async function finish() {
@@ -142,7 +152,7 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
     if (st.mode === 'paper') A.start?.();
     onDone?.(st); A.nav(st.mode === 'live' ? 'trades' : 'home');
   }
-  function paint() { body.replaceChildren(stepper(), h('div', { class: 'wizbody' }, screens[step]())); }
+  function paint() { body.replaceChildren(stepper(), h('div', { class: 'stepcount' }, `Step ${step + 1} of ${STEPS.length}`, h('b', null, STEPS[step])), h('div', { class: 'wizbody' }, screens[step]())); body.closest('.mbody')?.scrollTo?.(0, 0); }
   paint();
   close = modal('Connect Kalshi', body, null, { wide: true });
   return close;
@@ -165,4 +175,57 @@ export function connectCard(A) {
   };
   paint();
   return wrap;
+}
+
+/**
+ * Shown when public data works but the browser blocked every signed request. Leads with the Android app (nothing else to set up);
+ * the relay is tucked away for people who want to stay on the website.
+ */
+export function blockedPanel(A, retest) {
+  const ios = isIOSDevice();
+  return h('div', { class: 'fixpanel' },
+    h('div', { class: 'fixhead' }, h('span', { class: 'fixic' }, icon('shield', 22)), h('div', null,
+      h('b', null, 'Your key is fine — this web browser is the blocker'),
+      h('small', null, 'Kalshi accepts signed requests (balance, positions, orders) from apps and servers, but not from web pages. Prices load here; orders cannot leave a browser.'))),
+    ios ? null : h('div', { class: 'fixopt rec' },
+      h('div', { class: 'fixtitle' }, h('b', null, 'Use the Android app'), h('em', null, 'No setup')),
+      h('ol', { class: 'howto' },
+        h('li', null, 'Tap ', h('b', null, 'Download the app'), ' below (from your own GitHub repo).'),
+        h('li', null, 'Open the downloaded file. If Android asks, allow your browser to ', h('b', null, 'install unknown apps'), ', then tap Install.'),
+        h('li', null, 'Open ', h('b', null, 'Kalshi Quant'), ', sign in, and paste the same Key ID and private key. It connects directly — no relay, no other account.')),
+      h('div', { class: 'rowx' },
+        h('a', { class: 'btn primary', href: appDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Download the app'),
+        h('a', { class: 'btn ghost', href: releasesUrl(), target: '_blank', rel: 'noopener' }, 'All versions', icon('external', 14))),
+      h('p', { class: 'hint' }, 'Your account and key are stored on each device separately. Settings → Account → Download account backup lets you carry this one over.')),
+    relayBox(A, retest, ios));
+}
+
+/** advanced: a relay for people who want signed requests from the website itself */
+export function relayBox(A, retest, open = false) {
+  const s = A.real.s;
+  const msg = h('div', { class: 'hint' });
+  const input = h('input', { value: s.proxy || '', placeholder: 'https://kalshi-relay.<you>.workers.dev', autocomplete: 'off', spellcheck: 'false', inputmode: 'url' });
+  const save = async () => {
+    const v = input.value.trim().replace(/\/+$/, '');
+    if (v && !/^https:\/\/[^\s/]+/.test(v)) { msg.className = 'hint neg'; msg.textContent = 'The address must start with https://'; return; }
+    if (v) {
+      msg.className = 'hint'; msg.textContent = 'Checking the relay…';
+      try { const r = await fetch(v + '/health', { cache: 'no-store' }); const j = await r.json().catch(() => ({})); if (!r.ok || j.relay !== 'kalshi') throw new Error(`answered ${r.status}`); }
+      catch (e) { msg.className = 'hint neg'; msg.textContent = `That address does not look like the relay (${e.message || e}). Check it was deployed with the code below.`; return; }
+    }
+    s.proxy = v; A.save(); A.real.applySettings();
+    msg.className = 'hint pos'; msg.textContent = v ? 'Relay saved. Re-testing…' : 'Relay removed.';
+    retest?.();
+  };
+  const copy = async () => {
+    try { const code = await (await fetch('worker/cors-proxy.js', { cache: 'no-store' })).text(); await navigator.clipboard.writeText(code); toast('Relay code copied', 'good'); }
+    catch { window.open('worker/cors-proxy.js', '_blank'); }
+  };
+  return h('details', { class: 'fixopt', open: open || !!s.proxy },
+    h('summary', null, h('b', null, 'Stay on the website (advanced)'), h('small', null, 'Needs a free relay you deploy once')),
+    h('ol', { class: 'howto' },
+      h('li', null, 'Sign in at ', h('a', { href: 'https://dash.cloudflare.com/sign-up/workers-and-pages', target: '_blank', rel: 'noopener' }, 'Cloudflare Workers', icon('external', 13)), ' (free) → Create → Worker → Deploy.'),
+      h('li', null, 'Edit code → replace everything with the relay code (', h('button', { type: 'button', class: 'linkbtn', onClick: copy }, 'copy it'), ') → Deploy.'),
+      h('li', null, 'Paste the worker\'s address here. It only forwards requests your phone has already signed — it never sees your private key.')),
+    h('div', { class: 'relayrow' }, input, btn('Save & test', save, { kind: 'primary' })), msg);
 }

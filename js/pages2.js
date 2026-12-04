@@ -11,7 +11,8 @@ import { coachSteps, coachSearch, whyNoTrades, fmtK } from './coach.js';
 import { flattenTrade } from './trades.js';
 import { predictions, lab, backtest, analytics } from './views2.js';
 import { selftestView } from './views3.js';
-import { connectCard } from './connect.js';
+import { connectCard, relayBox } from './connect.js';
+import { isNativeApp, appDownloadUrl } from './platform.js';
 import { accountCard } from './accountui.js';
 import { edgeMapView } from './datapages.js';
 import { FAM, famPill, pc, openTrade } from './pages.js';
@@ -157,7 +158,9 @@ export function settingsPage(A) {
       { label: 'your account sign in password backup', kw: 'your account sign in sign out password backup email delete guest', el: accountCard(A) },
       { label: 'connect kalshi account api key', kw: 'connect kalshi account api key id private key pem login real balance environment production demo test order', el: connectCard(A) },
       srow('Paper money', 'Starting balance for simulated trading.', h('div', { class: 'rowx' }, num('paperBankroll', { min: 10, w: '130px' }), btn('Reset', async () => { if (confirm('Erase the paper account and start over?')) { await e.resetPaper(s.paperBankroll); toast('Paper account reset', 'good'); } }, { kind: 'sm' })), 'bankroll reset starting balance'),
-      srow('CORS proxy (advanced)', 'Only if the browser blocks signed Kalshi requests.', h('input', { value: real.s.proxy || '', placeholder: 'https://your-worker.workers.dev', onChange: (ev) => { real.s.proxy = ev.target.value.trim(); A.save(); real.applySettings(); } }), 'proxy cors worker blocked failed fetch'),
+      isNativeApp()
+        ? srow('Connection', 'You are in the Android app: Kalshi is called directly from this phone. Nothing else to set up.', pill('Direct', 'pos'), 'proxy cors relay worker blocked failed fetch connection app android')
+        : { label: 'connection relay android app', kw: 'proxy cors relay worker blocked failed fetch connection app android install download', el: h('div', { class: 'srow full' }, h('div', { class: 'lt' }, h('b', null, 'Connection'), h('small', null, 'Web browsers cannot send signed orders to Kalshi. For live trading install the Android app (no setup), or add a relay below.')), h('div', { class: 'rowx' }, h('a', { class: 'btn primary', href: appDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Get the Android app')), relayBox(A, () => toast('Relay saved — run Test connection to confirm', 'good'))) },
     ] },
     { id: 'style', title: 'Trading style', ico: 'sliders', blurb: 'The easiest way to set how bold the bot is.', rows: [
       { label: 'style safe balanced active preset', kw: 'style safe balanced active preset aggressive conservative', el: h('div', { class: 'srow full' }, styleCards) },
