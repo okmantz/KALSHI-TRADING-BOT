@@ -2,6 +2,7 @@
 // No DOM access: the same engine runs in the browser dashboard and in the headless Node runner (cli/run.mjs).
 
 import { isNativeApp } from './platform.js';
+import { desktopRelayUrl } from './desktop.js';
 import { KalshiClient, normalizeMarket } from './kalshi.js';
 import { Signer } from './auth.js';
 import { Sources } from './sources.js';
@@ -139,7 +140,7 @@ export class Engine {
     this._psTimer.unref?.();
   }
 
-  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo || isNativeApp() ? '' : this.s.proxy, // the Android app calls Kalshi directly; a relay is only for the website
+  _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo || isNativeApp() ? '' : desktopRelayUrl() || this.s.proxy, // the Android app calls Kalshi directly; the desktop app relays through itself; a relay is only for the website
       signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8, orderApi: this.s.exec?.orderApi || 'auto' }); }
 
   async init() {

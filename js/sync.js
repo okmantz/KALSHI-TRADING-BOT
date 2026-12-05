@@ -29,10 +29,12 @@ export function createSync({ url, fetchImpl = globalThis.fetch?.bind(globalThis)
   const base = String(url || '').replace(/\/+$/, '');
   const call = async (method, email, password, body, extra = {}) => {
     if (!base) throw new SyncError('No sync server is set. Deploy worker/account-sync.js and paste its address in Settings → Account.', 0);
-    const headers = { 'x-kqe-id': await syncId(email), 'x-kqe-auth': await syncToken(email, password, iter), ...extra };
+    // `password` may also be { token } — a token saved earlier (the desktop app keeps one so it can mirror changes without asking again)
+    const auth = password && typeof password === 'object' && password.token ? password.token : await syncToken(email, password, iter);
+    const headers = { 'x-kqe-id': await syncId(email), 'x-kqe-auth': auth, ...extra };
     if (body !== undefined) headers['content-type'] = 'application/json';
     let r;
-    try { r = await fetchImpl(base + '/v1/account', { method, headers, body }); } catch { throw new SyncError('Could not reach the sync server.', 0); }
+    try { r = await fetchImpl(base + '/v1/account', { method, headers, body, cache: 'no-store' }); } catch { throw new SyncError('Could not reach the sync server.', 0); }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new SyncError(j.error || `sync server answered ${r.status}`, r.status);
     return j;

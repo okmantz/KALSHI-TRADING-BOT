@@ -1,3 +1,13 @@
+# v5.0.0
+
+**A desktop app for Windows, macOS and Linux that holds your Kalshi key and serves your phone — and every error now tells you how to fix it.**
+- **Desktop app** (`desktop/`): one double-click program (Node 22 single-executable, no install of Node needed) that serves the app, calls Kalshi itself (signed requests work — no relay, no Android app), keeps an encrypted mirror of your account, installs itself with a shortcut, and opens in its own window. Built and smoke-tested per system by `.github/workflows/desktop.yml` (Windows, macOS Apple Silicon + Intel, Linux x64 + ARM64), published to the `desktop-app` release without disturbing the APK's `latest` link.
+- **Phone, two ways:** QR codes for the same Wi-Fi and for Tailscale (with `tailscale serve` for a trusted address when available). The program makes its own HTTPS certificate so encryption and key signing work in phone browsers. Sign in with the same email + password and the account and key come over.
+- **One live device at a time:** a lease (15 s heartbeat) stops the computer and phone from both sending live orders; the other device is told and gets *Take over*. A phone arriving through `tailscale serve` is never treated as the computer.
+- **"How to fix" everywhere** (`js/fixit.js`, `js/fixui.js`): every red notice, failed check, page crash and start-up error opens a sheet with what happened, numbered steps for your system (clock, wrong key, PEM, blocked network, firewall, rate limits, kill switch, storage, sync, offline…) and a button that goes to the right screen.
+- **Guidance:** Settings → *Desktop app & phone*, a phone card on Home, a *Get the desktop app* button, new manual sections ("Desktop app & phone", "When something goes wrong").
+- **Tests:** `tests/engine12.mjs` (23, in `npm test`: server, relay, engine through the relay, lease, guards, certificate, phone page, account mirror end to end, password change, Tailscale, QR, fix rules) and `tests/ui-desktop.mjs` (headless Chrome: computer + phone, same account, key comes over, live take-over, QR codes, fix sheet). `tests/ui-persist.mjs` no longer needs 3 demo trades in 4 minutes (the simulated world is clock-dependent; it failed on the old code at some hours) — one trade proves persistence. 245 unit tests in 12 files, 31 self-test checks and 5 browser tests pass.
+
 # v4.9.0
 
 **It just works: one guided screen to live trading, arming that survives a refresh, automatic reconnect, "trade now".**

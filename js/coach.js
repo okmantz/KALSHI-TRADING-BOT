@@ -41,6 +41,9 @@ export const COACH_INDEX = [
   { label: 'Dark / light theme', go: 'action:theme', kw: 'theme dark light mode appearance colors night' },
   { label: 'Run connection test', go: 'route:settings:diagnostics', kw: 'diagnostics connection test errors failed fetch cors proxy' },
   { label: 'Backup / restore data', go: 'route:settings:data', kw: 'backup restore data export import reset clear' },
+  { label: 'Use the app on my phone (QR code)', go: 'route:settings:desktop', kw: 'phone mobile iphone android qr code scan tailscale wifi wi-fi desktop computer connect' },
+  { label: 'Get the desktop app (Windows / Mac / Linux)', go: 'route:settings:desktop', kw: 'desktop app windows mac macos linux chromebook install download exe computer' },
+  { label: 'Something is broken — how do I fix it?', go: 'route:settings:diagnostics', kw: 'error broken fix help problem not working failed red wrong stuck' },
   { label: 'Why isn\'t it placing trades?', go: 'action:why', kw: 'why no trades not trading nothing happening blocked losing stuck' },
   { label: 'How well are the models doing?', go: 'route:strategies', kw: 'accuracy models calibration brier skill trust track record' },
 ];

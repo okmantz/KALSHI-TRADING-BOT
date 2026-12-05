@@ -7,6 +7,7 @@ import { h, btn, note, icon, toast, modal } from './ui.js';
 import { openWizard } from './connect.js';
 import { isBrowserPage, isNativeApp, appDownloadUrl } from './platform.js';
 import { fmtUsd } from './util.js';
+import { isDesktopHost, isDesktopLocal, createLease, LeaseError } from './desktop.js';
 
 const ARM_KEY = (ns) => `kqe.armed.${ns || 'main'}`;
 /** the saved arming record for an account: { env, at, tradeNow } or null */
@@ -22,7 +23,8 @@ export function explainConn(err, publicOk) {
   const msg = String(err?.message || err || '');
   const net = !(err?.status > 0) && /fetch|network|load failed|cors|no answer|abort|timed out/i.test(msg);
   if (err?.status === 401 || err?.status === 403 || /signature|INCORRECT|unauthor/i.test(msg)) return { state: 'badkey', text: 'Kalshi rejected your key. Re-enter it (Key ID and private key must be from the same key, and from the account type you picked).' };
-  if (net && publicOk && isBrowserPage()) return { state: 'blocked', text: 'This web browser blocks signed Kalshi requests. Use the Android app (or a relay) for your balance and live orders.' };
+  if (net && isDesktopHost() && /desktop program/i.test(msg)) return { state: 'offline', text: isDesktopLocal() ? 'The Kalshi Quant program on this computer is not answering. Start it again, then tap Test connection.' : 'This phone cannot reach your computer. Check the computer is on with Kalshi Quant running, and that you are on the same Wi-Fi (or Tailscale is on).' };
+  if (net && publicOk && isBrowserPage() && !isDesktopHost()) return { state: 'blocked', text: 'This web browser blocks signed Kalshi requests. Use the Android app (or a relay) for your balance and live orders.' };
   if (net) return { state: 'offline', text: 'Could not reach Kalshi. Check the internet connection and tap Test connection.' };
   return { state: 'error', text: msg.slice(0, 180) || 'The connection test failed. Tap Test connection to try again.' };
 }
@@ -40,13 +42,34 @@ export function installGoLive(A) {
 
   // every arm / disarm (from any screen) is remembered for this account
   const origArm = real.armLive.bind(real), origDisarm = real.disarm.bind(real);
+  // desktop app: only ONE device (the computer or a phone connected to it) may trade live, or the same bet could be placed twice
+  const lease = isDesktopHost() ? createLease() : null;
+  A.lease = lease;
+  let leaseForce = false, leaseTimer = null;
+  const stopBeat = () => { clearInterval(leaseTimer); leaseTimer = null; };
+  const startBeat = () => {
+    stopBeat();
+    leaseTimer = setInterval(async () => {
+      if (!(A.mode === 'live' && real.s.liveArmed)) { stopBeat(); return; }
+      const r = await lease.beat(real.s.env);
+      if (r !== true) { // another device took over
+        origDisarm(); rememberArm(A.ns, null); stopBeat();
+        A.fix?.(new LeaseError(`Live trading moved to ${r.label || 'another device'}. This device stopped sending live orders so nothing is placed twice.`, r));
+        real.emit('update'); A.top?.();
+      }
+    }, 15_000);
+  };
   real.armLive = async (...a) => {
-    const b = await origArm(...a);
+    if (lease) { const f = leaseForce; leaseForce = false; await lease.claim(real.s.env, { force: f }); }
+    let b;
+    try { b = await origArm(...a); } catch (e) { if (lease) lease.release(); throw e; }
+    if (lease) startBeat();
     if (A.account) rememberArm(A.ns, { env: real.s.env, at: Date.now(), tradeNow: real.s.edge.requireGate === false });
     A.conn = { ...A.conn, state: 'ok', at: Date.now(), balance: b?.cash ?? A.conn.balance, text: '' };
     return b;
   };
-  real.disarm = (...a) => { origDisarm(...a); rememberArm(A.ns, null); };
+  real.disarm = (...a) => { origDisarm(...a); rememberArm(A.ns, null); if (lease) { stopBeat(); lease.release(); } };
+  A._forceLease = () => { leaseForce = true; };
 
   /** reload the key, test Kalshi, re-arm if it was armed. Never throws. Returns A.conn. */
   A.reconnect = (opts = {}) => (busy ||= doReconnect(opts).finally(() => { busy = null; }));
@@ -66,7 +89,7 @@ export function installGoLive(A) {
         A.conn = { state: 'ok', at: Date.now(), balance: cash, text: '' };
       } catch (e) {
         A.conn = { ...explainConn(e, publicOk), at: Date.now(), balance: null };
-        if (!quiet) toast(A.conn.text, 'bad');
+        if (!quiet) toast(A.conn.text, 'bad', e);
         return A.conn;
       }
       // put back exactly what was on before: live mode, armed, auto-trade, running
@@ -74,7 +97,10 @@ export function installGoLive(A) {
       if (arm && arm.env === real.s.env && !real.s.liveArmed) {
         if (A.mode !== 'live') await A.setMode('live', true);
         try { await real.armLive(); if (!quiet) toast(`Reconnected and re-armed · ${fmtUsd(A.conn.balance)}`, 'good'); }
-        catch (e) { A.conn = { ...A.conn, state: 'error', text: 'Connected, but could not re-arm: ' + (e.message || e) }; if (!quiet) toast(A.conn.text, 'bad'); }
+        catch (e) {
+          if (e instanceof LeaseError) { rememberArm(A.ns, null); A.conn = { ...A.conn, state: 'ok' }; toast(`Connected. Live trading is running on ${e.lease?.label || 'another device'}, so it was not re-armed here.`, 'warn'); }
+          else { A.conn = { ...A.conn, state: 'error', text: 'Connected, but could not re-arm: ' + (e.message || e) }; if (!quiet) toast(A.conn.text, 'bad', e); }
+        }
       } else if (!quiet) toast(`Kalshi connected · balance ${fmtUsd(A.conn.balance)}`, 'good');
       if (A.wasRunning?.() && !A.engine.running) A.start();
       return A.conn;
@@ -83,10 +109,10 @@ export function installGoLive(A) {
 
   /** everything needed to trade real money, in order. Each item: { id, ok, title, text, action?, label? } */
   A.readiness = () => {
-    const s = real.s, browserBlocked = isBrowserPage() && !s.proxy;
+    const s = real.s, browserBlocked = isBrowserPage() && !s.proxy && !isDesktopHost();
     const items = [];
     items.push({ id: 'account', ok: !!A.account, title: A.account ? `Signed in as ${A.account.email}` : 'Create your account', text: A.account ? 'Your key, settings and arming are saved to this account on this device.' : 'An account keeps your Kalshi key (encrypted), settings and arming between visits. Guests lose them on refresh.', label: 'Create account', action: () => { try { sessionStorage.removeItem('kqe.guest'); } catch { /* ignore */ } location.reload(); } });
-    items.push({ id: 'app', ok: !browserBlocked, title: isNativeApp() ? 'Android app — direct connection' : browserBlocked ? 'Install the Android app' : 'Relay set up', text: browserBlocked ? 'Web browsers cannot send orders to Kalshi. The app can — install it, sign in, and connect the same key.' : 'Signed requests reach Kalshi from here.', label: 'Download app', href: appDownloadUrl() });
+    items.push({ id: 'app', ok: !browserBlocked, title: isNativeApp() ? 'Android app — direct connection' : isDesktopHost() ? (isDesktopLocal() ? 'Desktop app — direct connection' : 'Connected through your desktop app') : browserBlocked ? 'Get the desktop or Android app' : 'Relay set up', text: browserBlocked ? 'Web browsers cannot send orders to Kalshi. The desktop app (Windows, Mac, Linux) or the Android app can — install it, sign in, and connect the same key.' : isDesktopHost() ? 'Orders go through the Kalshi Quant program on your computer. Nothing else to set up.' : 'Signed requests reach Kalshi from here.', label: 'Download app', href: appDownloadUrl() });
     items.push({ id: 'key', ok: !!real.signer, title: real.signer ? `Kalshi key connected (${s.env === 'demo' ? 'practice' : 'real money'})` : 'Connect your Kalshi key', text: real.signer ? `Key ${String(s.keyId || '').slice(0, 8)}…` : 'A 2-minute guided setup: create an API key on Kalshi, paste it here.', label: real.signer ? 'Change key' : 'Connect', action: () => openWizard(A, { onDone: () => A.reconnect({ quiet: true }) }) });
     const c = A.conn;
     items.push({ id: 'conn', ok: c.state === 'ok', title: c.state === 'ok' ? `Kalshi answered · balance ${fmtUsd(c.balance)}` : c.state === 'checking' ? 'Testing the connection…' : 'Test the connection', text: c.state === 'ok' ? `Checked ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : c.text || 'Reads your real balance to prove the key works.', label: 'Test connection', action: () => A.reconnect() });
@@ -97,13 +123,14 @@ export function installGoLive(A) {
   };
 
   /** one tap: live mode + arm + auto-trade + start */
-  A.armNow = async ({ tradeNow = true } = {}) => {
+  A.armNow = async ({ tradeNow = true, force = false } = {}) => {
     if (!real.signer) throw new Error('Connect your Kalshi key first.');
     if (A.mode !== 'live') await A.setMode('live', true);
     real.s.edge.requireGate = !tradeNow;
     real.s.autoTrade = true;
     A.save(); real.applySettings();
     if (real.risk.kill.on) throw new Error(`The kill switch is on (${real.risk.kill.reason}). Reset it on Trades → Live & risk controls first.`);
+    if (force) A._forceLease();
     const b = await real.armLive();
     A.conn = { state: 'ok', at: Date.now(), balance: b.cash, text: '' };
     if (!A.engine.running) A.start(); else { A.top?.(); }
@@ -163,7 +190,7 @@ export function openGoLive(A) {
     go.disabled = true; ui.err = '';
     const label = go.lastChild; label.textContent = 'Arming…';
     try { const b = await A.armNow({ tradeNow: ui.tradeNow }); toast(`Live and trading · ${fmtUsd(b.cash)} available`, 'good'); }
-    catch (e) { ui.err = e.message || String(e); }
+    catch (e) { ui.err = e.message || String(e); if (e instanceof LeaseError || /kill switch|Kalshi|key|clock|network/i.test(ui.err)) A.fix?.(e); }
     label.textContent = 'Start live trading'; go.disabled = !ui.ack; paint();
   }, { kind: 'primary big', ico: 'bolt', disabled: true });
   const opt = (ic, title, text, on, fn, tag) => h('button', { type: 'button', class: 'optcard' + (on ? ' on' : ''), onClick: fn }, h('span', { class: 'ic' }, icon(ic, 22)), h('b', null, title, tag ? h('em', null, tag) : null), h('small', null, text), on ? h('span', { class: 'tick' }, icon('check', 16)) : null);

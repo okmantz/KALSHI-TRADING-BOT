@@ -16,6 +16,7 @@ export function isBrowserPage() {
 }
 export function platformLabel() {
   if (isNativeApp()) return 'Android app';
+  try { const d = typeof window !== 'undefined' && window.KQE_DESKTOP; if (d) return d.local ? 'desktop app' : `phone via ${d.computer || 'desktop app'}`; } catch { /* no window */ }
   if (typeof window === 'undefined') return 'server';
   try { if (matchMedia('(display-mode: standalone)').matches || navigator.standalone) return 'home-screen web app'; } catch { /* old browser */ }
   return 'website';

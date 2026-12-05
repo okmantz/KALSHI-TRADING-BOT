@@ -73,7 +73,7 @@ export class KalshiClient {
         this.stats.lastError = String(e);
         const why = e?.name === 'AbortError' ? `no answer after ${timeoutMs / 1000}s` : String(e);
         throw new KalshiError(
-          `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' && !globalThis.Capacitor?.isNativePlatform?.() ? (auth && !this.proxy ? ' Web browsers are not allowed to send signed requests to Kalshi — use the Android app (no setup) or a relay (Settings → Connection).' : ' Check your internet connection.') : ' Check this device\'s internet connection and that outbound HTTPS is allowed.'} (${why})`,
+          `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' && globalThis.KQE_DESKTOP && this.proxy ? ' Could not reach the Kalshi Quant desktop program — make sure it is still running on your computer (and, on a phone, that you are on the same Wi-Fi or Tailscale is on).' : typeof window !== 'undefined' && !globalThis.Capacitor?.isNativePlatform?.() ? (auth && !this.proxy ? ' Web browsers are not allowed to send signed requests to Kalshi — use the desktop app or the Android app (no setup), or a relay (Settings → Connection).' : ' Check your internet connection.') : ' Check this device\'s internet connection and that outbound HTTPS is allowed.'} (${why})`,
           0,
         );
       } finally { if (timer) clearTimeout(timer); }

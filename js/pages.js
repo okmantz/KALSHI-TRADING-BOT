@@ -1,5 +1,6 @@
 // pages.js — Home, Markets and Trades. Plain-language, mobile-first. Engine logic lives elsewhere; this file only presents it.
 import { h, card, kpi, pill, btn, note, empty, segmented, tabbed, table, cls, money, sparkline, icon, toast, toggle, modal, download, toCsv } from './ui.js';
+import { phoneHomeCard } from './desktopui.js';
 import { fmtUsd, fmtPct, fmtDur, isNum } from './util.js';
 import { PRESETS, applyPreset, detectPreset } from './config.js';
 import { explain } from './explain.js';
@@ -105,6 +106,7 @@ export function homePage(A) {
     const recent = rows.slice(0, 6);
     root.replaceChildren(
       h('div', { class: 'homeseg' }, segmented([['demo', 'Demo', 'flask'], ['paper', 'Paper', 'markets'], ['live', 'Live', 'bolt']], A.mode, (m) => A.setMode(m), { full: true })),
+      phoneHomeCard(A),
       !demo && (s.mode === 'live' || A.account) ? (s.mode === 'live' || A.real.signer ? readinessCard(A) : h('button', { type: 'button', class: 'golivecta', onClick: () => openGoLive(A) }, h('span', { class: 'ic' }, icon('bolt', 20)), h('span', null, h('b', null, 'Trade real money'), h('small', null, 'Connect Kalshi and go live — guided, about 2 minutes')), icon('arrow', 18))) : null,
       hero, nextCard, kp,
       h('div', { class: 'grid g2' },

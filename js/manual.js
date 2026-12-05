@@ -55,6 +55,21 @@ export const MANUAL = [
     { t: 'tip', x: 'The app keeps the screen on while it is open so the bot keeps scanning; Android pauses apps in the background. For trading with the phone off, use the 24/7 runner (see "Always on").' },
     { t: 'p', x: '**Install the website instead?** In Chrome: menu → **Add to Home screen / Install app**. It opens full-screen and works for demo and paper trading. Live orders from the website need the optional relay (`worker/cors-proxy.js`, Settings → Connection) — the Android app does not.' },
   ] },
+  { id: 'desktop', title: 'The desktop app (Windows, Mac, Linux) and your phone', blocks: [
+    { t: 'p', x: 'The desktop app is Kalshi Quant as a program on your computer. Live trading works with **just your API key**: the app signs each request and the program passes it straight to Kalshi, so no browser blocks it and there is nothing to deploy. It also puts the app on **your phone** (iPhone or Android) with a QR code: at home over the same Wi-Fi, or anywhere with Tailscale.' },
+    { t: 'ol', items: [
+      'Download: Settings → **Desktop app** → **Download the desktop app** (or your repo\'s Releases page → "Desktop app"). Pick the zip for your computer: **Windows**, **macOS Apple silicon** (M1–M4), **macOS Intel**, **Linux x64** (also Chromebooks) or **Linux ARM64**. GitHub builds them automatically on every push (workflow "Desktop app").',
+      'Unzip and start **Kalshi Quant**. Windows: "Windows protected your PC" → More info → Run anyway; if the firewall asks, tick **Private networks** → Allow. Mac, first time only: right-click the app → Open → Open. Linux / Chromebook: `./kalshi-quant/KalshiQuant` in a terminal.',
+      'The first start installs it (with a Desktop / Start-menu / app-menu shortcut) and opens it in its own window. Create your account and connect Kalshi as usual.',
+      'Phone: Settings → **Desktop app & phone** → scan the **Same Wi-Fi** QR code. The phone warns the connection is "not private" once — it is your own computer, which uses its own certificate. Android: Advanced → Proceed. iPhone: Show Details → visit this website.',
+      'Sign in on the phone with the **same email and password**. Your account and Kalshi key come over from the computer by themselves (still encrypted). Add it to the home screen.',
+    ] },
+    { t: 'p', x: '**Away from home: Tailscale.** Install Tailscale (free) on the computer and the phone and sign in with the same account on both. The **Tailscale** QR code then works on any network, including mobile data. Press **Get a trusted Tailscale address** on the phone page to remove the warning page for good (it uses Tailscale\'s own HTTPS certificates; the page tells you the one setting to switch on if your tailnet needs it).' },
+    { t: 'tip', x: 'Only **one device trades live at a time**, so a bet is never placed twice. If the computer is armed and you arm the phone, the phone asks whether to **take over**; the computer then stops sending live orders and tells you why. Keep the computer on with the program running while you use the phone.' },
+  ] },
+  { id: 'fix', title: 'When something goes wrong: "How to fix"', blocks: [
+    { t: 'p', x: 'Every red notice in the app has a **How to fix** button. It opens a sheet with what happened in plain words, numbered steps for your device (computer, phone through the desktop app, Android app or website), and buttons that take you to the exact screen that fixes it: Connect Kalshi, Test connection, Risk settings, Live controls, the Kalshi API-keys page, and so on. A failed line in Settings → Diagnostics has the same button, and so does a page that fails to draw. **Copy details** puts the exact error on your clipboard for a GitHub issue.' },
+  ] },
   { id: 'styles', title: 'Safe, Balanced and Active', blocks: [
     { t: 'p', x: 'One choice sets dozens of limits. You can still fine-tune each one in Settings.' },
     { t: 'table', head: ['', 'Safe', 'Balanced', 'Active'], rows: [
@@ -184,7 +199,10 @@ export const MANUAL = [
   { id: 'trouble', title: 'Troubleshooting', blocks: [
     { t: 'table', head: ['Problem', 'What to do'], rows: [
       ['"Kalshi rejected the key"', 'The Key ID and private key must be from the same key, created on the same site (practice vs real) as the account type you chose.'],
-      ['Prices work but "Signed requests … blocked"', 'You are on the website: browsers may not send signed requests to Kalshi. Use the Android app (no setup) — see "The Android app". Your key is fine.'],
+      ['Prices work but "Signed requests … blocked"', 'You are on the website: browsers may not send signed requests to Kalshi. Use the desktop app or the Android app (no setup) — see those sections. Your key is fine.'],
+      ['Phone: "This site can\'t be reached" from the QR code', 'Phone and computer must be on the same Wi-Fi (not guest Wi-Fi, not mobile data), the program must be running, and Windows Firewall must allow Kalshi Quant on Private networks. Anywhere else: use the Tailscale QR code. The phone page on the computer (Settings → Desktop app & phone → Step-by-step phone setup) lists every fix.'],
+      ['Phone: "Secure storage needs HTTPS"', 'You opened an http:// address. Use the QR code — it is https:// — and continue past the one-time warning.'],
+      ['"Live trading is already running on …"', 'Another device holds live trading. Press Take over on this one, or leave it trading there.'],
       ['"Failed to fetch" / network error', 'The phone could not reach Kalshi or a data feed at all. Check Wi-Fi / mobile data and try again.'],
       ['"Clock is off"', 'Turn on automatic time on your computer. Kalshi rejects requests more than 30 seconds out.'],
       ['It is not placing any real orders', 'Open the go-live sheet (tap the Live banner, or Settings → Account → Go live): it checks account, key, connection, arming and the bot, each with a fix button. If you armed with **Prove it first**, strategies paper-trade until they pass the statistical gate — choose **Trade now** to use real money right away. Also check the kill switch and that a bet has actually passed every rule (Coach → Why isn\'t it trading?).'],

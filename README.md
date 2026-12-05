@@ -11,7 +11,16 @@ A free, no-build trading research and execution system for [Kalshi](https://kals
 4. **Connect Kalshi** with the wizard — practice account first.
 5. **Go live**: pick Live (or tap *Arm now* in the banner). One guided sheet checks your account, key and connection, shows your balance, and arms with one tap — choose *Trade now* to use the balance right away, or *Prove it first* to paper-trade until a strategy passes the statistical gate. Arming and your connection are restored automatically after a refresh or app restart.
 
-> **Why an app?** Kalshi serves public prices to web pages but refuses *signed* requests (balance, orders) from them — browsers block those. The website still runs demo and paper trading and can be installed to the home screen; live orders from the website need the optional relay in `worker/cors-proxy.js`. The Android app does not.
+## Desktop app (Windows · macOS · Linux) + your phone
+The **Desktop app** workflow (`.github/workflows/desktop.yml`) tests everything, then builds a one-file program for each system and publishes them on the release **desktop-app** (`https://github.com/<you>/<repo>/releases/tag/desktop-app`); each run's zips are also under *Actions → Desktop app → Artifacts* (`Kalshi-Quant-App-Windows`, `-macOS-AppleSilicon`, `-macOS-Intel`, `-Linux-x64`, `-Linux-ARM64`).
+1. Download the zip for your computer, unzip, double-click **Kalshi Quant** (read `READ-ME-FIRST.txt`: Windows "More info → Run anyway", Mac right-click → Open — the app is not code-signed). It installs itself, adds a shortcut and opens in its own window.
+2. Create your account and connect your Kalshi key on the computer. The program talks to Kalshi itself, so signed requests (balance, orders) just work — no relay, no Android app.
+3. **Phone:** Settings → *Desktop app & phone* (or the `/phone` page) shows two QR codes — **same Wi-Fi** and **Tailscale** (works from anywhere). Scan, accept the one-time certificate warning (the program makes its own HTTPS certificate so encryption works on phones), sign in with the same email + password: your account and key are already there.
+4. Only one device trades live at a time. The other one is told so and gets a *Take over* button.
+
+Every red message in the app has **How to fix ›**: the exact steps for your system and a button that takes you to the right screen. Run from source with `npm run desktop`; build locally with `npm run desktop:build`.
+
+> **Why an app?** Kalshi serves public prices to web pages but refuses *signed* requests (balance, orders) from them — browsers block those. The website still runs demo and paper trading and can be installed to the home screen; live orders from the website need the optional relay in `worker/cors-proxy.js`. The desktop app and the Android app do not.
 
 ## 24/7 unattended
 **Phone off, no server:** the included GitHub Actions workflow runs the bot every 15 minutes (paper by default). Download `bot.config.json` from Settings, commit it, set repo variable `KQE_ENABLED=true`. See `docs/ALWAYS-ON.md`.
@@ -40,7 +49,7 @@ Keep it alive with Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.
 - **Transparency**: every market sheet and the Sources page show the feeds behind a prediction, with links and live health.
 
 ## Tests
-`npm test` (222 offline tests across 11 files, run in parallel; `npm run test:serial` for one at a time incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard, connection cases) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
+`npm test` (245 offline tests across 12 files, run in parallel; `npm run test:serial` for one at a time incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard, connection cases, desktop app ↔ phone end to end) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test; the Desktop app workflow runs them again and smoke-tests each built program before publishing it.
 
 ## Caveats
 - Kalshi API shapes, fees and order semantics can change; `js/kalshi.js` implements the V2 order endpoint (YES-book bid/ask; the NO-side mapping is inferred from the docs — the practice-account order test exists to confirm it on your key).

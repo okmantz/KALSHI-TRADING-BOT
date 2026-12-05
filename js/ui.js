@@ -139,13 +139,19 @@ export function table(id, cols, rows, { empty: emptyText = 'Nothing yet.', onRow
   return wrap;
 }
 
-export function toast(msg, tone = '') {
+/**
+ * Short notice at the bottom. A red one ('bad') always carries a "How to fix" button (fixui.js sets toast.onFix): tapping it opens
+ * the exact steps for that error. `err` is the original error when there is one (better diagnosis than the text alone).
+ */
+export function toast(msg, tone = '', err = null) {
   let box = document.getElementById('toasts');
   if (!box) { box = h('div', { id: 'toasts' }); document.body.append(box); }
-  const t = h('div', { class: 'toast ' + tone, role: 'status', onClick: () => t.remove() }, msg);
+  const fixable = tone === 'bad' && typeof toast.onFix === 'function' && (!toast.canFix || toast.canFix(err || msg)); // a plain "do this first" notice is its own fix
+  const t = h('div', { class: 'toast ' + tone + (fixable ? ' fixable' : ''), role: tone === 'bad' ? 'alert' : 'status', onClick: () => { t.remove(); if (fixable) toast.onFix(err || msg); } },
+    h('span', null, msg), fixable ? h('span', { class: 'fixlink' }, 'How to fix ›') : null);
   while (box.children.length >= 3) box.firstChild.remove(); // never stack a wall of notices over the page
   box.append(t);
-  setTimeout(() => t.remove(), tone === 'bad' ? 8000 : 3800);
+  setTimeout(() => t.remove(), tone === 'bad' ? 12000 : 3800);
 }
 
 export function modal(title, body, actions, { wide = false } = {}) {

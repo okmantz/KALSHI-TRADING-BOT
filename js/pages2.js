@@ -12,6 +12,9 @@ import { flattenTrade } from './trades.js';
 import { predictions, lab, backtest, analytics } from './views2.js';
 import { selftestView } from './views3.js';
 import { connectCard, relayBox } from './connect.js';
+import { desktopCard } from './desktopui.js';
+import { desktopDownloadUrl, fixButton } from './fixui.js';
+import { isDesktopHost, isDesktopLocal } from './desktop.js';
 import { openGoLive } from './golive.js';
 import { isNativeApp, appDownloadUrl } from './platform.js';
 import { accountCard } from './accountui.js';
@@ -165,9 +168,14 @@ export function settingsPage(A) {
       srow('Live trading', 'Arm, test the connection and start trading real money — every step guided.', h('div', { class: 'rowx' }, btn('Test connection', () => A.reconnect(), { kind: 'sm', ico: 'refresh' }), btn(A.real.s.liveArmed && A.mode === 'live' ? 'Live settings' : 'Go live', () => openGoLive(A), { kind: 'sm primary', ico: 'bolt' })), 'live arm armed go live real money trade now test connection reconnect'),
       { label: 'connect kalshi account api key', kw: 'connect kalshi account api key id private key pem login real balance environment production demo test order', el: connectCard(A) },
       srow('Paper money', 'Starting balance for simulated trading.', h('div', { class: 'rowx' }, num('paperBankroll', { min: 10, w: '130px' }), btn('Reset', async () => { if (confirm('Erase the paper account and start over?')) { await e.resetPaper(s.paperBankroll); toast('Paper account reset', 'good'); } }, { kind: 'sm' })), 'bankroll reset starting balance'),
-      isNativeApp()
+      isDesktopHost()
+        ? srow('Connection', isDesktopLocal() ? 'You are in the desktop app: Kalshi is called through the Kalshi Quant program on this computer. Nothing else to set up.' : 'This phone goes through the Kalshi Quant app on your computer. Keep it running.', pill('Direct', 'pos'), 'proxy cors relay worker blocked failed fetch connection desktop app')
+        : isNativeApp()
         ? srow('Connection', 'You are in the Android app: Kalshi is called directly from this phone. Nothing else to set up.', pill('Direct', 'pos'), 'proxy cors relay worker blocked failed fetch connection app android')
-        : { label: 'connection relay android app', kw: 'proxy cors relay worker blocked failed fetch connection app android install download', el: h('div', { class: 'srow full' }, h('div', { class: 'lt' }, h('b', null, 'Connection'), h('small', null, 'Web browsers cannot send signed orders to Kalshi. For live trading install the Android app (no setup), or add a relay below.')), h('div', { class: 'rowx' }, h('a', { class: 'btn primary', href: appDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Get the Android app')), relayBox(A, () => toast('Relay saved — run Test connection to confirm', 'good'))) },
+        : { label: 'connection relay android app', kw: 'proxy cors relay worker blocked failed fetch connection app android install download', el: h('div', { class: 'srow full' }, h('div', { class: 'lt' }, h('b', null, 'Connection'), h('small', null, 'Web browsers cannot send signed orders to Kalshi. For live trading install the desktop app (Windows, Mac, Linux) or the Android app — no setup — or add a relay below.')), h('div', { class: 'rowx wrap' }, h('a', { class: 'btn primary', href: desktopDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Get the desktop app'), h('a', { class: 'btn', href: appDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Get the Android app')), relayBox(A, () => toast('Relay saved — run Test connection to confirm', 'good'))) },
+    ] },
+    { id: 'desktop', title: isDesktopHost() ? 'Desktop app & phone' : 'Desktop app', ico: 'swap', blurb: isDesktopHost() ? 'Put the app on your phone and see which device trades live.' : 'Windows, Mac and Linux — live trading with just your key, plus your phone by QR code.', rows: [
+      { label: 'desktop app phone qr tailscale wifi', kw: 'desktop app phone qr code tailscale wifi wi-fi connect iphone android windows mac linux chromebook install shortcut quit lease', el: h('div', { class: 'srow full' }, desktopCard(A)) },
     ] },
     { id: 'style', title: 'Trading style', ico: 'sliders', blurb: 'The easiest way to set how bold the bot is.', rows: [
       { label: 'style safe balanced active preset', kw: 'style safe balanced active preset aggressive conservative', el: h('div', { class: 'srow full' }, styleCards) },
@@ -223,7 +231,7 @@ export function settingsPage(A) {
       srow('Reset to default', 'Every slider and limit back to its default. Your account, Kalshi key, mode and paper balance are kept.', btn('Reset to default', resetDials, { kind: 'sm danger', ico: 'refresh' }), 'defaults reset restore sliders'),
     ] },
     { id: 'diagnostics', title: 'Diagnostics', ico: 'shield', blurb: 'Check every data feed.', rows: [
-      srow('Connection test', 'Checks Kalshi, weather, sports and crypto feeds.', btn('Run test', async () => { diagOut.replaceChildren(h('p', { class: 'muted' }, 'Testing…')); const r = await e.diagnostics(); diagOut.replaceChildren(table('diag', [{ k: 'ok', label: '', hideLabel: true, r: (x) => h('span', { class: x.ok === true ? 'dot-ok' : x.ok === false ? 'dot-bad' : 'dot-na' }) }, { k: 'name', label: 'Check' }, { k: 'ms', label: 'ms', align: 'r' }, { k: 'detail', label: 'Result', wide: true, r: (x) => h('span', { class: x.ok === false ? 'neg' : 'muted' }, x.detail) }], r)); }, { kind: 'sm primary', ico: 'shield' }), 'connection test diagnostics cors failed'),
+      srow('Connection test', 'Checks Kalshi, weather, sports and crypto feeds.', btn('Run test', async () => { diagOut.replaceChildren(h('p', { class: 'muted' }, 'Testing…')); const r = await e.diagnostics(); diagOut.replaceChildren(table('diag', [{ k: 'ok', label: '', hideLabel: true, r: (x) => h('span', { class: x.ok === true ? 'dot-ok' : x.ok === false ? 'dot-bad' : 'dot-na' }) }, { k: 'name', label: 'Check' }, { k: 'ms', label: 'ms', align: 'r' }, { k: 'detail', label: 'Result', wide: true, r: (x) => x.ok === false ? h('span', { class: 'neg diagfix' }, x.detail, ' ', fixButton(A, new Error(`${x.name}: ${x.detail}`))) : h('span', { class: 'muted' }, x.detail) }], r)); }, { kind: 'sm primary', ico: 'shield' }), 'connection test diagnostics cors failed'),
       { label: 'results', kw: 'results diagnostics', el: diagOut },
     ] },
     { id: 'about', title: 'About', ico: 'info', blurb: '', rows: [{ label: 'about', kw: 'about honest not financial advice disclaimer', el: h('p', { class: 'hint', style: { padding: '14px 0' } }, 'Research software, not financial advice. Trading can lose money. Nothing here guarantees profit: wins in Demo mode come from a simulator, and the only honest test is Paper mode on real markets. The bot shows its own measured win rate and accuracy so you can judge it.') }] },

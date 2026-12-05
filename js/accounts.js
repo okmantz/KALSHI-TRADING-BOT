@@ -165,6 +165,16 @@ export function createAccounts({ storage = globalThis.localStorage, session = gl
       if (o.vault) storage.setItem(VAULT(user.id), JSON.stringify(o.vault));
       return { id: user.id, email: user.email, extra: o.extra || {} };
     },
+    /** bring this device's copy of an account up to date from a backup (same email): new device → added; existing → replaced, same id */
+    async upsertFromBackup(json) {
+      let o; try { o = typeof json === 'string' ? JSON.parse(json) : json; } catch { throw new AccountError('That file is not a backup.', 'format'); }
+      if (o?.kqe !== 'account-backup' || !o.user?.email || !o.user?.salt) throw new AccountError('That file is not a backup.', 'format');
+      const d = read(), u = d.users.find((x) => x.email === normEmail(o.user.email));
+      if (!u) return { ...(await api.importAccount(JSON.stringify(o))), added: true };
+      Object.assign(u, { salt: o.user.salt, iter: o.user.iter, check: o.user.check }); write(d);
+      if (o.vault) storage.setItem(VAULT(u.id), JSON.stringify(o.vault));
+      return { id: u.id, email: u.email, added: false };
+    },
     deleteAccount(s) {
       const d = read(); d.users = d.users.filter((u) => u.id !== s.id); write(d);
       storage.removeItem(VAULT(s.id)); api.signOut();

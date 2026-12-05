@@ -1,0 +1,40 @@
+KALSHI QUANT — desktop app v{{VERSION}}
+=====================================
+
+WHAT IT IS
+  The Kalshi Quant dashboard as a program on your computer. Live trading works with just your Kalshi API key
+  (nothing to deploy), and your phone can use it too: scan a QR code (same Wi-Fi at home, or Tailscale anywhere).
+
+START IT
+  Windows   Unzip (right-click the zip -> Extract All). Open the "Kalshi Quant" folder, double-click KalshiQuant.exe.
+            "Windows protected your PC"? Click "More info" -> "Run anyway" (the app is not code-signed).
+            Windows Firewall asks about "Kalshi Quant"? Tick "Private networks" and click Allow (needed for your phone).
+  Mac       Double-click the zip, then drag "Kalshi Quant" into Applications (optional).
+            FIRST TIME ONLY: right-click (or Control-click) "Kalshi Quant" -> Open -> Open.
+            Still blocked? System Settings -> Privacy & Security -> scroll down -> "Open Anyway".
+  Linux     unzip Kalshi-Quant-Linux-*.zip && ./kalshi-quant/KalshiQuant
+  Chromebook  Settings -> Advanced -> Developers -> turn on "Linux development environment". Move the zip into
+            "Linux files", open the Terminal app and run:
+                unzip Kalshi-Quant-Linux-x64.zip && ./kalshi-quant/KalshiQuant
+            (ARM Chromebook: use the Linux-ARM64 zip.) For your phone, use Tailscale (the Linux container cannot be
+            reached over Wi-Fi).
+
+  The first start installs the app (Windows: your user's Programs folder; Mac: ~/Applications; Linux: ~/.local/share)
+  and adds a "Kalshi Quant" shortcut to your Desktop / Start menu / app menu. After that, delete the zip and use the shortcut.
+  The app opens in its own window. Keep the program running while you use it (on the computer or the phone).
+
+FIRST STEPS IN THE APP
+  1. Create your account (email + password). Everything is encrypted on your computer.
+  2. Settings -> Account & Kalshi -> Connect Kalshi: paste your Key ID and private key (start with Practice).
+  3. Press "Go live" and follow the checklist.
+  4. On your phone: Settings -> Desktop app & phone -> scan the QR code -> continue past the one-time privacy warning
+     (it is your own computer) -> sign in with the SAME email and password. Your key comes over by itself.
+
+IF SOMETHING GOES WRONG
+  Every error in the app has a "How to fix" button with the exact steps. The phone page (http://localhost:8787/phone on the
+  computer) has fixes for Wi-Fi, firewall and Tailscale problems.
+
+STOP IT
+  Windows: close the black Kalshi Quant window. Mac/Linux: in the app, Settings -> Desktop app & phone -> Quit.
+
+Research software, not financial advice. Trading can lose money; no profit is claimed or implied.

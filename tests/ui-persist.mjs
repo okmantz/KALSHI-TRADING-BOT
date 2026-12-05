@@ -32,7 +32,9 @@ await page.click('.welcome .choice.rec');
 await page.waitForFunction(() => window.KQE?.mode === 'demo' && window.KQE.engine.running, null, { timeout: 30000 });
 // set a $25 demo bankroll like the owner did, then trade
 await page.evaluate(async () => { const A = window.KQE; A.engine.s.paperBankroll = 25; A.save(); await A.engine.resetPaper(25); A.engine.s.autoTrade = true; A.save(); });
-await page.waitForFunction(() => window.KQE.engine.trades().length >= 3, null, { timeout: 240000 });
+// the simulated world is a function of the clock: at some hours a $25 book finds an opening every ~minute, at others it takes
+// several — so wait for at least one trade (enough to prove persistence), up to 8 minutes, instead of 3 trades in 4 minutes
+await page.waitForFunction(() => window.KQE.engine.trades().length >= 1, null, { timeout: 480000, polling: 2000 });
 const before = await page.evaluate(async () => { const e = window.KQE.engine; await e.persist(true); return { n: e.trades().length, preds: e.preds.length, bank: e.s.paperBankroll, eq: e.ledger.snapshot(e.markets, Date.now()).equity }; });
 console.log('before reload', before);
 await page.reload();

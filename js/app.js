@@ -18,8 +18,11 @@ import { homePage, marketsPage, tradesPage, openCand, startStopBtn } from './pag
 import { strategiesPage, settingsPage, openCoach } from './pages2.js';
 import { download, toCsv } from './ui.js';
 import { flattenTrade } from './trades.js';
+import { isDesktopHost, desktopSyncUrl } from './desktop.js';
+import { linkAccountsToDesktop } from './desktoplink.js';
+import { installFixIt, pageError, bootError } from './fixui.js';
 
-const VERSION = '4.9.0';
+const VERSION = '5.0.0';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Strategies', strategiesPage], ['data', 'database', 'Sources', sourcesPage], ['settings', 'settings', 'Settings', settingsPage],
@@ -38,6 +41,8 @@ async function boot() {
   // ask the browser to keep this site's storage (trades, history, learning) instead of clearing it when space runs low
   try { navigator.storage?.persist?.().catch(() => {}); } catch { /* unsupported */ }
   const accounts = createAccounts();
+  // desktop app: mirror the (encrypted) account to the program, so a phone signs in with the same email + password
+  if (isDesktopHost()) linkAccountsToDesktop(accounts, { url: desktopSyncUrl() });
   let session = await accounts.restore(), fresh = false;
   let guest = !session && sessionStorage?.getItem(LS.guest) === '1';
   if (!session && !guest) {
@@ -73,7 +78,7 @@ async function boot() {
   const saveDemo = () => { if (demo) saveSettings(demo.s, demoNs); };
 
   const A = {
-    real, s, store, tab: {}, mode: 'paper', engine: real, accounts, account: session, guest, ns, notifier,
+    real, s, store, tab: {}, mode: 'paper', engine: real, accounts, account: session, guest, ns, notifier, version: VERSION,
     save: () => { if (A.engine === real) saveSettings(s, ns); else if (A.engine === demo) saveDemo(); },
     nav: (id) => { if ((location.hash || '#home').slice(1) === id) route(); else location.hash = id; }, top: () => renderTop(), focus: null,
     coach: (q) => openCoach(A, typeof q === 'string' ? q : ''),
@@ -94,6 +99,7 @@ async function boot() {
   };
   A.wasRunning = () => lsGet(A.mode === 'demo' ? kAutoDemo : kAuto) === '1';
   window.KQE = A;
+  installFixIt(A);
   installGoLive(A);
 
   const topEl = h('header', { class: 'top' });
@@ -138,12 +144,12 @@ async function boot() {
     id = ALIAS[id] || id;
     const entry = NAV.find((n) => n[0] === id) || EXTRA.find((n) => n[0] === id) || NAV[0];
     currentId = entry[0];
-    try { current = entry[3](A); main.replaceChildren(current.el); } catch (er) { console.error(er); current = null; main.replaceChildren(h('div', { class: 'note bad' }, 'This page failed to render: ' + (er.message || er))); }
+    try { current = entry[3](A); main.replaceChildren(current.el); } catch (er) { console.error(er); current = null; main.replaceChildren(pageError(A, er)); }
     renderNav(); renderTop(); window.scrollTo(0, 0);
   }
   let pending = false;
   const onUpdate = () => { if (pending) return; pending = true; setTimeout(() => { pending = false; try { const a = document.activeElement; if (!(a && main.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) current?.update?.(); renderTop(); } catch (er) { console.error(er); } }, 500); };
-  const onLog = (l) => { if (l.level === 'error') toast(l.text, 'bad'); };
+  const onLog = (l) => { if (l.level === 'error') toast(l.text, 'bad', new Error(l.text)); };
   const bound = new Set();
   function bind() { for (const e of [real, demo]) if (e && !bound.has(e)) { bound.add(e); e.on('update', () => { if (e === A.engine) onUpdate(); }); e.on('log', (l) => { if (e === A.engine) onLog(l); }); } }
   bind();
@@ -219,4 +225,4 @@ function registerSW() {
 // Chrome's own install prompt: keep it so Settings can offer "Install on this device"
 window.addEventListener?.('beforeinstallprompt', (e) => { e.preventDefault(); window.__kqeInstall = e; });
 registerSW();
-boot().catch((e) => { document.getElementById('app').innerHTML = `<div class="boot"><b>Failed to start:</b>&nbsp;${String(e.message || e)}</div>`; console.error(e); });
+boot().catch((e) => { console.error(e); try { document.getElementById('app').replaceChildren(bootError(e)); } catch { document.getElementById('app').textContent = 'Failed to start: ' + String(e.message || e) + ' — reload the page.'; } });
