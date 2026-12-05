@@ -1,0 +1,95 @@
+# Desktop app (web cross-platform): one zip per computer type, built on every push to main.
+#
+#   test     check + all unit tests + every strategy/bot self-test. No app is built unless these pass.
+#   build    Windows · macOS (Apple silicon) · macOS (Intel) · Linux x64 (also Chromebook) · Linux ARM64 (ARM Chromebook)
+#            each: desktop/build.mjs → bundle the server, inject it into Node (single executable), START the built program and
+#            request its pages + HTTPS (smoke test), zip + sha256. Downloads appear under this run's "Artifacts".
+#   release  pushes to main: the zips are published on the "Desktop app" release (tag desktop-app), which the app links to:
+#            https://github.com/<you>/<repo>/releases/tag/desktop-app      (never marked "latest", so the Android APK link keeps working)
+#
+# The program is not code-signed: Windows shows "Windows protected your PC" (More info → Run anyway) and macOS needs
+# right-click → Open the first time. READ-ME-FIRST.txt in each zip says so.
+name: Desktop app
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: npm run check
+      - run: npm test
+      - run: npm run selftest
+
+  build:
+    name: ${{ matrix.label }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest,   label: Windows }
+          - { os: macos-latest,     label: macOS-AppleSilicon }
+          - { os: macos-15-intel,   label: macOS-Intel, experimental: true }
+          - { os: ubuntu-24.04,     label: Linux-x64 }
+          - { os: ubuntu-24.04-arm, label: Linux-ARM64, experimental: true }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Desktop server tests on this OS
+        run: node tests/engine12.mjs
+      - name: Build, smoke-test and zip the app
+        id: build
+        run: node desktop/build.mjs --label ${{ matrix.label }} --out dist-desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kalshi-Quant-App-${{ matrix.label }}
+          path: |
+            dist-desktop/Kalshi-Quant-${{ matrix.label }}.zip
+            dist-desktop/Kalshi-Quant-${{ matrix.label }}.zip.sha256
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    name: publish the Desktop app release
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dl, pattern: 'Kalshi-Quant-App-*', merge-multiple: true }
+      - name: Publish (replaces the previous desktop build)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dl
+          [ -n "$(ls dl/*.zip 2>/dev/null)" ] || { echo "no zips were built"; exit 1; }
+          VER=$(node -p "require('./package.json').version")
+          gh release delete desktop-app --yes --cleanup-tag 2>/dev/null || true
+          gh release create desktop-app dl/*.zip dl/*.sha256 --latest=false \
+            --title "Desktop app v$VER (build $GITHUB_RUN_NUMBER)" \
+            --notes "Kalshi Quant for your computer — download the zip for yours:
+          - **Windows**: Kalshi-Quant-Windows.zip → Extract All → double-click KalshiQuant.exe (\"Windows protected your PC\" → More info → Run anyway).
+          - **Mac with Apple chip (M1–M4)**: Kalshi-Quant-macOS-AppleSilicon.zip · **older Intel Mac**: Kalshi-Quant-macOS-Intel.zip → first time: right-click the app → Open → Open.
+          - **Linux / Chromebook**: Kalshi-Quant-Linux-x64.zip (ARM Chromebook: Linux-ARM64) → \`unzip … && ./kalshi-quant/KalshiQuant\`.
+
+          The first start installs it with a shortcut. Then: create your account, connect your Kalshi key, and Settings → Desktop app & phone → scan the QR code with your phone (same Wi-Fi, or Tailscale anywhere). Read READ-ME-FIRST.txt inside the zip. Built from ${GITHUB_SHA::7}."
