@@ -4,6 +4,7 @@ import { loadSettings, saveSettings, hasSavedSettings } from './config.js';
 import { createAccounts } from './accounts.js';
 import { authScreen, logoSvg } from './authui.js';
 import { openWizard } from './connect.js';
+import { installGoLive, liveBanner, openGoLive, rememberArm } from './golive.js';
 import { Notifier } from './alerts.js';
 import { sourcesPage, guidePage } from './datapages.js';
 import { researchPage } from './researchui.js';
@@ -18,7 +19,7 @@ import { strategiesPage, settingsPage, openCoach } from './pages2.js';
 import { download, toCsv } from './ui.js';
 import { flattenTrade } from './trades.js';
 
-const VERSION = '4.8.0';
+const VERSION = '4.9.0';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Strategies', strategiesPage], ['data', 'database', 'Sources', sourcesPage], ['settings', 'settings', 'Settings', settingsPage],
@@ -83,11 +84,17 @@ async function boot() {
       if (m === A.mode && A.engine) return;
       A.engine.stop();
       if (m === 'demo') { demo = demo || await makeDemo(); A.engine = demo; }
-      else { A.engine = real; s.mode = m === 'live' ? 'live' : 'paper'; if (m !== 'live') s.liveArmed = false; saveSettings(s, ns); real.applySettings(); }
-      A.mode = m; lsSet(kMode, m); bind(); route(); if (!quiet) toast(m === 'demo' ? 'Demo mode — simulated exchange, no account needed.' : m === 'live' ? 'Live mode selected. Nothing is sent until you arm it in Trade.' : 'Paper mode — real market data, simulated fills.', m === 'live' ? 'bad' : 'good');
+      else { A.engine = real; s.mode = m === 'live' ? 'live' : 'paper'; if (m !== 'live') { s.liveArmed = false; rememberArm(ns, null); } saveSettings(s, ns); real.applySettings(); }
+      A.mode = m; lsSet(kMode, m); bind(); route();
+      if (!quiet) {
+        if (m === 'live' && !s.liveArmed) openGoLive(A); // switching to Live walks you through whatever is left (key, test, arm)
+        else toast(m === 'demo' ? 'Demo mode — simulated exchange, no account needed.' : m === 'live' ? 'Live mode.' : 'Paper mode — real market data, simulated fills.', 'good');
+      }
     },
   };
+  A.wasRunning = () => lsGet(A.mode === 'demo' ? kAutoDemo : kAuto) === '1';
   window.KQE = A;
+  installGoLive(A);
 
   const topEl = h('header', { class: 'top' });
   const bannerEl = h('div');
@@ -119,11 +126,11 @@ async function boot() {
       st.kill.on ? pill('KILL SWITCH', 'neg') : null, st.dayHalt.on ? pill('DAY HALT', 'warn') : null,
       h('div', { class: 'seg' }, [['demo', 'Demo'], ['paper', 'Paper'], ['live', 'Live']].map(([m, l]) => h('button', { type: 'button', class: A.mode === m ? 'on' : '', onClick: () => A.setMode(m) }, l))),
       e.running ? btn('Stop', () => A.stop(), { kind: 'sm startbtn', ico: 'stop' }) : btn('Start', () => A.start(), { kind: 'sm primary startbtn', ico: 'play' }));
-    const live = A.mode === 'live', sx = e.s;
+    const live = A.mode === 'live';
     bannerEl.className = '';
     bannerEl.replaceChildren(
       A.mode === 'demo' ? h('div', { class: 'banner demo' }, icon('flask', 18), h('span', null, h('b', null, 'DEMO — '), 'simulated markets & fills. Not evidence of profitability.'))
-        : live ? h('div', { class: 'banner live' }, icon('warn', 18), h('span', null, sx.liveArmed ? `LIVE ARMED on ${sx.env.toUpperCase()} — real orders can be sent (cap $${sx.risk.maxOrderUsd}/order).` : 'Live selected, NOT armed — no orders will be sent. Arm in Trade.'))
+        : live ? liveBanner(A)
           : h('div', { class: 'banner' }, icon('shield', 18), h('span', null, 'Paper mode — real market data, simulated fills. No real orders.')));
   }
   function route() {
@@ -177,6 +184,8 @@ async function boot() {
     if (real.s.mode === 'live' || lastMode === 'live') await A.setMode('live', true);
     if (lsGet(kAuto) === '1') { real.start(); renderTop(); }
   }
+  // reconnect on every start: reload the saved key, test Kalshi, and re-arm live trading if it was armed when you left
+  if (real.signer) A.reconnect({ quiet: true });
   // save everything the moment the page is hidden or closed (the periodic save runs every 20 s; this closes the gap)
   const flushAll = () => { for (const e of [real, demo]) if (e) e.persist(true).catch(() => {}); saveSettings(s, ns); saveDemo(); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });

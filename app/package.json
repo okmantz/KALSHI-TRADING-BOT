@@ -1,7 +1,7 @@
 {
   "name": "kalshi-quant-engine-android",
   "private": true,
-  "version": "4.8.0",
+  "version": "4.9.0",
   "description": "Android wrapper for the Kalshi Quant Engine. Native HTTP: signed Kalshi requests go straight from the phone to Kalshi (no browser CORS block, no relay).",
   "type": "module",
   "scripts": {

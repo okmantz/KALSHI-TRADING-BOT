@@ -2,6 +2,7 @@
 import { h, card, kpi, pill, btn, note, table, cls, signed, money, lineChart, bars, modal, toast, download, toCsv } from './ui.js';
 import { fmtUsd, fmtPct, fmtDur, isNum, fmtNum } from './util.js';
 import { FAMILIES } from './analytics.js';
+import { openGoLive } from './golive.js';
 
 const c1 = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
 const ago = (ts) => (ts ? fmtDur(Date.now() - ts) + ' ago' : 'never');
@@ -169,8 +170,7 @@ export function execution(A) {
   const status = h('div');
   const orders = h('div');
   const e = A.engine;
-  const ack = { checked: false, text: '' };
-  const renderStatus = () => {
+    const renderStatus = () => {
     const s = e.s, st = e.getState(), snap = st.snap, r = s.risk;
     const dayLoss = snap.dayStart > 0 ? Math.max(0, (snap.dayStart - snap.equity) / snap.dayStart) : 0;
     const dd = snap.peak > 0 ? Math.max(0, (snap.peak - snap.equity) / snap.peak) : 0;
@@ -181,17 +181,13 @@ export function execution(A) {
       h('div', { class: 'grid g2' },
         card('Mode & live arming', h('div', null,
           h('div', { class: 'bar-row' },
-            h('label', { class: 'f' }, 'Trading mode', h('select', { onChange: (ev) => { s.mode = ev.target.value; s.liveArmed = false; A.save(); e.applySettings(); renderStatus(); } }, ['paper', 'live'].map((v) => h('option', { value: v, selected: s.mode === v }, v === 'paper' ? 'Paper (simulated fills)' : 'Live (real orders)')))),
+            h('label', { class: 'f' }, 'Trading mode', h('select', { onChange: (ev) => { A.setMode(ev.target.value); } }, ['paper', 'live'].map((v) => h('option', { value: v, selected: s.mode === v }, v === 'paper' ? 'Paper (simulated fills)' : 'Live (real orders)')))),
             h('label', { class: 'f' }, 'Environment', h('select', { onChange: (ev) => { s.env = ev.target.value; A.save(); e.applySettings(); renderStatus(); } }, [['prod', 'Production'], ['demo', 'Demo (fake money)'], ['prod_legacy', 'Production (legacy host)'], ['demo_legacy', 'Demo (legacy host)']].map(([v, l]) => h('option', { value: v, selected: s.env === v }, l)))),
             h('label', { class: 'f row' }, h('input', { type: 'checkbox', checked: s.autoTrade, onChange: (ev) => { s.autoTrade = ev.target.checked; A.save(); A.top(); } }), 'Auto-trade ready signals')),
           !live ? note('Paper mode: orders are simulated against the real order book (depth walk, fees, conservative maker fills). No request that can move money is ever sent.', 'good') : h('div', null,
-            note(`LIVE mode on ${s.env.toUpperCase()}. Real orders go out only when armed, the kill switch is clear, ${s.edge.requireGate ? 'the model family has passed the statistical gate, ' : ''}and each order is ≤ $${r.maxOrderUsd}. Start on Demo.`, 'warn'),
-            s.liveArmed ? h('div', { class: 'bar-row' }, pill('ARMED', 'neg'), btn('Disarm', () => { e.disarm(); renderStatus(); }, { kind: 'good' })) : h('div', null,
-              h('label', { class: 'f row' }, h('input', { type: 'checkbox', checked: ack.checked, onChange: (ev) => { ack.checked = ev.target.checked; } }), 'I understand this engine is unproven, can lose money, and I accept responsibility for every order it sends.'),
-              h('div', { class: 'bar-row', style: { marginTop: '8px' } }, h('input', { placeholder: 'type ARM LIVE', value: ack.text, onInput: (ev) => { ack.text = ev.target.value; } }), btn('Arm live trading', async () => {
-                if (!ack.checked || ack.text.trim() !== 'ARM LIVE') return toast('Tick the box and type ARM LIVE exactly.', 'bad');
-                try { await e.armLive(); renderStatus(); } catch (er) { toast(er.message, 'bad'); }
-              }, { kind: 'danger' }))))),
+            note(`LIVE mode on ${s.env.toUpperCase()}. Real orders go out only when armed, the kill switch is clear, ${s.edge.requireGate ? 'the model family has passed the statistical gate, ' : ''}and each order is ≤ $${r.maxOrderUsd}.`, 'warn'),
+            s.liveArmed ? h('div', { class: 'bar-row' }, pill('ARMED', 'neg'), btn('Test connection', () => A.reconnect(), { kind: 'sm', ico: 'refresh' }), btn('Disarm', () => { A.disarmNow ? A.disarmNow() : e.disarm(); renderStatus(); }, { kind: 'good' }))
+              : h('div', { class: 'bar-row' }, btn('Arm live trading', () => openGoLive(A), { kind: 'primary', ico: 'bolt' }), btn('Test connection', () => A.reconnect(), { kind: 'sm', ico: 'refresh' })))),
         ),
         card('Circuit breakers', h('div', null,
           st.kill.on ? note(`KILL SWITCH TRIPPED: ${st.kill.reason}`, 'bad') : st.dayHalt.on ? note('Day halt: ' + st.dayHalt.reason, 'warn') : note('All breakers clear.', 'good'),

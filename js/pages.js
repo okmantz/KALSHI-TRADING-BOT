@@ -7,6 +7,7 @@ import { flattenTrade, tradeSummary } from './trades.js';
 import { coachSteps } from './coach.js';
 import { execution } from './views1.js';
 import { sourceList } from './datapages.js';
+import { readinessCard, openGoLive } from './golive.js';
 
 export const c1 = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
 export const pc = (x) => (isNum(x) ? Math.round(x * 100) + '%' : '—');
@@ -104,6 +105,7 @@ export function homePage(A) {
     const recent = rows.slice(0, 6);
     root.replaceChildren(
       h('div', { class: 'homeseg' }, segmented([['demo', 'Demo', 'flask'], ['paper', 'Paper', 'markets'], ['live', 'Live', 'bolt']], A.mode, (m) => A.setMode(m), { full: true })),
+      !demo && (s.mode === 'live' || A.account) ? (s.mode === 'live' || A.real.signer ? readinessCard(A) : h('button', { type: 'button', class: 'golivecta', onClick: () => openGoLive(A) }, h('span', { class: 'ic' }, icon('bolt', 20)), h('span', null, h('b', null, 'Trade real money'), h('small', null, 'Connect Kalshi and go live — guided, about 2 minutes')), icon('arrow', 18))) : null,
       hero, nextCard, kp,
       h('div', { class: 'grid g2' },
         card('Best bets right now', top.length ? h('div', { class: 'opps', style: { gridTemplateColumns: 'minmax(0,1fr)' } }, top.map((c) => oppCard(A, c))) : empty(e.running ? 'Looking for a good bet…' : 'Nothing yet', e.running ? 'Signals appear here when the data shows a real edge.' : 'Start the bot and its best opportunities show up here.', null, 'markets'), { actions: btn('See all', () => A.nav('markets'), { kind: 'sm ghost' }) }),

@@ -13,7 +13,7 @@
 //   KQE_MODE=paper|live   KQE_STYLE=safe|balanced|active   KQE_AUTOTRADE=1   KQE_BANKROLL=1000
 //   KQE_GROWTH=auto|always|off   KQE_GROWTH_THRESHOLD=100   (small-account Turbo: see Settings → Trading style)
 //   bot.config.json (optional, next to package.json): any settings object — e.g. the file the dashboard's "Export for 24/7" button writes
-//   KQE_ARM_LIVE=I_UNDERSTAND (live only)   KQE_MAX_ORDER_USD=25
+//   KQE_ARM_LIVE=I_UNDERSTAND (live only)   KQE_MAX_ORDER_USD=25   KQE_TRADE_NOW=1 (live: every strategy may trade real money right away)
 //   KQE_WEBHOOK_URL  (Discord / Slack / ntfy / any JSON webhook)     KQE_ODDS_API_KEY (optional sports consensus)
 //   KQE_STATUS_PORT=8787  KQE_STATUS_TOKEN=<secret>   (health + status page for your phone / uptime monitor)
 //   KQE_HEARTBEAT_URL   a "dead-man's switch" URL (healthchecks.io, Better Stack, Uptime Kuma push…): pinged every 5 min while the bot is healthy, so YOU get
@@ -56,6 +56,7 @@ if (E.KQE_MAX_ORDER_USD) s.risk.maxOrderUsd = +E.KQE_MAX_ORDER_USD;
 if (E.KQE_ODDS_API_KEY) s.sports.oddsApiKey = E.KQE_ODDS_API_KEY;
 if (E.KQE_AUTOTRADE) s.autoTrade = E.KQE_AUTOTRADE === '1';
 if (E.KQE_GROWTH) { if (!['auto', 'always', 'off'].includes(E.KQE_GROWTH)) { console.error('KQE_GROWTH must be auto, always or off'); process.exit(2); } s.growth.mode = E.KQE_GROWTH; }
+if (E.KQE_TRADE_NOW) s.edge.requireGate = E.KQE_TRADE_NOW !== '1';
 if (E.KQE_GROWTH_THRESHOLD) s.growth.threshold = Math.max(1, +E.KQE_GROWTH_THRESHOLD || 100);
 if (!['paper', 'live'].includes(s.mode)) { console.error('KQE_MODE must be paper or live'); process.exit(2); }
 const wantLive = s.mode === 'live';

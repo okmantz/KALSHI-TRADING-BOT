@@ -1,7 +1,7 @@
 // pages2.js — Strategies, Settings and the Coach. Everything is sectioned, searchable and written in plain language.
 import { h, card, kpi, pill, btn, note, empty, segmented, tabbed, table, cls, money, lineChart, icon, toast, toggle, modal, download, toCsv } from './ui.js';
 import { fmtUsd, fmtPct, fmtNum, isNum } from './util.js';
-import { DEFAULTS, PRESETS, applyPreset, detectPreset, runnerConfig } from './config.js';
+import { DEFAULTS, PRESETS, applyPreset, detectPreset, runnerConfig, resetTuning } from './config.js';
 import { Engine } from './engine.js';
 import { MemStore } from './store.js';
 import { createDemoWorld, demoSettings } from './demo.js';
@@ -12,6 +12,7 @@ import { flattenTrade } from './trades.js';
 import { predictions, lab, backtest, analytics } from './views2.js';
 import { selftestView } from './views3.js';
 import { connectCard, relayBox } from './connect.js';
+import { openGoLive } from './golive.js';
 import { isNativeApp, appDownloadUrl } from './platform.js';
 import { accountCard } from './accountui.js';
 import { edgeMapView } from './datapages.js';
@@ -150,12 +151,18 @@ export function settingsPage(A) {
   const sw = (path) => toggle(!!getP(s, path), (v) => { setP(s, path, v); commit(); });
   const sl = (o) => slider(A, o);
   const diagOut = h('div');
+  const resetDials = () => {
+    if (A.mode === 'demo') return toast('Switch to Paper or Live first — the demo has its own fixed settings.', 'bad');
+    if (!confirm('Reset every slider and limit to its default? Your account, Kalshi key, mode, arming and paper balance are kept.')) return;
+    resetTuning(s); commit(); A.nav('settings'); toast('Settings reset to defaults (Balanced style)', 'good');
+  };
   const styleCards = h('div', { class: 'styles' });
   const paintStyles = () => { const cur = detectPreset(s); styleCards.replaceChildren(...Object.entries(PRESETS).map(([k, p]) => h('button', { type: 'button', class: 'stylecard' + (cur === k ? ' on' : ''), onClick: () => { applyPreset(s, k); commit(); paintStyles(); toast(`${p.label} style applied`, 'good'); } }, h('b', null, p.label), h('small', null, p.blurb)))); };
   paintStyles();
   const sections = [
     { id: 'account', title: 'Account & Kalshi', ico: 'key', blurb: 'Your sign-in and your Kalshi connection. Demo and Paper never need a Kalshi key.', rows: [
       { label: 'your account sign in password backup', kw: 'your account sign in sign out password backup email delete guest', el: accountCard(A) },
+      srow('Live trading', 'Arm, test the connection and start trading real money — every step guided.', h('div', { class: 'rowx' }, btn('Test connection', () => A.reconnect(), { kind: 'sm', ico: 'refresh' }), btn(A.real.s.liveArmed && A.mode === 'live' ? 'Live settings' : 'Go live', () => openGoLive(A), { kind: 'sm primary', ico: 'bolt' })), 'live arm armed go live real money trade now test connection reconnect'),
       { label: 'connect kalshi account api key', kw: 'connect kalshi account api key id private key pem login real balance environment production demo test order', el: connectCard(A) },
       srow('Paper money', 'Starting balance for simulated trading.', h('div', { class: 'rowx' }, num('paperBankroll', { min: 10, w: '130px' }), btn('Reset', async () => { if (confirm('Erase the paper account and start over?')) { await e.resetPaper(s.paperBankroll); toast('Paper account reset', 'good'); } }, { kind: 'sm' })), 'bankroll reset starting balance'),
       isNativeApp()
@@ -196,7 +203,7 @@ export function settingsPage(A) {
       srow('Order style', 'Taker pays a fee for instant fills. Maker waits at a better price.', h('select', { onChange: (ev) => { s.exec.style = ev.target.value; commit(); } }, [['taker', 'Taker — instant'], ['maker', 'Maker — patient']].map(([v, l]) => h('option', { value: v, selected: s.exec.style === v }, l))), 'taker maker fee'),
       srow('Sell early when overpriced by', 'Sell a bet early if the market pays this much above the bot\'s fair value.', sl({ label: 'Early-sell margin', path: 'exec.exitMargin', min: 1, max: 15, step: 0.5, scale: 100, fmt: (v) => v.toFixed(1) + '¢' }), 'exit sell early'),
       srow('Minimum hold time (seconds)', 'Stops the bot from flipping a bet on noise.', num('exec.minHoldSec', { min: 0, w: '110px' }), 'hold churn'),
-      srow('Require statistical gate for live', 'A model must prove itself before real money. Keep on.', sw('edge.requireGate'), 'gate live safety'),
+      srow('Prove strategies before real money', 'On: a strategy paper-trades until it beats the market with statistical significance, then gets real money. Off ("trade now"): every strategy can place real orders right away, small while unproven.', sw('edge.requireGate'), 'gate live safety prove trade now'),
     ] },
     { id: 'always', title: 'Run while my phone is off', ico: 'bolt', blurb: 'This page only trades while it is open. For round-the-clock trading the same engine runs as a headless runner.', rows: [
       { label: 'run while phone is off 24/7 always on background github actions server runner', kw: 'run while phone is off 24/7 always on background github actions server runner export config bot.config.json auto trade', el: h('div', { class: 'srow full' }, h('div', { class: 'stack' },
@@ -213,7 +220,7 @@ export function settingsPage(A) {
       srow('Export all trades', 'Spreadsheet-ready CSV with the data behind every trade.', h('div', { class: 'rowx' }, btn('CSV', () => download('kalshi-trades.csv', toCsv(e.trades().map(flattenTrade)), 'text/csv'), { kind: 'sm primary', ico: 'download' }), btn('JSON', () => download('kalshi-trades.json', JSON.stringify(e.trades(), null, 2), 'application/json'), { kind: 'sm' })), 'export trades csv json'),
       srow('Full backup', 'Settings, ledgers and prediction log.', btn('Download backup', () => download('kalshi-quant-backup.json', JSON.stringify({ settings: { ...s, keyId: '' }, ledgers: e.ledgers, predictions: e.preds, calibRules: e.calibRules }), 'application/json'), { kind: 'sm' }), 'backup'),
       srow('Clear prediction log', 'Model accuracy and trust start over.', btn('Clear', async () => { if (confirm('Delete all logged predictions?')) { await e.store.clear('predictions'); e.preds = []; e.lastLogged.clear(); e.refreshGates(); e.refreshLearn(); toast('Cleared'); } }, { kind: 'sm' }), 'predictions reset'),
-      srow('Restore default settings', '', btn('Restore', () => { if (A.mode === 'demo') return toast('Switch to Paper first — the demo has its own fixed settings.', 'bad'); if (confirm('Reset every setting?')) { Object.assign(s, structuredClone(DEFAULTS)); commit(); A.nav('settings'); } }, { kind: 'sm danger' }), 'defaults reset'),
+      srow('Reset to default', 'Every slider and limit back to its default. Your account, Kalshi key, mode and paper balance are kept.', btn('Reset to default', resetDials, { kind: 'sm danger', ico: 'refresh' }), 'defaults reset restore sliders'),
     ] },
     { id: 'diagnostics', title: 'Diagnostics', ico: 'shield', blurb: 'Check every data feed.', rows: [
       srow('Connection test', 'Checks Kalshi, weather, sports and crypto feeds.', btn('Run test', async () => { diagOut.replaceChildren(h('p', { class: 'muted' }, 'Testing…')); const r = await e.diagnostics(); diagOut.replaceChildren(table('diag', [{ k: 'ok', label: '', hideLabel: true, r: (x) => h('span', { class: x.ok === true ? 'dot-ok' : x.ok === false ? 'dot-bad' : 'dot-na' }) }, { k: 'name', label: 'Check' }, { k: 'ms', label: 'ms', align: 'r' }, { k: 'detail', label: 'Result', wide: true, r: (x) => h('span', { class: x.ok === false ? 'neg' : 'muted' }, x.detail) }], r)); }, { kind: 'sm primary', ico: 'shield' }), 'connection test diagnostics cors failed'),
@@ -233,7 +240,7 @@ export function settingsPage(A) {
     content.replaceChildren(...(vis.length ? vis.map(({ sec, rows }) => h('section', { class: 'setsec', id: 'set-' + sec.id }, card(sec.title, rows.map((r) => r.el), { sub: sec.blurb }))) : [empty('No settings match', 'Try a different word, or ask the coach.', btn('Ask the coach', () => A.coach(search.value), { kind: '' }), 'search')]));
   }
   paint();
-  root.append(h('div', { class: 'searchbox' }, icon('search', 18), search), h('div', { class: 'setlayout' }, nav, content));
+  root.append(h('div', { class: 'settop' }, h('div', { class: 'searchbox' }, icon('search', 18), search), btn('Reset to default', resetDials, { kind: 'sm', ico: 'refresh', title: 'Reset sliders and limits to their defaults' })), h('div', { class: 'setlayout' }, nav, content));
   if (focus) setTimeout(() => document.getElementById('set-' + focus)?.scrollIntoView({ block: 'start' }), 60);
   return { el: root };
 }

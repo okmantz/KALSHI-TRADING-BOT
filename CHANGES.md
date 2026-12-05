@@ -1,3 +1,17 @@
+# v4.9.0
+
+**It just works: one guided screen to live trading, arming that survives a refresh, automatic reconnect, "trade now".**
+- **Why it wasn't trading.** In Live mode every strategy had to pass a statistical gate (weeks of settled paper results) before it could send a real order; a new account has none, so every bet went to the paper "proving ground" and the real account sat idle. There is now a clear choice when you arm: **Trade now** (every strategy can place real orders right away — unproven ones bet small; Turbo lets a $15 account place whole-contract bets) or **Prove it first** (the old behaviour). Settings → Order execution → "Prove strategies before real money" switches it later. Runner: `KQE_TRADE_NOW=1`.
+- **Arming is remembered.** It used to be wiped on every refresh by design. Now it is saved per account and restored after a refresh / app restart — but only after Kalshi has answered with your balance (no blind re-arm). Switching to Paper or pressing Disarm forgets it.
+- **Reconnect on its own.** On every start, when the app comes back to the foreground (after 20 s+), and when the phone gets signal back, the app reloads your key from the encrypted vault, tests Kalshi, re-arms and keeps the bot running. Every "Test connection" button does the same on demand (top banner, Settings → Account, Trades → Live & risk controls, the go-live sheet).
+- **Guided go-live sheet** (`js/golive.js`): account → app/relay → key → connection (shows your balance) → arm → bot running, each step with its own button. Opens automatically when you pick Live, from the banner ("Live, not armed — Arm now"), from Home, and from Trades. One tick-box + one button arms, turns on auto-trade and starts the bot. The old "type ARM LIVE" box is gone.
+- **Home** shows a readiness card in Live (or a "Trade real money" shortcut once you have an account); the live banner shows balance, order cap and whether it is trading, or a plain-words error with a Test connection button.
+- **Stays signed in in the Android app** (the session is always kept on the phone), and the wizard ends in the go-live sheet instead of "press ARM on the Trades page".
+- **Reset to default** button at the top of Settings: every slider and limit back to default; account, key, mode, arming, paper balance, alerts and learned calibration are kept. (The old "Restore" reset everything, including your connection.)
+- **Tests**: `tests/engine11.mjs` (9, in `npm test`: saved arming, reset, connection errors, a $15 live account places real orders on the simulated exchange with Trade now and none with Prove first, kill switch still wins, runner flag) and `tests/ui-golive.mjs` (headless Chrome, phone size, Android app against a simulated Kalshi with $15.01: create account → connect → one-tap arm → reload re-arms → every page → connection lost/restored → reset to default → Paper disarms). 222 unit tests + 31 self-test checks + four headless-browser suites pass.
+
+**What this does NOT claim**: nothing here makes a strategy profitable. "Trade now" means real money is used by models that have not yet shown an edge on live markets; you can lose the balance. Every existing limit (per-order cap, daily-loss stop, drawdown kill switch, confirmation scans, edge after fees) still applies. Live behaviour against the real Kalshi API was not reachable from the build sandbox.
+
 # v4.8.0
 
 **Connecting from your phone, fixed — plus an installable Android app and a phone-first redesign.**

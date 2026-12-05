@@ -33,7 +33,7 @@ export async function forgetCredentials(A) {
 
 export function openWizard(A, { startStep = 0, onDone } = {}) {
   const real = A.real, s = real.s;
-  const st = { env: s.env === 'demo' ? 'demo' : 'prod', keyId: s.keyId || '', pem: '', style: s.style || 'balanced', mode: 'paper', tested: null, balance: null, orderTest: null };
+  const st = { env: s.env === 'demo' ? 'demo' : 'prod', keyId: s.keyId || '', pem: '', style: s.style || 'balanced', mode: s.mode === 'live' ? 'live' : 'paper', tested: null, balance: null, orderTest: null };
   let step = startStep, close = () => {};
   const body = h('div', { class: 'wiz' });
   const STEPS = ['Account type', 'Create a key', 'Paste your key', 'Test', 'Style & mode'];
@@ -129,7 +129,7 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
       h('div', { class: 'grid g2' },
         optionCard('markets', 'Paper trading', 'Real prices, simulated fills. The bot builds the track record it needs before it may use real money.', st.mode === 'paper', () => { st.mode = 'paper'; paint(); }, 'Recommended'),
         st.paperOnly ? optionCard('bolt', 'Live trading', 'Needs the Android app (or a relay) — this browser cannot send orders to Kalshi. Paper trading works here.', false, () => toast('Live orders need the Android app — see the previous step.', 'warn'), 'Android app') : optionCard('bolt', st.env === 'demo' ? 'Live on practice money' : 'Live with real money', 'Real orders. Models trade small until they prove themselves; you stay in control with limits and a kill switch.', st.mode === 'live', () => { st.mode = 'live'; paint(); })),
-      st.mode === 'live' ? note(st.env === 'demo' ? 'Practice money — a safe way to watch real orders flow.' : 'Real money. Orders happen only after you press ARM on the Trades page. Each order is capped at your "Max dollars per order" setting, and the kill switch stops everything.', st.env === 'demo' ? 'good' : 'warn') : null,
+      st.mode === 'live' ? note(st.env === 'demo' ? 'Practice money — a safe way to watch real orders flow.' : 'Real money. After Finish you get one screen to arm and start trading. Each order is capped at your "Max dollars per order" setting, and the kill switch stops everything.', st.env === 'demo' ? 'good' : 'warn') : null,
       nav(true, () => { finish(); }, 'Finish setup')),
   ];
   const optionCard = (ic, title, text, on, fn, tag) => h('button', { type: 'button', class: 'optcard' + (on ? ' on' : ''), onClick: fn }, h('span', { class: 'ic' }, icon(ic, 22)), h('b', null, title, tag ? h('em', null, tag) : null), h('small', null, text), on ? h('span', { class: 'tick' }, icon('check', 16)) : null);
@@ -147,10 +147,10 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
     s.env = st.env; s.mode = st.mode; s.liveArmed = false; s.setupDone = true;
     if (st.mode === 'paper') s.autoTrade = true; // paper money is safe: start working (and building the track record that unlocks real money) immediately
     A.save(); real.applySettings(); A.top();
-    close(); toast(st.mode === 'live' ? 'Connected. Press ARM on the Trades page when you are ready.' : 'Connected. The bot is now paper-trading real prices.', 'good');
-    await A.setMode(st.mode === 'live' ? 'live' : 'paper');
-    if (st.mode === 'paper') A.start?.();
-    onDone?.(st); A.nav(st.mode === 'live' ? 'trades' : 'home');
+    close();
+    if (st.mode === 'live') { await A.setMode('live'); A.reconnect?.({ quiet: true }); } // setMode opens the go-live checklist: one tap to arm
+    else { toast('Connected. The bot is now paper-trading real prices.', 'good'); await A.setMode('paper', true); A.start?.(); }
+    onDone?.(st); A.nav('home');
   }
   function paint() { body.replaceChildren(stepper(), h('div', { class: 'stepcount' }, `Step ${step + 1} of ${STEPS.length}`, h('b', null, STEPS[step])), h('div', { class: 'wizbody' }, screens[step]())); body.closest('.mbody')?.scrollTo?.(0, 0); }
   paint();
@@ -166,11 +166,12 @@ export function connectCard(A) {
     const on = !!real.signer;
     wrap.replaceChildren(h('div', { class: 'conncard' },
       h('div', { class: 'cc-head' }, h('span', { class: 'cc-ic ' + (on ? 'on' : '') }, icon(on ? 'link' : 'key', 22)),
-        h('div', null, h('b', null, on ? 'Kalshi connected' : 'Kalshi not connected'), h('small', null, on ? `${s.env === 'demo' ? 'Practice account' : 'Real-money account'} · key ${s.keyId ? s.keyId.slice(0, 8) + '…' : ''}` : 'Paper trading and demo work without a key.')),
+        h('div', null, h('b', null, on ? 'Kalshi connected' : 'Kalshi not connected'), h('small', null, on ? `${s.env === 'demo' ? 'Practice account' : 'Real-money account'} · key ${s.keyId ? s.keyId.slice(0, 8) + '…' : ''}${A.conn?.state === 'ok' ? ` · balance ${fmtUsd(A.conn.balance)}` : A.conn?.text ? ' · ' + A.conn.text : ''}` : 'Paper trading and demo work without a key.')),
         h('span', { class: 'sp' }), on ? pill(s.env === 'demo' ? 'Practice' : 'Real money', s.env === 'demo' ? 'acc' : 'warn') : pill('Not connected')),
       h('div', { class: 'rowx' },
         btn(on ? 'Reconnect / change key' : 'Connect Kalshi', () => openWizard(A, { onDone: paint }), { kind: 'primary', ico: 'link' }),
-        on ? btn('Test connection', () => openWizard(A, { startStep: 3, onDone: paint }), { ico: 'shield' }) : null,
+        on ? btn('Test connection', async () => { await (A.reconnect ? A.reconnect() : null); paint(); }, { ico: 'refresh' }) : null,
+        on ? btn('Full test', () => openWizard(A, { startStep: 3, onDone: paint }), { kind: 'ghost', ico: 'shield' }) : null,
         on ? btn('Disconnect', async () => { if (confirm('Remove your Kalshi key from this device?')) { await forgetCredentials(A); toast('Key removed'); paint(); } }, { kind: 'ghost' }) : null)));
   };
   paint();

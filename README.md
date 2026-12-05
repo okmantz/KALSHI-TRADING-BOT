@@ -9,7 +9,7 @@ A free, no-build trading research and execution system for [Kalshi](https://kals
 2. **Get the Android app** (needed for live trading from a phone): the *Android app* workflow builds it on every push. On your phone open `https://github.com/<you>/<repo>/releases/latest/download/KalshiQuant.apk`, install it (allow "install unknown apps"), open **Kalshi Quant**. It talks to Kalshi directly — just your API key, nothing else to set up.
 3. **Create an account** in the app (email + password; everything is encrypted on your device).
 4. **Connect Kalshi** with the wizard — practice account first.
-5. **Paper trade**, watch the Strategies → Edge Map and Sources pages, then go live with a small per-order cap.
+5. **Go live**: pick Live (or tap *Arm now* in the banner). One guided sheet checks your account, key and connection, shows your balance, and arms with one tap — choose *Trade now* to use the balance right away, or *Prove it first* to paper-trade until a strategy passes the statistical gate. Arming and your connection are restored automatically after a refresh or app restart.
 
 > **Why an app?** Kalshi serves public prices to web pages but refuses *signed* requests (balance, orders) from them — browsers block those. The website still runs demo and paper trading and can be installed to the home screen; live orders from the website need the optional relay in `worker/cors-proxy.js`. The Android app does not.
 
@@ -40,7 +40,7 @@ Keep it alive with Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.
 - **Transparency**: every market sheet and the Sources page show the feeds behind a prediction, with links and live health.
 
 ## Tests
-`npm test` (213 offline tests across 10 files, run in parallel; `npm run test:serial` for one at a time incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard, connection cases) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
+`npm test` (222 offline tests across 11 files, run in parallel; `npm run test:serial` for one at a time incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard, connection cases) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test.
 
 ## Caveats
 - Kalshi API shapes, fees and order semantics can change; `js/kalshi.js` implements the V2 order endpoint (YES-book bid/ask; the NO-side mapping is inferred from the docs — the practice-account order test exists to confirm it on your key).

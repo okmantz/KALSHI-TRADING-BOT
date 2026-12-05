@@ -2,6 +2,7 @@
 import { h, icon } from './ui.js';
 import { passwordStrength, validEmail } from './accounts.js';
 import { createSync } from './sync.js';
+import { isNativeApp } from './platform.js';
 
 const SYNC_KEY = 'kqe.syncurl', REMEMBER_KEY = 'kqe.remember';
 const lsGet = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
@@ -23,7 +24,7 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
       const pw2 = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'Repeat password', ...noFix });
       const meter = h('div', { class: 'meter' }, h('i'), h('i'), h('i'), h('i'));
       const mlabel = h('small', { class: 'mlabel' }, '');
-      let remember = lsGet(REMEMBER_KEY) !== '0'; // stay signed in by default (a refresh or reopening the app should not ask again)
+      let remember = isNativeApp() || lsGet(REMEMBER_KEY) !== '0'; // the app on your own phone always stays signed in; // stay signed in by default (a refresh or reopening the app should not ask again)
       const syncUrl = h('input', { type: 'url', placeholder: 'https://your-sync.workers.dev', value: lsGet(SYNC_KEY), autocapitalize: 'off', spellcheck: 'false' });
       const eye = h('button', { type: 'button', class: 'eye', 'aria-label': 'Show password', onClick: () => { const show = pw.type === 'password'; pw.type = show ? 'text' : 'password'; if (mode === 'up') pw2.type = pw.type; eye.replaceChildren(icon(show ? 'eyeoff' : 'eye', 18)); } }, icon('eye', 18));
       pw.addEventListener('input', () => {

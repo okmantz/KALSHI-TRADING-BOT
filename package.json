@@ -1,6 +1,6 @@
 {
   "name": "kalshi-quant-engine",
-  "version": "4.8.0",
+  "version": "4.9.0",
   "description": "Kalshi prediction-market trading engine: dashboard (static site) + 24/7 headless runner + built-in simulated exchange",
   "type": "module",
   "engines": {
@@ -8,11 +8,11 @@
   },
   "scripts": {
     "test": "node tests/all.mjs",
-    "test:serial": "node tests/run.mjs && node tests/engine2.mjs && node tests/engine3.mjs && node tests/engine4.mjs && node tests/engine5.mjs && node tests/engine6.mjs && node tests/engine7.mjs && node tests/engine8.mjs && node tests/engine9.mjs && node tests/engine10.mjs",
+    "test:serial": "node tests/run.mjs && node tests/engine2.mjs && node tests/engine3.mjs && node tests/engine4.mjs && node tests/engine5.mjs && node tests/engine6.mjs && node tests/engine7.mjs && node tests/engine8.mjs && node tests/engine9.mjs && node tests/engine10.mjs && node tests/engine11.mjs",
     "selftest": "node cli/selftest.mjs",
     "check": "node scripts/check.mjs",
     "research": "node cli/research.mjs",
-    "ui-test": "node tests/ui-smoke.mjs && node tests/ui-persist.mjs && node tests/ui-connect.mjs",
+    "ui-test": "node tests/ui-smoke.mjs && node tests/ui-persist.mjs && node tests/ui-connect.mjs && node tests/ui-golive.mjs",
     "serve": "python3 -m http.server 8080",
     "bot": "node cli/run.mjs",
     "demo": "node cli/demo.mjs",

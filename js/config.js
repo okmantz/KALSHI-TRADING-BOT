@@ -249,6 +249,21 @@ export function migrateSettings(s, fromVersion) {
   return s;
 }
 
+/**
+ * "Reset to default" for the dials (sliders, limits, strategy switches) — everything except who you are and how you are connected:
+ * Kalshi environment, relay, trading mode, auto-trade, paper balance, alert address, optional data keys and learned weather calibration
+ * are kept. Mutates and returns `s`.
+ */
+export const KEEP_ON_RESET = ['env', 'proxy', 'keyId', 'rememberKey', 'mode', 'liveArmed', 'autoTrade', 'paperBankroll', 'alerts', 'setupDone'];
+export function resetTuning(s) {
+  const keep = Object.fromEntries(KEEP_ON_RESET.filter((k) => k in s).map((k) => [k, structuredClone(s[k])]));
+  const keys = { odds: s.sports?.oddsApiKey || '', panda: s.sports?.pandascoreKey || '', cal: structuredClone(s.weather?.cal || {}) };
+  for (const k of Object.keys(s)) delete s[k];
+  Object.assign(s, structuredClone(DEFAULTS), keep);
+  s.sports.oddsApiKey = keys.odds; s.sports.pandascoreKey = keys.panda; s.weather.cal = keys.cal;
+  return s;
+}
+
 function deepMerge(base, over) {
   if (Array.isArray(base) || typeof base !== 'object' || base === null) return over === undefined ? base : over;
   const out = { ...base };

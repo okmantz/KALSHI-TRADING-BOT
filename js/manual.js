@@ -119,7 +119,7 @@ export const MANUAL = [
       '**Scale by evidence (Edge Map).** Each strategy is "On probation" (small size) until it has enough settled predictions, "Developing" while its record is positive, "Proven" once it beats the market with statistical significance, and "Blocked" (zero size) if it is no better than the market price.',
       '**Throttle on losses.** The deeper the drawdown, the smaller the bets. A losing streak pauses trading. A daily loss limit and a drawdown kill switch stop everything.',
     ] },
-    { t: 'tip', x: 'In Live mode a strategy that has not yet passed the statistical gate trades on a **proving ground**: simulated trades at real prices that build its track record. Real orders start only once it passes. This is why a brand-new live account may place no real orders for a while — by design.' },
+    { t: 'tip', x: 'In Live mode a strategy that has not yet passed the statistical gate trades on a **proving ground**: simulated trades at real prices that build its track record. Real orders start only once it passes. To use your balance right away instead, choose **Trade now** when you arm (Settings → Order execution → "Prove strategies before real money" switches it later). Arming is saved to your account and restored automatically after a refresh or app restart.' },
   ] },
   { id: 'accuracy', title: 'How the bot keeps its probabilities honest', blocks: [
     { t: 'ul', items: [
@@ -187,7 +187,7 @@ export const MANUAL = [
       ['Prices work but "Signed requests … blocked"', 'You are on the website: browsers may not send signed requests to Kalshi. Use the Android app (no setup) — see "The Android app". Your key is fine.'],
       ['"Failed to fetch" / network error', 'The phone could not reach Kalshi or a data feed at all. Check Wi-Fi / mobile data and try again.'],
       ['"Clock is off"', 'Turn on automatic time on your computer. Kalshi rejects requests more than 30 seconds out.'],
-      ['It is not placing any real orders', 'Normal at first: strategies must pass the statistical gate (Home → Safety gate). Until then they trade on the paper proving ground. Also check: Live mode, ARMED, auto-trade on, kill switch clear, exchange open.'],
+      ['It is not placing any real orders', 'Open the go-live sheet (tap the Live banner, or Settings → Account → Go live): it checks account, key, connection, arming and the bot, each with a fix button. If you armed with **Prove it first**, strategies paper-trade until they pass the statistical gate — choose **Trade now** to use real money right away. Also check the kill switch and that a bet has actually passed every rule (Coach → Why isn\'t it trading?).'],
       ['It placed fewer trades than I expected', 'Safe is deliberately selective. Open Markets to see the reason each market was skipped, or use the Coach button → "Why isn\'t it trading?".'],
       ['Kill switch tripped', 'The reason is shown on the Trades page. Read it, then reset it when you are comfortable.'],
     ] },
