@@ -31,6 +31,7 @@ jobs:
       KQE_GROWTH: ${{ vars.KQE_GROWTH }}
       KQE_GROWTH_THRESHOLD: ${{ vars.KQE_GROWTH_THRESHOLD }}
       KQE_MAX_ORDER_USD: ${{ vars.KQE_MAX_ORDER_USD }}
+      KQE_TRADE_NOW: ${{ vars.KQE_TRADE_NOW }}
       KQE_WEBHOOK_URL: ${{ secrets.KQE_WEBHOOK_URL }}
       KQE_ODDS_API_KEY: ${{ secrets.KQE_ODDS_API_KEY }}
     steps:
