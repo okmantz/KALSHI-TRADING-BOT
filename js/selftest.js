@@ -147,7 +147,7 @@ export async function runSelfTest({ onProgress = () => {}, seed = 'kqe-selftest'
   });
   await check('Politics bot', 'Executive-order count ladders partition the outcomes (sum ≈ 100%) and cite the Federal Register', async () => {
     let n = 0;
-    for (const ms of byEvent('other').values()) {
+    for (const ms of [...byEvent('politics').values(), ...byEvent('other').values()]) {
       const mine = ms.filter((m) => /^KXEOCOUNT/.test(m.series));
       if (mine.length < 4) continue;
       const ps = await Promise.all(mine.map((m) => eng.predict(m)));

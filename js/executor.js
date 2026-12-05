@@ -37,7 +37,11 @@ export class Executor {
   snapshot() { return this.ledger.snapshot(this.getMarkets()); }
   _fail(reason, extra = {}) { this.log('warn', `order rejected: ${reason}`); return { ok: false, reason, ...extra }; }
 
-  async submit(cand, { manual = false, gatePass = true } = {}) {
+  /**
+   * opts.probation: a real order from a family that has not passed the statistical gate yet — allowed only because the owner left
+   *   "learn with small real bets" on; capped at risk.probationMaxUsd. It still needs the full conservative edge like any other bet.
+   */
+  async submit(cand, { manual = false, gatePass = true, probation = false } = {}) {
     const s = this.getSettings();
     const live = s.mode === 'live';
     const snap = this.snapshot();
@@ -46,7 +50,7 @@ export class Executor {
     if (live) {
       if (!s.liveArmed) return this._fail('live trading is not armed');
       if (!this.getClient().signer) return this._fail('no API key loaded');
-      if (!manual && s.edge.requireGate && !gatePass) return this._fail(`${cand.family} model has not passed the statistical gate`);
+      if (!manual && !probation && s.edge.requireGate && !gatePass) return this._fail(`${cand.family} model has not passed the statistical gate`);
       const gate = await this.liveGate();
       if (!gate.ok) return this._fail(gate.reason);
     }
@@ -65,12 +69,17 @@ export class Executor {
     }
     const role = style === 'maker' ? 'maker' : 'taker';
     const feeMeta = this.getFeeMeta(cand.series);
-    const fee = feeDollars({ price: avg, count, role, ...feeMeta });
+    let fee = feeDollars({ price: avg, count, role, ...feeMeta });
     const evNow = cand.lcb - (avg + fee / count);
     if (evNow < s.edge.minEdge * 0.75) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow });
+    if (live && probation && count * avg + fee > (s.risk.probationMaxUsd ?? 2) + 1e-9) {
+      count = Math.floor(((s.risk.probationMaxUsd ?? 2)) / (avg + fee / count));
+      if (!(count > 0)) return this._fail(`learning-bet cap $${s.risk.probationMaxUsd ?? 2} is below one contract`);
+      fee = feeDollars({ price: avg, count, role, ...feeMeta });
+    }
     const notional = count * avg + fee;
     if (live && notional > s.risk.maxOrderUsd + 1e-9) return this._fail(`order $${notional.toFixed(2)} exceeds absolute cap $${s.risk.maxOrderUsd}`);
-    const meta = { event: cand.event, category: cand.category, family: cand.family, cluster: cand.cluster, title: cand.title, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons, c0: isNum(cand.price) ? cand.price + (cand.fee1 || 0) : undefined, q0: cand.q, sub0: cand.sub, why: buildWhy(cand, { avg, fee, count }) };
+    const meta = { tag: probation ? 'learning' : manual ? 'manual' : undefined, event: cand.event, category: cand.category, family: cand.family, cluster: cand.cluster, title: cand.title, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons, c0: isNum(cand.price) ? cand.price + (cand.fee1 || 0) : undefined, q0: cand.q, sub0: cand.sub, why: buildWhy(cand, { avg, fee, count }) };
 
     if (!live) {
       if (style === 'maker') {
@@ -96,7 +105,7 @@ export class Executor {
       this._deployAdd(f.count ? f.cost + f.fees : maker ? count * cand.price : 0);
       if (f.count > 0) {
         this.ledger.buy({ ticker: cand.ticker, side: cand.side, count: f.count, price: f.cost / f.count, fee: f.fees, meta, ts: this.now() });
-        this.log('trade', `LIVE BUY ${cand.side.toUpperCase()} ${f.count}/${count} ${cand.ticker} @ ${((f.cost / f.count) * 100).toFixed(1)}¢ fee $${f.fees.toFixed(2)}`);
+        this.log('trade', `LIVE BUY ${cand.side.toUpperCase()} ${f.count}/${count} ${cand.ticker} @ ${((f.cost / f.count) * 100).toFixed(1)}¢ fee $${f.fees.toFixed(2)}${probation ? ' · small learning bet (model not yet proven)' : ''}`);
       } else if (!maker) this.log('info', `LIVE order for ${cand.ticker} did not fill (price moved) — nothing was bought`);
       if (maker && res.remaining > 0 && res.orderId) { this.liveResting.set(res.orderId, { cand, filled: f.count, cost: f.cost, fees: f.fees, meta, ticker: cand.ticker }); this.log('info', `LIVE maker order resting: ${cand.side.toUpperCase()} ${count} ${cand.ticker} @ ${(cand.price * 100).toFixed(0)}¢`); }
       return { ok: true, live: true, order: res.raw, count: f.count, resting: maker && res.remaining > 0 };

@@ -17,7 +17,7 @@ export function tradeRows(engine) {
       id: `open:${p.ticker}|${p.side}`, status: 'open', mode: L.mode, family: p.family, category: p.category, ticker: p.ticker, event: p.event, title: p.title,
       side: p.side, qty: p.count, entry: p.cost / p.count, cost: p.cost, exit: null, proceeds: null, fees: p.fees, pnl: null,
       unrealBid: isNum(bid) ? p.count * bid - p.cost : null, unrealFair: isNum(fair) ? p.count * fair - p.cost : null, fair,
-      openedAt: p.openedAt, closedAt: null, closeMs: p.closeMs, how: 'open', why: p.why || null, legs: 1, basket: p.basket || null,
+      openedAt: p.openedAt, closedAt: null, closeMs: p.closeMs, how: 'open', why: p.why || null, legs: 1, basket: p.basket || null, tag: p.tag || '',
     });
   }
   for (const o of L.resting || []) rows.push({ id: `rest:${o.id}`, status: 'pending', mode: L.mode, family: o.meta?.family, category: o.meta?.category, ticker: o.ticker, event: o.meta?.event, title: o.meta?.title, side: o.side, qty: o.count, entry: o.price, cost: o.count * o.price, openedAt: o.ts, closeMs: o.meta?.closeMs, how: 'resting limit order', why: o.meta?.why || null, legs: 1 });
@@ -25,7 +25,7 @@ export function tradeRows(engine) {
     rows.push({
       id: `closed:${c.id}`, status: c.pnl > 0 ? 'won' : 'lost', mode: c.mode, family: c.family, category: c.category, ticker: c.ticker, event: c.event, title: c.title,
       side: c.side, qty: c.count, entry: c.count ? c.cost / c.count : null, cost: c.cost, exit: c.count ? c.proceeds / c.count : null, proceeds: c.proceeds, fees: c.fee, pnl: c.pnl, roi: c.roi,
-      openedAt: c.openedAt, closedAt: c.closedAt, closeMs: c.closeMs, how: String(c.reason || '').startsWith('settle') ? 'settled' : 'sold early', why: c.why || null, legs: c.legs || 1, basket: c.basket || null,
+      openedAt: c.openedAt, closedAt: c.closedAt, closeMs: c.closeMs, how: String(c.reason || '').startsWith('settle') ? 'settled' : 'sold early', why: c.why || null, legs: c.legs || 1, basket: c.basket || null, tag: c.tag || '', result: c.result || '',
     });
   }
   return rows.sort((a, b) => (b.closedAt || b.openedAt || 0) - (a.closedAt || a.openedAt || 0));
@@ -39,7 +39,7 @@ export function flattenTrade(r) {
     market: r.title || r.ticker, ticker: r.ticker, side: r.side, contracts: r.qty, entry_price: r.entry === null ? '' : r4(r.entry), exit_price: isNum(r.exit) ? r4(r.exit) : '',
     cost_usd: r4(r.cost), proceeds_usd: isNum(r.proceeds) ? r4(r.proceeds) : '', fees_usd: r4(r.fees), pnl_usd: isNum(r.pnl) ? r4(r.pnl) : '',
     roi_pct: isNum(r.roi) ? r4(r.roi * 100) : '', unrealised_if_sold_now_usd: isNum(r.unrealBid) ? r4(r.unrealBid) : '', unrealised_at_model_fair_usd: isNum(r.unrealFair) ? r4(r.unrealFair) : '',
-    how_it_ended: r.how, model_win_chance_pct: isNum(w.modelWinProb) ? r4(w.modelWinProb * 100) : '', market_mid_pct: isNum(w.marketMid) ? r4(w.marketMid * 100) : '',
+    how_it_ended: r.how, market_result: r.result ? String(r.result).toUpperCase() : '', bet_type: r.tag === 'learning' ? 'learning bet (strategy still proving itself)' : r.tag === 'manual' ? 'manual' : 'bot', model_win_chance_pct: isNum(w.modelWinProb) ? r4(w.modelWinProb * 100) : '', market_mid_pct: isNum(w.marketMid) ? r4(w.marketMid * 100) : '',
     edge_cents: isNum(w.edgePoint) ? r4(w.edgePoint * 100) : '', safe_edge_cents: isNum(w.edgeSafe) ? r4(w.edgeSafe * 100) : '',
     why: w.text || '', data_json: w.features ? JSON.stringify(w.features) : '',
   };

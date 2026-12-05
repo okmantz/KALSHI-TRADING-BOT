@@ -46,13 +46,19 @@ export const STRATS = {
     tune: (A) => [slider(A, { label: 'Volatility assumption', path: 'finance.volMult', min: 0.6, max: 2, step: 0.05, fmt: (v) => v.toFixed(2) + '×', hint: 'Higher = expect bigger moves → less certain, fewer bets.' }), note('Browsers cannot reach this data feed, so it trades only in the 24/7 runner. In the dashboard it stays idle.')] },
   sports: { icon: 'ball', name: 'Sports', model: 'sports', fam: 'sports', blurb: 'Tracks live scores and the clock for NBA, NFL, NHL, MLB, college and soccer, turns them into a win probability, and bets when Kalshi prices lag the scoreboard.', data: 'ESPN live scoreboard & odds',
     tune: (A) => [slider(A, { label: 'Score volatility', path: 'sports.sigmaScale', min: 0.6, max: 2, step: 0.05, fmt: (v) => v.toFixed(2) + '×', hint: 'Higher = comebacks are likelier → less certain, fewer bets.' })] },
-  calibration: { icon: 'chart', name: 'Learned rules', model: 'calibration', fam: 'calibration', blurb: 'For everything else (economics, politics, finance…): price bands that history shows paid off even after fees, found in the Strategy Lab and checked on data they had never seen.', data: 'Kalshi settled-market history',
+  politics: { icon: 'shield', name: 'Elections & politics', model: 'elections', also: ['politics'], fam: 'elections', fams: ['elections', 'politics'], blurb: 'Election winners, primaries, bills, approval ratings and executive actions. The price comes from polls-and-precedent models where the bot has them (executive-order ladders, approval ratings) and otherwise from the same question on Polymarket — used only when that market is liquid and the wording matches closely — with a check for breaking news.', data: 'Kalshi series categories · Polymarket (verified matches) · news headlines',
+    tune: (A) => [slider(A, { label: 'Minimum matched-market volume', path: 'events.minCrossVolume', min: 5000, max: 200000, step: 5000, fmt: (v) => '$' + Math.round(v / 1000) + 'k', hint: 'Only trust a cross-venue price when at least this much money has traded on it.' })] },
+  economics: { icon: 'chart', name: 'Economics', model: 'economics', fam: 'economics', blurb: 'CPI, jobs, Fed decisions, GDP, gas prices and similar releases. Priced from a liquid, closely matching market elsewhere when one exists, otherwise from learned price rules on Kalshi\'s own settled history.', data: 'Kalshi categories & settled history · Polymarket (verified matches)', tune: () => [note('This bot stays silent on any market without a verified source — no guessing.')] },
+  culture: { icon: 'play', name: 'Culture', model: 'culture', fam: 'culture', blurb: 'Movies, music charts, awards, TV and "will X say Y" mention markets. Priced only from a liquid matching market elsewhere or a learned price rule.', data: 'Kalshi categories · Polymarket (verified matches)', tune: () => [note('This bot stays silent on any market without a verified source — no guessing.')] },
+  techsci: { icon: 'cpu', name: 'Tech & Science', model: 'techsci', fam: 'techsci', blurb: 'AI model releases, product launches, company milestones, space and science markets. Priced only from a liquid matching market elsewhere or a learned price rule.', data: 'Kalshi categories · Polymarket (verified matches)', tune: () => [note('This bot stays silent on any market without a verified source — no guessing.')] },
+  world: { icon: 'layers', name: 'World', model: 'world', fam: 'world', blurb: 'International events, health and transportation markets. Priced only from a liquid matching market elsewhere or a learned price rule.', data: 'Kalshi categories · Polymarket (verified matches)', tune: () => [note('This bot stays silent on any market without a verified source — no guessing.')] },
+  calibration: { icon: 'chart', name: 'Learned rules', model: 'calibration', fam: 'calibration', blurb: 'For any market without its own model: price bands that history shows paid off even after fees, found in the Strategy Lab and checked on data they had never seen.', data: 'Kalshi settled-market history',
     tune: (A) => [A.engine.calibRules.length ? h('p', { class: 'hint' }, `${A.engine.calibRules.length} learned rule(s) active.`) : note('No rules yet. Open Strategies → Strategy Lab and run a search; only rules that pass the out-of-sample test are kept.')] },
   arb: { icon: 'swap', name: 'Arbitrage', model: 'arbitrage', fam: 'arb', blurb: 'Looks for sets of related markets whose prices add up to a guaranteed profit, buys the whole basket, and holds it to the end. No prediction involved.', data: 'Kalshi order books',
     tune: (A) => [toggle(!!A.engine.s.exec.allowMultiLeg, (v) => { A.engine.s.exec.allowMultiLeg = v; A.save(); A.engine.applySettings(); }, 'Allow multi-leg baskets with REAL money (a partly filled basket is a real risk)')] },
 };
 
-function famStats(e, fam) { return e.ledger.stats((c) => c.family === fam); }
+function famStats(e, fam) { const fs = fam === 'elections' ? ['elections', 'politics'] : [fam]; return e.ledger.stats((c) => fs.includes(c.family)); }
 
 async function quickTest(A, key, onTick) {
   const st = STRATS[key], clock = { t: Date.parse('2026-06-10T12:00:00Z') }, now = () => clock.t;
@@ -119,7 +125,7 @@ function strategyOverview(A) {
       h('div', { class: 'strats' }, Object.entries(STRATS).map(([key, st]) => {
         const sx = famStats(e, st.fam), on = !!s.models[st.model], k = e.learned[st.fam];
         return h('div', { class: 'strat' + (on ? '' : ' off') },
-          h('div', { class: 'hd' }, h('span', { class: 'ic' }, icon(st.icon, 22)), h('b', null, st.name), toggle(on, (v) => { s.models[st.model] = v; A.save(); e.applySettings(); render(); })),
+          h('div', { class: 'hd' }, h('span', { class: 'ic' }, icon(st.icon, 22)), h('b', null, st.name), toggle(on, (v) => { s.models[st.model] = v; for (const m of st.also || []) s.models[m] = v; A.save(); e.applySettings(); render(); })),
           h('p', { class: 'd' }, st.blurb),
           h('div', { class: 'st' }, h('div', null, h('small', null, 'Trades'), h('b', null, String(sx.n))), h('div', null, h('small', null, 'Win rate'), h('b', null, sx.n ? pc(sx.winRate) : '—')), h('div', null, h('small', null, 'Profit'), h('b', { class: cls(sx.pnl) }, sx.n ? money(sx.pnl) : '—'))),
           st.fam !== 'arb' ? h('div', null, h('div', { class: 'rowx' }, h('small', { class: 'muted' }, 'Model trust (learned from results)'), h('span', { class: 'sp' }), h('small', null, k ? `${fmtK(k.k)} · ${k.n} settled` : 'learning…')), h('div', { class: 'trustbar' }, h('i', { style: { width: Math.round((k ? k.k : s.learn.priorK) * 100) + '%' } }))) : null,
@@ -204,7 +210,7 @@ export function settingsPage(A) {
       srow('Full scan every (seconds)', '', num('scan.fullEverySec', { min: 10, w: '110px' }), 'frequency interval'),
     ] },
     { id: 'models', title: 'Strategies & data', ico: 'cpu', blurb: 'Switch bots on/off. Fine tuning lives in Strategies.', rows: [
-      ...Object.entries(STRATS).map(([k, st]) => srow(st.name, st.data, sw('models.' + st.model), `${k} strategy bot model`)),
+      ...Object.entries(STRATS).map(([k, st]) => srow(st.name, st.data, toggle(!!s.models[st.model], (v) => { s.models[st.model] = v; for (const m of st.also || []) s.models[m] = v; commit(); }), `${k} strategy bot model`)),
       srow('Open strategies', 'See results and tweak each bot.', btn('Go to Strategies', () => A.nav('strategies'), { kind: 'sm', ico: 'arrow' }), 'tune parameters'),
     ] },
     { id: 'exec', title: 'Order execution', ico: 'bolt', blurb: 'How orders are placed.', rows: [
@@ -236,20 +242,57 @@ export function settingsPage(A) {
     ] },
     { id: 'about', title: 'About', ico: 'info', blurb: '', rows: [{ label: 'about', kw: 'about honest not financial advice disclaimer', el: h('p', { class: 'hint', style: { padding: '14px 0' } }, 'Research software, not financial advice. Trading can lose money. Nothing here guarantees profit: wins in Demo mode come from a simulator, and the only honest test is Paper mode on real markets. The bot shows its own measured win rate and accuracy so you can judge it.') }] },
   ];
+  // ---- the learning rows (new in v6): how the bot teaches itself and how it is allowed to use what it learned
+  const ql = e.quick || {}, qlLast = ql.last;
+  const learnRows = [
+    srow('Learn from results', 'Trust each strategy only as much as it has earned by beating the market price on settled questions.', sw('learn.enabled'), 'learning track record trust'),
+    srow('Quick Learn', 'When the bot starts (and every few hours) it replays its models on Kalshi\'s own recently settled markets, so the scorecards fill in minutes instead of weeks. Uses only real settled results and data that existed at the time.', h('div', { class: 'stack' }, sw('learn.quickLearn'), h('small', { class: 'muted' }, ql.running ? `Running… ${ql.progress?.text || ''}` : qlLast?.ts ? `Last run ${new Date(qlLast.ts).toLocaleString()}: ${qlLast.settled ?? 0} settled markets, ${Object.values(qlLast.backfill || {}).reduce((a, b) => a + b, 0)} replayed predictions, ${qlLast.rules ?? 0} price-pattern rule(s).` : 'Not run yet — it starts after the first scan.'), btn(ql.running ? 'Learning…' : 'Run Quick Learn now', async (ev) => { ev.target.disabled = true; toast('Quick Learn started — this takes a minute or two', 'good'); await e.runQuickLearn({ force: true }); A.nav('settings'); }, { kind: 'sm', ico: 'refresh' })), 'quick learn replay history backfill learn fast'),
+    srow('Learn with small real bets', 'In Live: a strategy that has not passed the proving gate yet may still place REAL bets — only ones that clear the full edge test, each capped at the amount below, a few at a time. Off: unproven strategies paper-trade only.', sw('edge.probationLive'), 'probation learning bets small real money unproven trade now'),
+    srow('Largest learning bet', 'The most a single learning bet (strategy not yet proven) can cost.', num('risk.probationMaxUsd', { min: 0.5, w: '110px' }), 'probation learning bet cap dollars'),
+    srow('Open learning bets at once', '', num('risk.probationMaxOpen', { min: 0, w: '110px' }), 'probation learning open'),
+    srow('Prove strategies before full-size bets', 'On: a strategy bets full size only after it beats the market with statistical significance. Off ("trade now"): every strategy bets full size right away (not recommended).', sw('edge.requireGate'), 'gate live safety prove trade now full size'),
+    srow('Auto-tune', 'Every few hours the bot re-checks its minimum-edge and safety-margin settings against settled results, and changes them only if the newer half of the history confirms the improvement.', h('div', { class: 'stack' }, sw('learn.autoTune'), h('small', { class: 'muted' }, e.tune?.ts ? (e.tune.applied ? `Last check ${new Date(e.tune.ts).toLocaleString()}: using ${(e.tune.minEdge * 100).toFixed(0)}¢ minimum edge, margin ${e.tune.zConf}.` : `Last check ${new Date(e.tune.ts).toLocaleString()}: kept your settings — ${e.tune.why}.`) : 'Not checked yet.')), 'auto tune optimize optimise threshold'),
+  ];
+  // the old "Prove strategies" and "Learn from results" rows now live on the Learning page
+  for (const sec of sections) sec.rows = sec.rows.filter((r) => !/^(prove strategies before real money|learn from results) /.test(r.kw));
+  const byId = Object.fromEntries(sections.map((x) => [x.id, x]));
+  const rowsOf = (...ids) => ids.flatMap((id) => byId[id]?.rows || []);
+  /** the Settings sidebar: each item opens its own page */
+  const pages = [
+    { id: 'account', title: 'Account & Kalshi', ico: 'key', blurb: byId.account.blurb, rows: rowsOf('account') },
+    { id: 'style', title: 'Trading style', ico: 'sliders', blurb: 'How bold the bot is, in one tap — plus the two main dials.', rows: rowsOf('style') },
+    { id: 'learning', title: 'Learning', ico: 'chart', blurb: 'How the bot teaches itself, and how much it may bet while it is still proving itself.', rows: learnRows },
+    { id: 'risk', title: 'Risk limits', ico: 'shield', blurb: byId.risk.blurb, rows: rowsOf('risk') },
+    { id: 'markets', title: 'Markets & strategies', ico: 'markets', blurb: 'Which markets are scanned and which bots are switched on.', rows: rowsOf('models', 'markets') },
+    { id: 'exec', title: 'Orders', ico: 'bolt', blurb: byId.exec.blurb, rows: rowsOf('exec') },
+    { id: 'devices', title: 'Phone & alerts', ico: 'swap', blurb: 'Watch and control the bot from your phone, and get a message when it trades.', rows: rowsOf('desktop', 'alerts') },
+    { id: 'always', title: 'Run 24/7', ico: 'bolt', blurb: byId.always.blurb, rows: rowsOf('always') },
+    { id: 'data', title: 'Data & backup', ico: 'database', blurb: byId.data?.blurb, rows: rowsOf('data') },
+    { id: 'diagnostics', title: 'Diagnostics', ico: 'info', blurb: byId.diagnostics?.blurb, rows: rowsOf('diagnostics') },
+    { id: 'about', title: 'Appearance & about', ico: 'sun', blurb: 'Theme, version and the fine print.', rows: rowsOf('look', 'about') },
+  ].filter((pg) => pg.rows.length);
+  const OLD = { desktop: 'devices', alerts: 'devices', models: 'markets', look: 'about' };
   const root = h('div', { class: 'stack' });
-  const search = h('input', { type: 'search', placeholder: 'Search settings…  (try “risk”, “export”, “key”)', onInput: () => paint() });
-  const nav = h('nav', { class: 'setnav' });
+  const search = h('input', { type: 'search', placeholder: 'Search all settings…  (try “risk”, “export”, “key”)', onInput: () => paint() });
+  const nav = h('nav', { class: 'setnav', 'aria-label': 'Settings sections' });
   const content = h('div', { class: 'stack' });
-  const focus = A.focus?.section; A.focus = null;
+  const want = A.focus?.section || A.sub || A.tab.settings; A.focus = null;
+  let cur = pages.find((pg) => pg.id === (OLD[want] || want))?.id || pages[0].id;
+  const open = (id) => { cur = id; A.tab.settings = id; search.value = ''; try { history.replaceState(null, '', '#settings/' + id); } catch { /* sandboxed */ } paint(); window.scrollTo?.({ top: 0, behavior: 'smooth' }); };
   function paint() {
     const q = search.value.trim().toLowerCase();
-    const vis = sections.map((sec) => ({ sec, rows: q ? sec.rows.filter((r) => r.kw.includes(q) || sec.title.toLowerCase().includes(q)) : sec.rows })).filter((x) => x.rows.length);
-    nav.replaceChildren(...vis.map(({ sec }) => h('button', { type: 'button', onClick: () => document.getElementById('set-' + sec.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, icon(sec.ico, 18), sec.title)));
-    content.replaceChildren(...(vis.length ? vis.map(({ sec, rows }) => h('section', { class: 'setsec', id: 'set-' + sec.id }, card(sec.title, rows.map((r) => r.el), { sub: sec.blurb }))) : [empty('No settings match', 'Try a different word, or ask the coach.', btn('Ask the coach', () => A.coach(search.value), { kind: '' }), 'search')]));
+    nav.replaceChildren(...pages.map((pg) => h('button', { type: 'button', class: !q && pg.id === cur ? 'on' : '', 'aria-current': !q && pg.id === cur ? 'page' : null, onClick: () => open(pg.id) }, icon(pg.ico, 18), pg.title)));
+    if (q) {
+      const vis = pages.map((pg) => ({ pg, rows: pg.rows.filter((r) => r.kw.includes(q) || pg.title.toLowerCase().includes(q)) })).filter((x) => x.rows.length);
+      content.replaceChildren(...(vis.length ? vis.map(({ pg, rows }) => h('section', { class: 'setsec', id: 'set-' + pg.id }, card(pg.title, rows.map((r) => r.el), { sub: pg.blurb }))) : [empty('No settings match', 'Try a different word, or ask the coach.', btn('Ask the coach', () => A.coach(search.value), { kind: '' }), 'search')]));
+      return;
+    }
+    const pg = pages.find((x) => x.id === cur);
+    setTimeout(() => { try { nav.querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch { /* old browser */ } }, 0);
+    content.replaceChildren(h('section', { class: 'setsec setpage', id: 'set-' + pg.id }, h('div', { class: 'sethead' }, h('span', { class: 'ic' }, icon(pg.ico, 22)), h('div', null, h('h2', null, pg.title), pg.blurb ? h('p', null, pg.blurb) : null)), card('', pg.rows.map((r) => r.el))));
   }
   paint();
   root.append(h('div', { class: 'settop' }, h('div', { class: 'searchbox' }, icon('search', 18), search), btn('Reset to default', resetDials, { kind: 'sm', ico: 'refresh', title: 'Reset sliders and limits to their defaults' })), h('div', { class: 'setlayout' }, nav, content));
-  if (focus) setTimeout(() => document.getElementById('set-' + focus)?.scrollIntoView({ block: 'start' }), 60);
   return { el: root };
 }
 

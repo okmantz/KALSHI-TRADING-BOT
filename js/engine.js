@@ -14,6 +14,8 @@ import { predictFinance } from './models/finance.js';
 import { predictSports } from './models/sports.js';
 import { predictSnow } from './models/snow.js';
 import { predictPolitics } from './models/politics.js';
+import { predictEvents, EVENT_FAMILIES } from './models/events.js';
+import { quickLearn, tuneEntry } from './quicklearn.js';
 import { CalibrationBook } from './calibrator.js';
 import { ForecastTracker } from './models/wxplus.js';
 import { VolBook } from './models/volplus.js';
@@ -34,9 +36,11 @@ import { feeDollars } from './fees.js';
 import { gateStatus, FAMILIES } from './analytics.js';
 import { pMap, sleep, isNum } from './util.js';
 
-const MAX_PREDS = 60000;
+const MAX_PREDS = 60000; // live prediction rows kept (newest); Quick Learn replays have their own budget below
+const MAX_BACKFILL = 25000;
+const EVENT_FAMS = new Set(['politics', 'elections', ...EVENT_FAMILIES]);
 const LADDER = [25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
-const LOG_EVERY_MS = 10 * 60_000;
+const LOG_EVERY_MS = 30 * 60_000; // one logged prediction per market per half hour is plenty for scoring and keeps storage bounded
 
 export class Engine {
   /** demo=true runs against the simulated exchange in demo.js (pass its fetchImpl); nothing real is ever contacted. */
@@ -107,6 +111,11 @@ export class Engine {
     this._lastReconcile = 0;
     this._lastCal = 0;
     this._calBusy = false;
+    this.quick = { running: false, last: null, progress: null }; // Quick Learn (quicklearn.js)
+    this.funnel = {}; // per family, last full scan: how many markets were seen / priced / logged / tradeable, and why the rest were not
+    this.tune = null; // last auto-tune result
+    this._chk = new Map(); // ticker → last time the resolver asked Kalshi about it (round-robin, so unsettled markets cannot block the queue)
+    this._evCache = new Map(); // ticker → { t, r }: event-family predictions (cross-venue searches) are reused for 10 minutes
   }
 
   shadowSettings() { return this.s.mode === 'live' ? { ...this.s, mode: 'paper', liveArmed: false } : this.s; }
@@ -168,8 +177,11 @@ export class Engine {
     for (const [k, v] of await st.entries('series')) this.seriesMeta.set(k, v);
     const preds = await st.all('predictions');
     preds.sort((a, b) => a.ts - b.ts);
-    this.preds = preds.slice(-MAX_PREDS);
-    for (const r of this.preds) this.lastLogged.set(r.ticker, r.ts);
+    this.preds = preds;
+    this._trimPreds(true);
+    for (const r of this.preds) if (r.src !== 'backfill') this.lastLogged.set(r.ticker, r.ts);
+    this.quick.last = (await st.get('kv', 'quickLearn')) || null;
+    this.tune = (await st.get('kv', 'autoTune')) || null;
     this.refreshGates();
     this.refreshLearn();
     this.logMsg('info', `engine ready — ${this.preds.length} logged predictions, ${this.calibRules.length} calibration rules, mode=${this.s.mode}`);
@@ -238,17 +250,30 @@ export class Engine {
         this.logMsg('warn', `closing-window query failed (${e.message}); falling back to status=open`);
         raw = await this.client.openMarkets({ maxPages: this.s.scan.maxPages });
       }
-      const all = raw.map(normalizeMarket).filter((m) => (m.status === 'active' || m.status === 'open') && m.marketType !== 'scalar' && m.closeMs && m.closeMs > this.now() && m.closeMs < this.now() + H * 3600_000 && (m.bid !== null || m.ask !== null));
+      let all = raw.map(normalizeMarket).filter((m) => (m.status === 'active' || m.status === 'open') && m.marketType !== 'scalar' && m.closeMs && m.closeMs > this.now() && m.closeMs < this.now() + H * 3600_000 && (m.bid !== null || m.ask !== null));
+      await this.loadSeriesMeta(all);
+      // Elections, politics, economics, culture, tech & science and world questions usually close weeks out: scan those too (liquid ones only)
+      const LD = this.s.scan.longHorizonDays ?? 0;
+      if (LD > H / 24) {
+        try {
+          const far = (await this.client.closingBetween({ fromTs: nowS + H * 3600, toTs: nowS + LD * 86400, maxPages: this.s.scan.longMaxPages ?? 3, mve: 'exclude' })).map(normalizeMarket)
+            .filter((m) => (m.status === 'active' || m.status === 'open') && m.marketType !== 'scalar' && m.closeMs && isNum(m.bid) && isNum(m.ask) && (m.volume24h || 0) >= (this.s.scan.longMinVolume ?? 200));
+          await this.loadSeriesMeta(far);
+          const seen = new Set(all.map((m) => m.ticker));
+          for (const m of far) { if (seen.has(m.ticker)) continue; const c = classify(m, this.seriesMeta.get(m.series)); if (EVENT_FAMS.has(c.family)) { m.cls = c; all.push(m); } }
+        } catch (e) { this.logMsg('warn', `long-dated scan skipped: ${e.message}`); }
+      }
       this.mcache.clear();
       const next = new Map(all.map((m) => [m.ticker, m]));
       for (const [k, v] of this.markets) if (!next.has(k) && (this.ledger.positions.has(`${k}|yes`) || this.ledger.positions.has(`${k}|no`))) next.set(k, v);
       this.markets = next;
       const universe = {};
-      for (const m of all) { m.cls = classify(m); universe[m.cls.category] = (universe[m.cls.category] || 0) + 1; }
+      for (const m of all) { m.cls = m.cls || classify(m, this.seriesMeta.get(m.series)); universe[m.cls.category] = (universe[m.cls.category] || 0) + 1; }
       this.scan.universe = universe;
       this.scan.nMarkets = all.length;
-      await this.loadSeriesMeta(all);
-      const cands = await this.evaluateMarkets(all);
+      this._funnel = {};
+      const cands = await this.evaluateMarkets(all, { count: true });
+      this.funnel = this._funnel; this._funnel = null;
       this.cands = cands.sort((a, b) => b.evCons - a.evCons).slice(0, 800);
       if (this.s.models.arbitrage) this.arbs = findArbs(all, (sr) => this.feeMeta(sr));
       this.scan.lastFull = this.now();
@@ -277,13 +302,13 @@ export class Engine {
       const fresh = [];
       for (let i = 0; i < tickers.length; i += 50) {
         const ms = await this.client.marketsByTickers(tickers.slice(i, i + 50));
-        for (const raw of ms) { const m = normalizeMarket(raw); m.cls = classify(m); fresh.push(m); this.markets.set(m.ticker, m); }
+        for (const raw of ms) { const m = normalizeMarket(raw); m.cls = classify(m, this.seriesMeta.get(m.series)); fresh.push(m); this.markets.set(m.ticker, m); }
       }
       this.executor.settleFromMarkets(fresh);
       this.executor.tickResting(this.markets);
       await this.executor.pollLiveResting();
       const live = fresh.filter((m) => m.status === 'active' || m.status === 'open');
-      for (const m of live) m.cls = classify(m);
+      for (const m of live) m.cls = m.cls || classify(m, this.seriesMeta.get(m.series));
       const upd = await this.evaluateMarkets(live);
       const byT = new Map(this.cands.map((c) => [c.ticker, c]));
       for (const c of upd) byT.set(c.ticker, c);
@@ -302,6 +327,20 @@ export class Engine {
   }
 
   async loadSeriesMeta(markets) {
+    // one request returns every series with its category and fee schedule (GET /series); refreshed daily
+    if (!this._seriesBulkTs || this.now() - this._seriesBulkTs > 24 * 3600_000) {
+      this._seriesBulkTs = this.now();
+      try {
+        const list = await this.client.seriesList();
+        const rows = [];
+        for (const x of list) {
+          if (!x?.ticker) continue;
+          const v = { feeType: x.fee_type || 'quadratic', multiplier: Number.isFinite(+x.fee_multiplier) ? +x.fee_multiplier : 1, category: x.category, title: x.title, sources: (x.settlement_sources || []).map((z) => z?.name).filter(Boolean).slice(0, 3), ts: this.now() };
+          this.seriesMeta.set(x.ticker, v); rows.push([x.ticker, v]);
+        }
+        if (rows.length) await this.store.bulkPut('series', rows);
+      } catch (e) { this._seriesBulkTs = this.now() - 23 * 3600_000; this.logMsg('warn', `series list unavailable (${e.message}) — reading series one by one`); }
+    }
     const need = [...new Set(markets.map((m) => m.series))].filter((sr) => { const v = this.seriesMeta.get(sr); return !v || this.now() - v.ts > 24 * 3600_000; });
     // model families first — their fee type matters most
     need.sort((a, b) => (/^KX(HIGH|LOW|BTC|ETH|NBA|NFL|NHL|MLB)/.test(b) ? 1 : 0) - (/^KX(HIGH|LOW|BTC|ETH|NBA|NFL|NHL|MLB)/.test(a) ? 1 : 0));
@@ -327,23 +366,52 @@ export class Engine {
     else if (cls.family === 'finance' && this.s.models.finance) pred = await predictFinance(m, cls, ctx);
     else if (cls.family === 'sports' && this.s.models.sports) pred = await predictSports(m, cls, ctx);
     else if (cls.family === 'snow' && this.s.models.snow) pred = await predictSnow(m, cls, ctx);
-    else if (cls.family === 'other' && cls.category === 'Politics' && this.s.models.politics) {
-      pred = await predictPolitics(m, cls, ctx);
-      if (pred) cls2 = { ...cls, family: 'politics' };
+    else if ((cls.family === 'politics' || cls.family === 'elections') && this.s.models[cls.family] !== false) {
+      pred = await this._cachedEvent(m, () => predictPolitics(m, cls, ctx));
+      if (pred) pred = { ...pred, family: cls.family };
+    } else if (EVENT_FAMILIES.includes(cls.family) && this.s.models[cls.family] !== false) {
+      pred = await this._cachedEvent(m, () => predictEvents(m, cls, ctx));
     }
-    if (!pred && this.s.models.calibration) pred = predictCalibration(m, cls, ctx);
+    // a validated price-pattern rule (models/calibration.js) covers markets the specialist model has no tradeable opinion on
+    if ((!pred || pred.tradeable === false) && this.s.models.calibration) { const c = predictCalibration(m, cls, ctx); if (c) { pred = c; cls2 = { ...cls, family: 'other' }; } } // 'other' → the row is filed under the calibration family
     return pred ? { pred, cls: cls2 } : null;
   }
 
-  async evaluateMarkets(markets) {
+  /** event-family predictions search other venues and news; reuse each one for 10 minutes so a scan of thousands of markets stays light */
+  async _cachedEvent(m, fn) {
+    const t = this.now(), key = `${m.ticker}|${m.title}|${m.yesSub}|${(m.rules || '').length}|${m.closeMs}`, hit = this._evCache.get(key);
+    if (hit && t - hit.t < 10 * 60_000) return hit.r;
+    const r = await fn();
+    this._evCache.set(key, { t, r });
+    if (this._evCache.size > 8000) this._evCache.delete(this._evCache.keys().next().value);
+    return r;
+  }
+
+  /** per-family scan funnel (full scans only): what happened to every market the scanner saw */
+  _fn(fam, key, msg) {
+    const F = this._funnel;
+    if (!F) return;
+    const f = F[fam] || (F[fam] = { seen: 0, priced: 0, noForecast: 0, errors: 0, noPrice: 0, logged: 0, ready: 0, watch: 0, lastError: '' });
+    f[key]++;
+    if (msg) f.lastError = String(msg).slice(0, 160);
+  }
+
+  async evaluateMarkets(markets, { count = false } = {}) {
+    if (!count) { const keep = this._funnel; this._funnel = null; try { return await this._evaluate(markets); } finally { this._funnel = keep; } }
+    return this._evaluate(markets);
+  }
+
+  async _evaluate(markets) {
     this._syncEquity();
     const S = this.eff();
     const snap = this.ledger.snapshot(this.markets, this.now());
     const out = [];
     await pMap(markets, async (m) => {
       let r;
-      try { r = await this.predict(m); } catch (e) { this.scan.errors++; return; }
-      if (!r) return;
+      const fam00 = m.cls?.family === 'other' ? (m.cls?.category === 'Other' ? 'other' : m.cls.category.toLowerCase()) : m.cls?.family || 'other';
+      this._fn(fam00, 'seen');
+      try { r = await this.predict(m); } catch (e) { this.scan.errors++; this._fn(fam00, 'errors', e?.message || e); return; }
+      if (!r) { this._fn(fam00, 'noForecast'); return; }
       const { pred: raw, cls } = r;
       const meta = this.feeMeta(m.series);
       // scale the model's disagreement with the market by how much its track record has earned (learn.js)
@@ -361,12 +429,13 @@ export class Engine {
       // an unproven family may not claim as big an edge over the market as a proven one (edge.js caps the disagreement)
       const proven = this.niche[fam0]?.status === 'proven';
       const ev = evaluateMarket(m, pred, S, meta, 20, { maxDisagree: proven ? S.edge.maxDisagreeProven : S.edge.maxDisagree });
-      if (!ev.best) return;
+      this._fn(fam0, 'priced');
+      // log the prediction whenever the market has a price — scoring needs it even when there is nothing to buy right now
+      if (isNum(ev.q)) { this.logPrediction(m, cls, raw, ev, meta, sub, { pCal, leadH, mkt }); this.lastQuote.set(m.ticker, { q: midPrice(m), ts: this.now() }); }
+      if (this.lastQuote.size > 20000) this.lastQuote.delete(this.lastQuote.keys().next().value);
+      if (!ev.best) { this._fn(fam0, 'noPrice'); return; }
       const b = ev.best;
       this.predByTicker.set(m.ticker, { p: ev.post.p, se: ev.post.se, ts: this.now() });
-      this.lastQuote.set(m.ticker, { q: midPrice(m), ts: this.now() });
-      if (this.lastQuote.size > 20000) this.lastQuote.delete(this.lastQuote.keys().next().value);
-      this.logPrediction(m, cls, raw, ev, meta, sub, { pCal, leadH, mkt });
       const cand = {
         id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: fam0, sub, category: cls.category,
         side: b.side, price: b.price, p: ev.post.p, pRaw: raw.p, q: ev.q, se: ev.post.se, seRaw: raw.se, w: ev.post.w, pSide: b.pSide, lcb: b.lcb, fee1: b.fee1, evPoint: b.evPoint, evCons: b.evCons, roi: b.evCons / b.price,
@@ -401,6 +470,7 @@ export class Engine {
       if (!cand.count && !cand.reasons.length) cand.reasons.push('size is zero');
       cand.gatePass = !!this.gates[cand.family]?.pass;
       cand.status = cand.reasons.length === 0 ? 'ready' : b.evCons > 0 ? 'watch' : 'no-edge';
+      this._fn(cand.family, cand.status === 'ready' ? 'ready' : 'watch');
       this.noteSeen(cand);
       out.push(cand);
     }, 8);
@@ -419,8 +489,76 @@ export class Engine {
     this.lastLogged.set(m.ticker, t);
     const row = { id: `${m.ticker}|${Math.floor(t / LOG_EVERY_MS)}`, ts: t, ticker: m.ticker, event: m.event, series: m.series, family: cls.family === 'other' ? pred.family : cls.family, sub, category: cls.category, p: ev.post.p, pRaw: pred.p, pCal: extra.pCal, leadH: isNum(extra.leadH) ? +extra.leadH.toFixed(2) : undefined, mkt: extra.mkt || undefined, comps: pred.features?.comps, se: pred.se, q: ev.q, bid: m.bid, ask: m.ask, closeMs: m.closeMs, feeMeta: meta, result: null };
     this.preds.push(row);
-    if (this.preds.length > MAX_PREDS) this.preds.splice(0, this.preds.length - MAX_PREDS);
+    this._fn(row.family, 'logged');
+    if (this.preds.length > MAX_PREDS + MAX_BACKFILL + 2000) this._trimPreds();
     this.store.put('predictions', row.id, row);
+  }
+
+  /**
+   * Keep the prediction log bounded (in memory AND in storage): the newest MAX_PREDS live rows and the newest MAX_BACKFILL Quick Learn rows.
+   * Older rows are deleted from storage too, so the database cannot grow without limit on a bot that runs for months.
+   */
+  _trimPreds(quiet = false) {
+    const live = [], bf = [];
+    for (const r of this.preds) (r.src === 'backfill' ? bf : live).push(r);
+    if (live.length <= MAX_PREDS && bf.length <= MAX_BACKFILL) return;
+    const drop = [...live.slice(0, Math.max(0, live.length - MAX_PREDS)), ...bf.slice(0, Math.max(0, bf.length - MAX_BACKFILL))];
+    const dropIds = new Set(drop.map((r) => r.id));
+    this.preds = this.preds.filter((r) => !dropIds.has(r.id));
+    for (const id of dropIds) this.store.del('predictions', id)?.catch?.(() => {});
+    if (!quiet) this.logMsg('info', `prediction log trimmed (${dropIds.size} oldest rows archived out)`);
+  }
+
+  /** add Quick Learn replays (deduplicated by id), then re-score everything */
+  addBackfill(rows) {
+    const have = new Set(this.preds.filter((r) => r.src === 'backfill').map((r) => r.id));
+    const fresh = rows.filter((r) => !have.has(r.id));
+    if (fresh.length) {
+      this.preds.push(...fresh);
+      this.preds.sort((a, b) => a.ts - b.ts);
+      this._trimPreds(true);
+      this.store.bulkPut('predictions', fresh.map((r) => [r.id, r]))?.catch?.(() => {});
+    }
+    this.refitCalibration(); this.refreshGates(); this.refreshLearn();
+    this.emit('update');
+    return fresh.length;
+  }
+
+  /** Quick Learn (quicklearn.js): replay the models on Kalshi's recently settled markets. Runs in the background; safe to call any time. */
+  async runQuickLearn({ force = false } = {}) {
+    if (this.quick.running) return null;
+    const L = this.s.learn || {};
+    if (!force && (L.quickLearn === false || !this.markets.size)) return null;
+    this.quick.running = true; this.quick.progress = { done: 0, total: 0, text: 'Starting…' }; this.emit('update');
+    this.logMsg('info', 'Quick Learn: replaying the models on Kalshi\'s recently settled markets…');
+    try {
+      const sum = await quickLearn(this, { onProgress: (p) => { this.quick.progress = p; this.emit('update'); } });
+      this.quick.last = sum;
+      await this.store.put('kv', 'quickLearn', sum);
+      const bf = Object.entries(sum.backfill).map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
+      this.logMsg('info', `Quick Learn done in ${Math.round(sum.durMs / 1000)}s — ${sum.settled} settled markets, replayed predictions: ${bf}; ${sum.rules} price-pattern rule(s) passed the out-of-sample test${sum.errors.length ? `; ${sum.errors.length} source problem(s)` : ''}`);
+      return sum;
+    } catch (e) { this.logMsg('warn', 'Quick Learn failed: ' + (e.message || e)); this.quick.last = { ts: this.now(), error: String(e.message || e) }; return null; }
+    finally { this.quick.running = false; this.quick.progress = null; this.emit('update'); }
+  }
+
+  /** re-pick minEdge / zConf from all scored predictions; applied only if the later (held-out) part of the history agrees */
+  autoTune() {
+    const done = this.preds.filter((r) => r.result === 0 || r.result === 1);
+    const r = tuneEntry(done, this.s);
+    r.ts = this.now();
+    if (r.applied) {
+      const was = { minEdge: this.s.edge.minEdge, zConf: this.s.edge.zConf };
+      if (Math.abs(was.minEdge - r.minEdge) > 1e-9 || Math.abs(was.zConf - r.zConf) > 1e-9) {
+        this.s.edge.minEdge = r.minEdge; this.s.edge.zConf = r.zConf;
+        this.logMsg('info', `auto-tune: minimum edge ${(was.minEdge * 100).toFixed(0)}¢ → ${(r.minEdge * 100).toFixed(0)}¢, confidence margin ${was.zConf} → ${r.zConf} (held-out test: ${r.test.n} trades, ROI ${(r.test.roi * 100).toFixed(1)}%)`);
+        this.emit('settings');
+      }
+      r.was = was;
+    }
+    this.tune = r;
+    this.store.put('kv', 'autoTune', r)?.catch?.(() => {});
+    return r;
   }
 
   // ------------------------------------------------------------------ trading
@@ -483,11 +621,23 @@ export class Engine {
       const sz = this.freshSize(c, prove ? this.ledgers.paper : this.ledger, prove ? this.shadowRisk : this.risk);
       if (!sz.count) continue;
       if (prove) {
-        if (this.ledgers.paper.positions.has(`${c.ticker}|yes`) || this.ledgers.paper.positions.has(`${c.ticker}|no`)) continue;
-        const pr = await this.shadow.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: true });
+        // 1) the proving ground: a paper trade on real prices, so the strategy builds its record
+        let took = false;
+        if (!this.ledgers.paper.positions.has(`${c.ticker}|yes`) && !this.ledgers.paper.positions.has(`${c.ticker}|no`)) {
+          const pr = await this.shadow.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: true });
+          took = pr.ok;
+        }
+        // 2) "learn with small real bets": the same full-edge bet, for real, capped at a couple of dollars while the strategy is unproven
+        if (this.s.edge.probationLive !== false && this.s.liveArmed && this.niche[c.family]?.status !== 'blocked' && this.learningOpen() < (this.eff().risk.probationMaxOpen ?? 4)) {
+          const lz = this.freshSize(c);
+          if (lz.count > 0) {
+            const r = await this.executor.submit({ ...c, count: lz.count, stake: lz.stake }, { gatePass: false, probation: true });
+            if (r.ok) { took = true; placed++; }
+          }
+        }
         this.recent.set(c.ticker, this.now());
-        if (pr.ok) { this.noteTaken(c); perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
-        continue; // proving-ground trades never use up the live per-cycle allowance
+        if (took) { this.noteTaken(c); perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
+        continue;
       }
       const r = await this.executor.submit({ ...c, count: sz.count, stake: sz.stake }, { gatePass: c.gatePass });
       this.recent.set(c.ticker, this.now());
@@ -503,6 +653,9 @@ export class Engine {
       }
     }
   }
+
+  /** real-money learning bets currently open */
+  learningOpen() { let n = 0; for (const p of this.ledger.positions.values()) if (p.tag === 'learning') n++; return n; }
 
   rankScore(c, w = 0) {
     const base = c.evCons * c.pSide;
@@ -588,7 +741,10 @@ export class Engine {
       this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill);
     }
     if (this.s.mode === 'live' && this.s.liveArmed && this.signer && t - this._lastReconcile > 5 * 60_000) { this._lastReconcile = t; await this.executor.reconcileLive().catch((e) => this.logMsg('warn', 'account sync: ' + e.message)); }
-    if (t - this._lastResolve > 5 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
+    if (t - this._lastResolve > 3 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
+    const L = this.s.learn || {};
+    if (L.quickLearn !== false && !this.quick.running && this.markets.size && t - (this.quick.last?.ts || 0) > (L.quickEveryHours ?? 6) * 3600_000) this.runQuickLearn(); // background
+    if (L.autoTune !== false && t - (this.tune?.ts || 0) > 3 * 3600_000) this.autoTune();
     if (t - this._lastGate > 5 * 60_000) { this._lastGate = t; this.refreshGates(); }
     if (t - this._lastLearn > 60_000) { this._lastLearn = t; this.refreshLearn(); }
     if (t - this._lastCalib > (this.s.calib?.refitMin ?? 60) * 60_000) { this._lastCalib = t; this.refitCalibration(); }
@@ -612,27 +768,44 @@ export class Engine {
     }
   }
 
+  /**
+   * Settle logged predictions. Round-robin over every market whose close has passed (each one is asked about at most every 10 minutes,
+   * so markets that closed but have not been settled yet cannot block the others), up to 1,000 per pass. Markets Kalshi has already moved
+   * to its archive (older than the historical cutoff) are looked up there.
+   */
   async resolveAll() {
     const t = this.now();
     const unresolved = this.preds.filter((r) => r.result === null && r.closeMs && r.closeMs < t - 60_000);
-    const tickers = new Set(unresolved.map((r) => r.ticker));
-    for (const p of this.ledger.positions.values()) if (p.closeMs && p.closeMs < t) tickers.add(p.ticker);
-    const list = [...tickers].slice(0, 300);
+    const closeOf = new Map();
+    for (const r of unresolved) if (!closeOf.has(r.ticker)) closeOf.set(r.ticker, r.closeMs);
+    for (const p of this.ledger.positions.values()) if (p.closeMs && p.closeMs < t) closeOf.set(p.ticker, p.closeMs);
+    const list = [...closeOf.entries()].filter(([k]) => t - (this._chk.get(k) || 0) > 10 * 60_000).sort((a, b) => (this._chk.get(a[0]) || 0) - (this._chk.get(b[0]) || 0) || a[1] - b[1]).slice(0, 1000).map(([k]) => k);
     const results = new Map();
+    const missing = [];
     for (let i = 0; i < list.length; i += 50) {
-      const ms = await this.client.marketsByTickers(list.slice(i, i + 50));
+      const batch = list.slice(i, i + 50);
+      let ms;
+      try { ms = await this.client.marketsByTickers(batch); } catch (e) { this.logMsg('warn', 'resolve: ' + e.message); break; }
       const norm = ms.map(normalizeMarket);
       this.executor.settleFromMarkets(norm);
-      for (const m of norm) if (m.result === 'yes' || m.result === 'no') results.set(m.ticker, m.result === 'yes' ? 1 : 0);
+      if (this.s.mode === 'live') this.shadow.settleFromMarkets(norm);
+      const got = new Set();
+      for (const m of norm) { got.add(m.ticker); if (m.result === 'yes' || m.result === 'no') results.set(m.ticker, m.result === 'yes' ? 1 : 0); }
+      for (const k of batch) { this._chk.set(k, t); if (!got.has(k) && t - (closeOf.get(k) || t) > 6 * 3_600_000) missing.push(k); }
     }
+    for (const k of missing.slice(0, 40)) {
+      try { const raw = await this.client.historicalMarket(k); if (raw) { const m = normalizeMarket(raw); this.executor.settleFromMarkets([m]); if (m.result === 'yes' || m.result === 'no') results.set(k, m.result === 'yes' ? 1 : 0); } } catch { /* try again later */ }
+    }
+    if (this._chk.size > 50_000) for (const k of [...this._chk.keys()].slice(0, 10_000)) this._chk.delete(k);
     let n = 0;
     for (const r of unresolved) {
       if (results.has(r.ticker)) { r.result = results.get(r.ticker); const lq = this.lastQuote.get(r.ticker); if (lq && r.closeMs - lq.ts <= 6 * 3_600_000) r.qClose = lq.q; this.store.put('predictions', r.id, r); n++; }
       else if (r.closeMs < t - 14 * 86400_000) { r.result = 'void'; this.store.put('predictions', r.id, r); }
     }
+    this.resolveStats = { ts: t, asked: list.length, settled: n, waiting: closeOf.size - results.size };
     if (n) this.logMsg('info', `resolved ${n} logged predictions`);
     await this.settleForecasts().catch(() => {});
-    if (n) this.refitCalibration();
+    if (n) { this.refitCalibration(); this.refreshGates(); this.refreshLearn(); }
   }
 
   /**
@@ -840,6 +1013,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
+    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
   }
 }

@@ -257,6 +257,7 @@ test('live: nothing is ever sent until armed', async () => {
 });
 test('live: unproven models trade only on the paper proving ground; real orders start once the gate is passed', async () => {
   const { eng, world, step } = await liveEngine('armed');
+  eng.s.edge.probationLive = false; // strict mode: no small real "learning bets" either
   const b = await eng.armLive();
   assert.ok(b.cash > 0 && eng.s.liveArmed);
   assert.ok(eng.ledger.snapshot(eng.markets, 0).equity > 0, 'live ledger starts from the real balance');
@@ -272,6 +273,19 @@ test('live: unproven models trade only on the paper proving ground; real orders 
   assert.ok(orders.length >= 1, 'orders reached the (simulated) exchange once trusted');
   assert.ok(orders.every((o) => o.cid), 'every order carries a client id');
   assert.ok(eng.ledgers.live.stats().n + eng.ledgers.live.positions.size >= 1, 'fills were recorded in the live ledger');
+});
+test('live: learning bets — unproven strategies place small REAL orders, each under the learning cap, never more than the open limit', async () => {
+  const { eng, world, step } = await liveEngine('learning');
+  eng.s.risk.probationMaxUsd = 2; eng.s.risk.probationMaxOpen = 3;
+  await eng.armLive();
+  await step(120);
+  const buys = eng.ledgers.live.fills.filter((f) => f.type === 'buy');
+  assert.ok(world.account.orders.size >= 1 && buys.length >= 1, 'learning bets reached the (simulated) exchange');
+  for (const f of buys) assert.ok(f.price * f.count + (f.fee || 0) <= 2 + 0.02, `each learning bet ≤ $2 (got $${(f.price * f.count).toFixed(2)})`);
+  const open = [...eng.ledgers.live.positions.values()].filter((p) => p.tag === 'learning').length;
+  assert.ok(open <= 3, `at most 3 open learning bets (got ${open})`);
+  assert.ok([...eng.ledgers.live.positions.values()].every((p) => p.tag === 'learning'), 'every unproven-strategy position is tagged as a learning bet');
+  assert.ok(eng.ledgers.paper.fills.length > 0, 'the paper proving ground keeps collecting evidence too');
 });
 test('live: kill switch cancels resting orders and blocks new ones', async () => {
   const { eng, world, step } = await liveEngine('kill');

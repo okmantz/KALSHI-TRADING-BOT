@@ -201,7 +201,7 @@ export function matchCross(m, rows) {
   }
   return best;
 }
-async function crossVenue(m, ctx) {
+export async function crossVenue(m, ctx) {
   const q = marketEntities(`${m.title} ${m.yesSub}`).entities.slice(0, 2).join(' ') || m.title.slice(0, 60);
   const rows = await ctx.sources.polymarket(q);
   return matchCross(m, rows);
@@ -227,7 +227,7 @@ export async function predictPolitics(m, cls, ctx) {
   const locked = !!sub?.feat?.lock;
   if (sub) { parts.official = sub.p; srcs.push(sub.src); Object.assign(feat, sub.feat); }
   if (cross) { parts.cross = clamp(cross.p, 0.01, 0.99); srcs.push('polymarket'); feat.cross = { p: +cross.p.toFixed(3), volume: Math.round(cross.volume), match: +cross.j.toFixed(2), url: cross.url }; }
-  const crossOk = cross && cross.volume >= (cfg.minCrossVolume ?? 25_000) && cross.j >= 0.6;
+  const crossOk = cross && cross.volume >= (cfg.minCrossVolume ?? ctx.settings.events?.minCrossVolume ?? 25_000) && cross.j >= 0.6;
   if (sub && cross && !locked) {
     const w = [kind === 'exec-orders' ? 1.6 : 1.0, crossOk ? 1.3 : 0.5];
     p = logitPool([sub.p, parts.cross], w);

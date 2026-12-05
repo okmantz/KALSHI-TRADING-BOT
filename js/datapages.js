@@ -93,16 +93,55 @@ export function edgeMapView(A) {
 }
 
 // ------------------------------------------------------------------ Guide page
+const GUIDE_META = {
+  what: ['info', 'A robot helper that looks for prices on Kalshi that seem wrong.'],
+  quick: ['play', 'The fastest way from zero to watching it work.'],
+  account: ['user', 'Your email and password keep everything locked on your device.'],
+  connect: ['key', 'Link your Kalshi account with a key — step by step.'],
+  app: ['download', 'Trade live from your Android phone.'],
+  desktop: ['swap', 'Run it on your computer and watch it from your phone.'],
+  fix: ['refresh', 'Every error comes with a "How to fix" button.'],
+  styles: ['sliders', 'Safe, Balanced or Active: how bold it is.'],
+  turbo: ['bolt', 'How small accounts can still place bets.'],
+  selfcheck: ['check', 'The bot tests itself before you trust it.'],
+  markets: ['markets', 'Weather, crypto, sports, elections, economics and more.'],
+  decide: ['cpu', 'How a guess becomes a bet (or not).'],
+  learning: ['chart', 'It checks its guesses and gets better — fast.'],
+  accuracy: ['shield', 'How it keeps its numbers honest.'],
+  research: ['chart', 'The scorecards that show if it is actually good.'],
+  live: ['bolt', 'Real money, with safety belts on.'],
+  always: ['refresh', 'Keep it trading while you sleep.'],
+  screens: ['layers', 'What every screen shows.'],
+  trouble: ['warn', 'Quick answers when something looks wrong.'],
+  glossary: ['book', 'Words like "edge" and "Kelly" in plain English.'],
+  honest: ['shield', 'What it cannot do — read this one.'],
+};
+const GUIDE_GROUPS = [
+  ['Start here', ['what', 'quick', 'account', 'connect']],
+  ['How it makes decisions', ['markets', 'decide', 'learning', 'styles', 'turbo']],
+  ['Phone & computer', ['desktop', 'app', 'always']],
+  ['Trust & safety', ['live', 'accuracy', 'selfcheck', 'research', 'honest']],
+  ['Help', ['fix', 'trouble', 'screens', 'glossary']],
+];
+const GUIDE_STEPS = [
+  ['key', 'Connect', 'Link your Kalshi account (or try the demo first — no account needed).'],
+  ['chart', 'It learns', 'It replays recently settled markets and scores every guess. Minutes, not weeks.'],
+  ['bolt', 'It trades', 'Small learning bets first. Bigger bets only after it beats the market.'],
+  ['eye', 'You watch', 'Every trade, outcome and dollar — on your computer or your phone.'],
+];
+
 export function guidePage(A) {
   const root = h('div', { class: 'guide' });
-  const search = h('input', { type: 'search', placeholder: 'Search the guide…', onInput: () => paint() });
-  const nav = h('nav', { class: 'setnav guidenav' });
+  const byId = Object.fromEntries(MANUAL.map((s) => [s.id, s]));
+  const order = GUIDE_GROUPS.flatMap((g) => g[1]).filter((id) => byId[id]).concat(MANUAL.map((s) => s.id).filter((id) => !GUIDE_GROUPS.some((g) => g[1].includes(id))));
+  const search = h('input', { type: 'search', placeholder: 'Ask the guide… (try “learning”, “phone”, “fees”)', onInput: () => paint() });
   const content = h('div', { class: 'stack' });
+  let cur = A.tab.guide || null;
   const renderBlock = (b) => {
     switch (b.t) {
       case 'p': return h('p', null, rich(b.x));
       case 'ul': return h('ul', null, b.items.map((x) => h('li', null, rich(x))));
-      case 'ol': return h('ol', null, b.items.map((x) => h('li', null, rich(x))));
+      case 'ol': return h('ol', { class: 'gsteps' }, b.items.map((x) => h('li', null, rich(x))));
       case 'tip': return h('div', { class: 'note good' }, icon('info', 18), h('div', null, rich(b.x)));
       case 'warn': return h('div', { class: 'note warn' }, icon('warn', 18), h('div', null, rich(b.x)));
       case 'table': return h('div', { class: 'tablewrap' }, h('table', { class: 'tbl guidetbl' }, h('thead', null, h('tr', null, b.head.map((x) => h('th', null, x)))), h('tbody', null, b.rows.map((r) => h('tr', null, r.map((c, i) => h(i ? 'td' : 'th', { scope: i ? undefined : 'row' }, rich(String(c)))))))));
@@ -110,15 +149,43 @@ export function guidePage(A) {
     }
   };
   const blockText = (b) => [b.x, ...(b.items || []), ...(b.head || []), ...(b.rows || []).flat()].filter(Boolean).join(' ').toLowerCase();
+  const open = (id) => { cur = id; A.tab.guide = id; search.value = ''; paint(); window.scrollTo?.({ top: 0, behavior: 'smooth' }); };
+  const topicCard = (id) => { const s = byId[id], m = GUIDE_META[id] || ['book', '']; return h('button', { type: 'button', class: 'gtopic', onClick: () => open(id) }, h('span', { class: 'ic' }, icon(m[0], 20)), h('b', null, s.title), h('small', null, m[1])); };
+  function home() {
+    return [
+      h('section', { class: 'ghero' },
+        h('span', { class: 'eyebrow' }, 'Guide'),
+        h('h1', null, 'How Kalshi Quant works'),
+        h('p', null, 'Four steps. No jargon. Tap any topic below to read more.'),
+        h('ol', { class: 'gpath' }, GUIDE_STEPS.map(([ic, t, x], i) => h('li', null, h('span', { class: 'n' }, String(i + 1)), h('span', { class: 'ic' }, icon(ic, 22)), h('b', null, t), h('small', null, x))))),
+      h('div', { class: 'note warn' }, icon('warn', 18), h('div', null, 'Trading can lose money. The bot never promises a profit — it shows you its real track record so you can decide.')),
+      ...GUIDE_GROUPS.map(([g, ids]) => h('section', { class: 'ggroup' }, h('h2', null, g), h('div', { class: 'gtopics' }, ids.filter((id) => byId[id]).map(topicCard)))),
+    ];
+  }
+  function reader(id) {
+    const s = byId[id], i = order.indexOf(id), prev = order[i - 1], next = order[i + 1], m = GUIDE_META[id] || ['book', ''];
+    return [
+      h('div', { class: 'rowx' }, btn('All topics', () => { cur = null; A.tab.guide = null; paint(); }, { kind: 'sm ghost', ico: 'arrow' })),
+      h('article', { class: 'garticle' },
+        h('div', { class: 'sethead' }, h('span', { class: 'ic' }, icon(m[0], 22)), h('div', null, h('h2', null, s.title), m[1] ? h('p', null, m[1]) : null)),
+        h('div', { class: 'prose' }, s.blocks.map(renderBlock))),
+      h('div', { class: 'gnext' },
+        prev ? h('button', { type: 'button', onClick: () => open(prev) }, h('small', null, '← Previous'), h('b', null, byId[prev].title)) : h('span'),
+        next ? h('button', { type: 'button', class: 'r', onClick: () => open(next) }, h('small', null, 'Next →'), h('b', null, byId[next].title)) : h('span')),
+    ];
+  }
   function paint() {
     const q = search.value.trim().toLowerCase();
-    const secs = MANUAL.filter((s) => !q || s.title.toLowerCase().includes(q) || s.blocks.some((b) => blockText(b).includes(q)));
-    nav.replaceChildren(...secs.map((s) => h('button', { type: 'button', onClick: () => document.getElementById('g-' + s.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, s.title)));
-    content.replaceChildren(...(secs.length ? secs.map((s, i) => h('section', { class: 'setsec', id: 'g-' + s.id }, card(`${i + 1}. ${s.title}`, h('div', { class: 'prose' }, s.blocks.map(renderBlock))))) : [h('p', { class: 'muted' }, 'Nothing matches. Try another word.')]));
+    if (q) {
+      const hits = order.map((id) => byId[id]).filter((s) => s.title.toLowerCase().includes(q) || (GUIDE_META[s.id]?.[1] || '').toLowerCase().includes(q) || s.blocks.some((b) => blockText(b).includes(q)));
+      content.replaceChildren(hits.length ? h('div', { class: 'gtopics' }, hits.map((s) => topicCard(s.id))) : h('p', { class: 'muted' }, 'Nothing matches. Try another word, or ask the coach.'));
+      return;
+    }
+    content.replaceChildren(...(cur && byId[cur] ? reader(cur) : home()));
   }
   paint();
   root.append(
-    h('div', { class: 'rowx' }, h('div', { class: 'searchbox grow' }, icon('search', 18), search), btn('Download as Markdown', async () => { const { manualMarkdown } = await import('./manual.js'); const { download } = await import('./ui.js'); download('Kalshi-Quant-User-Manual.md', manualMarkdown(), 'text/markdown'); }, { ico: 'download' })),
-    h('div', { class: 'setlayout' }, nav, content));
+    h('div', { class: 'rowx' }, h('div', { class: 'searchbox grow' }, icon('search', 18), search), btn('Download', async () => { const { manualMarkdown } = await import('./manual.js'); const { download } = await import('./ui.js'); download('Kalshi-Quant-User-Manual.md', manualMarkdown(), 'text/markdown'); }, { ico: 'download', kind: 'sm', title: 'Download the whole guide as a Markdown file' })),
+    content);
   return { el: root };
 }

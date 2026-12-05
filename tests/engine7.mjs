@@ -197,6 +197,11 @@ const FAMILY_SAMPLES = {
   finance: { category: 'Financials', features: { asset: 'SPX' } },
   sports: { category: 'Sports', features: { league: 'NBA' } },
   politics: { category: 'Politics', features: {} },
+  elections: { category: 'Elections', features: {} },
+  economics: { category: 'Economics', features: {} },
+  culture: { category: 'Culture', features: {} },
+  techsci: { category: 'Tech & Science', features: {} },
+  world: { category: 'World', features: {} },
 };
 test('every market family: classify keys → size → paper order → position meta → settlement, with the fee booked exactly', async () => {
   assert.deepEqual([...NICHE_FAMILIES].sort(), Object.keys(FAMILY_SAMPLES).sort(), 'a new family must be added to this test');

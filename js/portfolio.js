@@ -34,7 +34,7 @@ export class Ledger {
     const key = `${ticker}|${side}`;
     const p = this.positions.get(key) || { ticker, side, count: 0, cost: 0, fees: 0, openedAt: ts, ...meta };
     p.count += count; p.cost += cost; p.fees += fee;
-    Object.assign(p, { event: meta.event ?? p.event, category: meta.category ?? p.category, family: meta.family ?? p.family, title: meta.title ?? p.title, closeMs: meta.closeMs ?? p.closeMs, p0: p.p0 ?? meta.p0, ev0: p.ev0 ?? meta.ev0, c0: p.c0 ?? meta.c0, q0: p.q0 ?? meta.q0, sub0: p.sub0 ?? meta.sub0, why: p.why ?? meta.why, basket: p.basket ?? meta.basket, cluster: p.cluster ?? meta.cluster, mode: this.mode });
+    Object.assign(p, { event: meta.event ?? p.event, category: meta.category ?? p.category, family: meta.family ?? p.family, title: meta.title ?? p.title, closeMs: meta.closeMs ?? p.closeMs, p0: p.p0 ?? meta.p0, ev0: p.ev0 ?? meta.ev0, c0: p.c0 ?? meta.c0, q0: p.q0 ?? meta.q0, sub0: p.sub0 ?? meta.sub0, why: p.why ?? meta.why, basket: p.basket ?? meta.basket, cluster: p.cluster ?? meta.cluster, tag: p.tag ?? meta.tag, mode: this.mode });
     this.positions.set(key, p);
     const f = { id: uid('f'), ts, type: 'buy', ticker, side, count, price, fee, family: p.family, category: p.category };
     this.fills.push(f);
@@ -45,7 +45,7 @@ export class Ledger {
     const frac = count / p.count;
     const costPart = p.cost * frac;
     const pnl = proceeds - fee - costPart;
-    const rec = { id: uid('c'), ticker: p.ticker, side: p.side, count, cost: costPart, proceeds, fee, pnl, roi: costPart > 0 ? pnl / costPart : 0, reason, openedAt: p.openedAt, closedAt: ts, family: p.family, category: p.category, event: p.event, p0: p.p0, ev0: p.ev0, c0: p.c0, q0: p.q0, sub0: p.sub0, title: p.title, mode: this.mode, why: p.why, basket: p.basket, closeMs: p.closeMs, avgIn: p.count > 0 ? p.cost / p.count : 0 };
+    const rec = { id: uid('c'), ticker: p.ticker, side: p.side, count, cost: costPart, proceeds, fee, pnl, roi: costPart > 0 ? pnl / costPart : 0, reason, openedAt: p.openedAt, closedAt: ts, family: p.family, category: p.category, event: p.event, p0: p.p0, ev0: p.ev0, c0: p.c0, q0: p.q0, sub0: p.sub0, title: p.title, mode: this.mode, why: p.why, basket: p.basket, tag: p.tag, closeMs: p.closeMs, avgIn: p.count > 0 ? p.cost / p.count : 0 };
     this.closed.push(rec);
     p.count -= count; p.cost -= costPart; p.fees *= 1 - frac;
     if (p.count <= 1e-9) this.positions.delete(`${p.ticker}|${p.side}`);
@@ -71,7 +71,9 @@ export class Ledger {
       const win = side === result;
       const payout = win ? p.count : 0;
       this.cash += payout;
-      out.push(this._close(p, p.count, payout, 0, win ? 'settle:win' : 'settle:loss', ts));
+      const rec = this._close(p, p.count, payout, 0, win ? 'settle:win' : 'settle:loss', ts);
+      rec.result = result;
+      out.push(rec);
     }
     return out;
   }

@@ -397,6 +397,28 @@ export class Sources {
       return rows.map((r) => ({ t: num(r[0]) * 1000, c: num(r[4]) })).filter((b) => Number.isFinite(b.c));
     }
   }
+  /**
+   * timestamped bars [{ t (bar start, ms), c }] covering [startMs, endMs], oldest→newest — for Quick Learn's replays.
+   * Coinbase returns at most 300 candles per call, so the range is read in chunks (Kraken fallback: its last 720 bars).
+   */
+  async barsRange(coin, granularity, startMs, endMs) {
+    const step = 300 * granularity * 1000, out = new Map();
+    try {
+      for (let a = startMs; a < endMs; a += step) {
+        const b = Math.min(endMs, a + step);
+        const url = `https://api.exchange.coinbase.com/products/${coin}-USD/candles?granularity=${granularity}&start=${new Date(a).toISOString()}&end=${new Date(b).toISOString()}`;
+        const j = await this.json('coinbase', url, 3600_000, { timeoutMs: 20_000 });
+        for (const r of Array.isArray(j) ? j : []) { const c = num(r[4]); if (Number.isFinite(c)) out.set(r[0] * 1000, c); }
+      }
+    } catch (e) {
+      const pair = KRAKEN[coin];
+      if (!pair) throw e;
+      const j = await this.json('kraken', `https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${Math.max(1, granularity / 60)}&since=${Math.floor(startMs / 1000)}`, 3600_000);
+      const rows = Object.entries(j.result || {}).find(([k]) => k !== 'last')?.[1] || [];
+      for (const r of rows) { const c = num(r[4]); if (Number.isFinite(c)) out.set(num(r[0]) * 1000, c); }
+    }
+    return [...out.entries()].filter(([t]) => t >= startMs - granularity * 1000 && t <= endMs).sort((a, b) => a[0] - b[0]).map(([t, c]) => ({ t, c }));
+  }
   /** closes oldest→newest for the requested granularity (seconds) */
   async closes(coin, granularity = 300) {
     try {

@@ -133,8 +133,12 @@ export class KalshiClient {
   series(ticker) { return this.get(`/series/${encodeURIComponent(ticker)}`).then((r) => r.series); }
   event(ticker) { return this.get(`/events/${encodeURIComponent(ticker)}`); }
   historicalCutoff() { return this.get('/historical/cutoff'); }
+  /** every series Kalshi lists, with its category and fee schedule — one request (GET /series) */
+  seriesList() { return this.get('/series', {}).then((r) => r.series || []); }
+  /** a settled market that has been moved to the archive (older than Kalshi's historical cutoff) */
+  historicalMarket(ticker) { return this.get(`/historical/markets/${encodeURIComponent(ticker)}`).then((r) => r.market || null); }
   settledMarkets({ series, maxPages = 5, minCloseTs, maxCloseTs, historical = false }) {
-    return this.listAll(historical ? '/historical/markets' : '/markets', historical ? { series_ticker: series, limit: 1000 } : { status: 'settled', series_ticker: series, limit: 1000, min_close_ts: minCloseTs, max_close_ts: maxCloseTs }, 'markets', { maxPages });
+    return this.listAll(historical ? '/historical/markets' : '/markets', historical ? { series_ticker: series, limit: 1000 } : { status: 'settled', series_ticker: series, limit: 1000, min_settled_ts: minCloseTs, max_settled_ts: maxCloseTs }, 'markets', { maxPages });
   }
   candlesticks({ series, ticker, startTs, endTs, period = 60, historical = false }) {
     const path = historical ? `/historical/markets/${encodeURIComponent(ticker)}/candlesticks` : `/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(ticker)}/candlesticks`;

@@ -37,6 +37,9 @@ export const fromThisComputer = (addr, chromebook = CHROMEBOOK) => LOOPBACK.has(
 /** a request from this computer itself — not a phone. `tailscale serve` also connects from 127.0.0.1, but adds forwarding headers. */
 const isLocalReq = (req, chromebook) => fromThisComputer(req.socket.remoteAddress, chromebook) && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'] && !req.headers['tailscale-headers-info'];
 export const LEASE_TTL_MS = 45_000;
+export const MIRROR_TTL_MS = 10 * 60_000;
+export const MIRROR_CMD_TTL_MS = 2 * 60_000;
+const MIRROR_MAX_BYTES = 600_000;
 
 /** find the dashboard files: next to the program (packaged) or the repo root (from source) */
 export function findWww(execPath = process.execPath) {
@@ -76,6 +79,9 @@ export function createDesktopServer(opts = {}) {
   const chromebook = opts.chromebook ?? CHROMEBOOK;
   const isLocal = (req) => isLocalReq(req, chromebook);
   let lease = null; // { device, label, env, at }
+  // phone watch mode (js/mirror.js): the trading device's latest snapshot + commands for it. Ciphertext only — sealed with the account key.
+  let mirror = null; // { device, box, at }
+  let cmds = []; // [{ box, at }]
   let ts = { installed: false, running: false }, tsAt = 0;
   let cert = null;
   const started = Date.now();
@@ -164,6 +170,21 @@ export function createDesktopServer(opts = {}) {
         lease = { device, label, env: String(b.env || ''), at: now };
         return json(res, 200, { ok: true, lease });
       }
+    }
+    if (path === '/desktop/api/mirror' || path === '/desktop/api/mirror/cmd') {
+      const now = Date.now();
+      cmds = cmds.filter((c) => now - c.at < MIRROR_CMD_TTL_MS);
+      if (req.method === 'GET' && path === '/desktop/api/mirror') return json(res, 200, mirror && now - mirror.at < MIRROR_TTL_MS ? mirror : { box: null });
+      if (req.method !== 'POST') return json(res, 405, { error: 'method' });
+      let b = {}; try { b = JSON.parse(String(await readBody(req, MIRROR_MAX_BYTES)) || '{}'); } catch { return json(res, 400, { error: 'bad request' }); }
+      const device = String(b.device || '').slice(0, 64), box = typeof b.box === 'string' ? b.box : '';
+      if (!device || !box || box.length > MIRROR_MAX_BYTES) return json(res, 400, { error: 'bad request' });
+      if (path === '/desktop/api/mirror/cmd') { cmds.push({ box, at: now }); cmds = cmds.slice(-20); return json(res, 200, { ok: true }); }
+      // while live trading is armed somewhere, only that device publishes (a watching phone never overwrites the live view)
+      if (lease && now - lease.at < LEASE_TTL_MS && lease.device !== device) return json(res, 409, { error: 'held', lease });
+      mirror = { device, box, at: now };
+      const out = cmds.map((c) => c.box); cmds = [];
+      return json(res, 200, { ok: true, cmds: out });
     }
     if (path === '/desktop/api/tailscale-serve' && req.method === 'POST') {
       if (!local) return json(res, 403, { ok: false, fix: 'Do this on the computer that runs the app (not from the phone).' });

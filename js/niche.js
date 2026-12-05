@@ -10,7 +10,7 @@
 
 import { clamp, isNum } from './util.js';
 
-export const NICHE_FAMILIES = ['weather', 'rain', 'snow', 'crypto', 'finance', 'sports', 'politics'];
+export const NICHE_FAMILIES = ['weather', 'rain', 'snow', 'crypto', 'finance', 'sports', 'politics', 'elections', 'economics', 'culture', 'techsci', 'world'];
 
 export function nicheMap({ learned = {}, gates = {}, settings }) {
   const cfg = settings.niche || {};
@@ -39,7 +39,7 @@ export function clusterKey(c) {
     case 'crypto': return `cx|${f.coin}|${new Date(c.closeMs || 0).toISOString().slice(0, 10)}`;
     case 'finance': return `fx|${f.asset}|${new Date(c.closeMs || 0).toISOString().slice(0, 10)}`;
     case 'sports': return `sp|${c.event}`;
-    case 'politics': return `po|${c.event || c.ticker}`;
+    case 'politics': case 'elections': return `po|${c.event || c.ticker}`;
     default: return `ev|${c.event || c.ticker}`;
   }
 }

@@ -29,6 +29,9 @@ export const DEFAULTS = {
     maxSpread: 0.10,
     minAskSize: 5,
     includeCombos: false,
+    // Elections, politics, economics, culture, tech & science and world questions usually close weeks out. They are scanned up to this
+    // many days ahead as well (liquid ones only: ≥ longMinVolume contracts traded in the last 24 h). 0 = off.
+    longHorizonDays: 45, longMaxPages: 3, longMinVolume: 200,
   },
 
   edge: {
@@ -41,6 +44,9 @@ export const DEFAULTS = {
     minWinProb: 0.60, // only take bets the model says win at least this often — the main lever for a high win rate
     maxDisagree: 0.30, // a model may not claim to know more than this many points better than the market price (unproven families)
     maxDisagreeProven: 0.45, // …and this many once the family has passed the statistical gate. Huge claimed edges are usually model error, not alpha.
+    // "Learn with small real bets": in Live, a strategy that has not passed the gate yet may still place REAL orders — but only bets that clear
+    // the full conservative edge above, each capped at risk.probationMaxUsd, at most risk.probationMaxOpen at a time. Off = unproven strategies paper-trade only.
+    probationLive: true,
   },
 
   // Realised-edge feedback (see js/realism.js). The bot compares what its settled trades actually earned with what the model
@@ -64,6 +70,11 @@ export const DEFAULTS = {
     priorK: 0.7, // trust given to a brand-new model (0 = ignore it, 1 = fully trust it)
     priorN: 30, // how many resolved predictions it takes for the track record to outweigh that starting trust
     minResolved: 15, // below this the starting trust is used as-is
+    // Quick Learn: on start (then every few hours) replay the models over Kalshi's own recently settled markets, so the scorecards fill in
+    // minutes instead of weeks. Uses real settled results + real pre-close prices + archived forecasts / price history (see quicklearn.js).
+    quickLearn: true, quickDays: 21, quickEveryHours: 6,
+    // Auto-tune: re-pick the minimum edge and the confidence margin from settled results — only when the held-out half agrees.
+    autoTune: true,
   },
 
   gate: {
@@ -83,6 +94,8 @@ export const DEFAULTS = {
     dailyLossPct: 0.05, // stop trading for the day
     maxDrawdownPct: 0.15, // hard kill-switch from peak equity
     maxOrderUsd: 25, // absolute cap while going live
+    probationMaxUsd: 2, // a "learning bet" (strategy not yet proven) never costs more than this
+    probationMaxOpen: 4, // …and no more than this many are open at once
     minOrderUsd: 1,
     maxOpenPositions: 40,
     maxClusterPct: 0.05, // one city-day / coin-day / game is ONE bet in disguise — cap them together
@@ -109,7 +122,7 @@ export const DEFAULTS = {
     confirmScans: 2, confirmGapSec: 10, confirmDrift: 0.03,
   },
 
-  models: { weather: true, rain: true, snow: true, crypto: true, finance: true, sports: true, politics: true, calibration: true, arbitrage: true },
+  models: { weather: true, rain: true, snow: true, crypto: true, finance: true, sports: true, politics: true, elections: true, economics: true, culture: true, techsci: true, world: true, calibration: true, arbitrage: true },
 
   alerts: { webhookUrl: '' }, // Discord / Slack / ntfy.sh / JSON webhook for trade + safety alerts
   weather: {
@@ -124,6 +137,7 @@ export const DEFAULTS = {
   crypto: { tailDof: 5, volMult: 1.0, useImplied: true, settleAvgSec: 60 }, // useImplied: blend in Deribit's implied-vol index (BTC/ETH); settleAvgSec: Kalshi settles on a ~60 s average of the index, which shrinks the last minute's variance
   finance: { tailDof: 5, volMult: 1.0, overnightVarShare: 0.3 }, // stock indices / oil / gold: implied-vol index (VIX…) blended with recent realised vol
   politics: { crossVenue: true, minCrossVolume: 25000, news: true }, // politics & public events: official records (Federal Register, GovTrack), polls (VoteHub), Polymarket cross-check
+  events: { crossVenue: true, minCrossVolume: 20000, news: true }, // Economics / Culture / Tech & Science / World: verified cross-venue price (Polymarket) + news-flow guard (models/events.js)
   signals: { enabled: true, news: true }, // event detection: stale-quote / price-jump / news-burst guards (signals.js); never sets a probability
   calib: { enabled: true, refitMin: 60 }, // independent per-family/city/league/market-type/lead-time calibration of every model (calibrator.js)
   sports: { sigmaScale: 1.0, oddsApiKey: '', oddsTtlMin: 20, pandascoreKey: '', } // oddsApiKey: optional free key from the-odds-api.com → sportsbook consensus; pandascoreKey: optional, esports

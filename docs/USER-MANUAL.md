@@ -16,18 +16,19 @@
 10. [How the bot checks its own work](#how-the-bot-checks-its-own-work)
 11. [What the bot trades](#what-the-bot-trades)
 12. [How the bot decides](#how-the-bot-decides)
-13. [How the bot keeps its probabilities honest](#how-the-bot-keeps-its-probabilities-honest)
-14. [The Research page](#the-research-page)
-15. [Going live, safely](#going-live-safely)
-16. [Running 24/7 while you are away](#running-247-while-you-are-away)
-17. [Reading the screens](#reading-the-screens)
-18. [Troubleshooting](#troubleshooting)
-19. [Glossary](#glossary)
-20. [Honest limits](#honest-limits)
+13. [How the bot learns (and how fast)](#how-the-bot-learns-and-how-fast)
+14. [How the bot keeps its probabilities honest](#how-the-bot-keeps-its-probabilities-honest)
+15. [The Learning page](#the-learning-page)
+16. [Going live, safely](#going-live-safely)
+17. [Running 24/7 while you are away](#running-247-while-you-are-away)
+18. [Reading the screens](#reading-the-screens)
+19. [Troubleshooting](#troubleshooting)
+20. [Glossary](#glossary)
+21. [Honest limits](#honest-limits)
 
 ## What this app is
 
-Kalshi Quant is a trading assistant for Kalshi, the US-regulated prediction market. It scans open markets, prices each one with its own models (weather forecasts, crypto prices and volatility, live sports data), compares that price with what Kalshi is asking, and bets only when the model says the market is wrong by enough to cover fees and uncertainty.
+Kalshi Quant is a trading assistant for Kalshi, the US-regulated prediction market. It scans open markets, prices each one with its own models (weather forecasts, crypto prices and volatility, live sports data, and verified matching markets for elections, economics, culture, tech and world events), compares that price with what Kalshi is asking, and bets only when the model says the market is wrong by enough to cover fees and uncertainty.
 
 It runs three ways: **Demo** (a simulated exchange, no account needed), **Paper** (real Kalshi prices, simulated money) and **Live** (real orders on your Kalshi account).
 
@@ -40,7 +41,7 @@ It runs three ways: **Demo** (a simulated exchange, no account needed), **Paper*
 3. **Install the Android app** for live trading (Settings → Get the Android app). The website does demo and paper; only the app can send orders to Kalshi without extra setup.
 4. **Connect Kalshi.** Settings → Account → Connect Kalshi. Start with a **practice** account (Kalshi Demo) — the wizard walks you through every click.
 5. **Pick a style.** Safe, Balanced or Active (see below). Balanced is a good start.
-6. **Run in Paper mode for a while.** Let it collect results. The Strategies and Sources pages show how accurate each model has been.
+6. **Run in Paper mode for a while.** Let it collect results. The **Learning** page shows how accurate each strategy has been and how close it is to real-money size.
 7. **Go live only when you are ready.** Practice money first, then real money with a small per-order cap.
 
 ## Your account
@@ -91,6 +92,8 @@ The desktop app is Kalshi Quant as a program on your computer. Live trading work
 **Away from home: Tailscale.** Install Tailscale (free) on the computer and the phone and sign in with the same account on both. The **Tailscale** QR code then works on any network, including mobile data. Press **Get a trusted Tailscale address** on the phone page to remove the warning page for good (it uses Tailscale's own HTTPS certificates; the page tells you the one setting to switch on if your tailnet needs it).
 
 > **Tip:** Only **one device trades live at a time**, so a bet is never placed twice. If the computer is armed and you arm the phone, the phone asks whether to **take over**; the computer then stops sending live orders and tells you why. Keep the computer on with the program running while you use the phone.
+
+> **Tip:** **Watch from your phone.** While the computer trades, your phone's Home screen shows the computer's balance, today's profit, every open bet and every finished trade, refreshed every few seconds. Buttons let you **pause**, **resume** or **stop** the bot, or **take over** live trading on the phone. It is end-to-end encrypted with your account, so nobody else on the Wi-Fi can read it or send commands.
 
 ## When something goes wrong: "How to fix"
 
@@ -150,6 +153,7 @@ A model that sounds confident is not the same as a model that is right. These sa
 | Tennis | A live point-by-point match simulation from the scoreboard (sets, games, who serves); before a match it only has the ranking, so it is research-only. | ESPN tennis scoreboard |
 | Esports (optional) | The match state and team strength from PandaScore. | PandaScore (your own free key in Settings) |
 | Politics & public events | Executive-order counts from the Federal Register (official), approval and race polls (VoteHub), bill status (GovTrack) and the same question on Polymarket as an independent cross-check. If the sources disagree, the error bar widens; with no official or independent source, it is research-only. News flow can widen the error bar, never set a probability. | Federal Register, VoteHub, GovTrack, Polymarket, GDELT |
+| Elections, Economics, Culture, Tech & Science, World | Kalshi's own category sorts each market. The price comes from the **same question on Polymarket** — used only when that market has real money on it and the wording matches closely — with a check for breaking news. No verified match means no opinion and no bet. Settled history adds learned price rules. | Kalshi series categories, Polymarket, news headlines |
 | Stock indexes, oil and gold (runner only) | Probability the S&P 500, Nasdaq-100, Dow, WTI or gold finishes above/below a level, from the live quote, trading-hours-only variance, the blend of implied (VIX-type) and recent realised volatility, and fat-tailed (Student-t) moves. | Yahoo Finance quotes and volatility indices. Browsers cannot reach this feed, so these markets are only priced by the headless runner. |
 | Mispriced price bands | Patterns in Kalshi's own settled history that held up out-of-sample. | Kalshi history (Strategy Lab) |
 | Arbitrage | Sets of outcomes whose combined price is below what they must pay. | Kalshi order books |
@@ -167,7 +171,22 @@ Every market is only traded if its rules text matches what the model measures (f
 5. **Scale by evidence (Edge Map).** Each strategy is "On probation" (small size) until it has enough settled predictions, "Developing" while its record is positive, "Proven" once it beats the market with statistical significance, and "Blocked" (zero size) if it is no better than the market price.
 6. **Throttle on losses.** The deeper the drawdown, the smaller the bets. A losing streak pauses trading. A daily loss limit and a drawdown kill switch stop everything.
 
-> **Tip:** In Live mode a strategy that has not yet passed the statistical gate trades on a **proving ground**: simulated trades at real prices that build its track record. Real orders start only once it passes. To use your balance right away instead, choose **Trade now** when you arm (Settings → Order execution → "Prove strategies before real money" switches it later). Arming is saved to your account and restored automatically after a refresh or app restart.
+> **Tip:** In Live mode a strategy that has not yet passed the statistical gate keeps a **proving ground** (simulated trades at real prices that build its track record) **and** may place small real **learning bets** — each one capped at a few dollars, a few at a time (Settings → **Learning**). Full-size real bets start once it passes. To bet full size right away instead, choose **Trade now** when you arm (Settings → Learning → "Prove strategies before full-size bets"). Arming is saved to your account and restored automatically after a refresh or app restart.
+
+## How the bot learns (and how fast)
+
+Think of each strategy as a new player trying out for a team. It has to **show** it is better than the market before it gets real playing time.
+
+1. **It writes down every guess.** Each time the bot prices a market it logs its number and the market's number. These are "predictions".
+2. **It checks its homework.** When the market settles, every guess is scored: was the bot closer to the truth than the market was? This happens by itself every few minutes, and markets that have moved into Kalshi's archive are still found.
+3. **Quick Learn gives it a head start.** Right after the first scan (and every few hours) the bot replays its models on markets Kalshi has **already settled** in the last three weeks, using only data that existed before each one closed. The scorecards fill in minutes instead of weeks. Replayed results are marked as replays everywhere.
+4. **Small learning bets.** In Live, a strategy still proving itself may place small real bets (up to $2 each, a few at a time — change it in Settings → Learning). They need the same edge as any other bet.
+5. **Full size when it has earned it.** Once a strategy has 30 settled events, beats the market price with statistical confidence and is profitable after fees on its trades, it bets full size. If it starts doing worse, it is sized down again.
+6. **It keeps tuning itself.** Every few hours it re-checks its edge settings against settled results and changes them only if the newer half of the history agrees.
+
+> **Tip:** See it happen: **Learning** in the menu shows, per strategy, how many predictions are logged, waiting and settled, a progress bar to the real-money bar, where markets drop out of the scan, and a **Run Quick Learn now** button.
+
+> **Important:** Learning faster does not make a strategy good. If a model is not better than the market, the scorecard will show it quickly — and the bot will not bet it full size. That is the point.
 
 ## How the bot keeps its probabilities honest
 
@@ -177,9 +196,9 @@ Every market is only traded if its rules text matches what the model measures (f
 - **Event detection.** If a price jumps while the bot's own estimate did not move, someone may know something: the bet waits. If the bot's estimate moved and the price did not, that is noted as a fresh edge. A burst of reliable news shrinks bet size. News never sets a probability.
 - **Source reliability.** Each news outlet starts with a tier (official records, wire services, major outlets, everything else) and drifts with how often its stories are independently confirmed.
 
-## The Research page
+## The Learning page
 
-Side menu → **Research** (or `npm run research` on the runner) shows twelve measures, each with how much data is behind it and a plain-English read. Small samples are shown but flagged as too few to judge.
+Menu → **Learning** has three tabs: **Learning** (is it learning right now?), **Scorecard** and **Data sources**. The Scorecard (or `npm run research` on the runner) shows twelve measures, each with how much data is behind it and a plain-English read. Small samples are shown but flagged as too few to judge.
 
 | Measure | The question it answers |
 | --- | --- |

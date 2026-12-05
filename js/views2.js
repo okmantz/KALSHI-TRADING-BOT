@@ -1,7 +1,8 @@
 // views2.js — Predictions, Strategy Lab, Backtest, Analytics, Settings.
+import { learningView, learnCounts } from './learnui.js';
 import { h, card, kpi, pill, btn, note, table, cls, signed, money, lineChart, reliabilityChart, bars, toast, download, toCsv } from './ui.js';
 import { fmtUsd, fmtPct, fmtNum, fmtDur, isNum } from './util.js';
-import { FAMILIES, scoreFamily, calibrationCurve, groupStats, dailySharpe, drawdownSeries } from './analytics.js';
+import { FAMILIES, FAMILY_LABEL, scoreFamily, calibrationCurve, groupStats, dailySharpe, drawdownSeries } from './analytics.js';
 import { collectSnapshots, toTrades, bucketTable, walkForward, deployableRules, fitWeatherCalibration, weatherPnlBacktest, replayLog, sweepReplay } from './lab.js';
 import { CITIES } from './models/weather.js';
 import { DEFAULTS } from './config.js';
@@ -13,20 +14,24 @@ const progress = () => { const i = h('i', { style: { width: '0%' } }); const el 
 
 // ------------------------------------------------------------------ Predictions
 export function predictions(A) {
-  const root = h('div');
+  const root = h('div', { class: 'stack' });
+  const lv = learningView(A);
   let fam = 'weather';
   const render = () => {
+    lv.update();
     const e = A.engine, all = resolved(A);
     const fpreds = all.filter((p) => p.family === fam);
-    const sc = FAMILIES.map((f) => ({ f, ...scoreFamily(all.filter((p) => p.family === f)), gate: e.gates[f] }));
+    const cnt = learnCounts(e);
+    const sc = FAMILIES.map((f) => ({ f, ...scoreFamily(all.filter((p) => p.family === f)), gate: e.gates[f], logged: (cnt[f]?.live || 0) + (cnt[f]?.replay || 0), pending: cnt[f]?.pending || 0 }));
     const logRows = [...e.preds].filter((p) => p.family === fam).reverse().slice(0, 150);
     const cal = e.s.weather.cal;
     root.replaceChildren(
+      lv.el,
       card('Model scorecards — do the models beat the market price?', h('div', null,
         note('Each logged prediction is scored against the market mid-price at the moment it was made. "Skill" = 1 − Brier(model)/Brier(market). The t-statistic clusters predictions by event (brackets of one event are not independent). A model that does not beat the price does not get to trade live.'),
         table('score', [
           { k: 'f', label: 'Model', r: (r) => famPill(r.f) },
-          { k: 'logged', label: 'Logged', align: 'r' }, { k: 'tickers', label: 'Settled mkts', align: 'r' }, { k: 'events', label: 'Events', align: 'r' },
+          { k: 'logged', label: 'Logged', align: 'r' }, { k: 'pending', label: 'Waiting', align: 'r' }, { k: 'tickers', label: 'Settled mkts', align: 'r' }, { k: 'events', label: 'Events', align: 'r' },
           { k: 'brierModel', label: 'Brier model', align: 'r', r: (r) => fmtNum(r.brierModel, 4) }, { k: 'brierMarket', label: 'Brier market', align: 'r', r: (r) => fmtNum(r.brierMarket, 4) },
           { k: 'logLossModel', label: 'LogLoss m/mkt', align: 'r', r: (r) => `${fmtNum(r.logLossModel, 3)} / ${fmtNum(r.logLossMarket, 3)}` },
           { k: 'skill', label: 'Skill', align: 'r', r: (r) => h('span', { class: cls(r.skill) }, isNum(r.skill) ? fmtPct(r.skill) : '—') }, { k: 't', label: 't', align: 'r', r: (r) => fmtNum(r.t) },
@@ -34,13 +39,14 @@ export function predictions(A) {
         ], sc, { empty: 'No data' }))),
       h('div', { class: 'grid g2' },
         card('Reliability diagram', h('div', null,
-          h('div', { class: 'bar-row' }, h('label', { class: 'f' }, 'Model', h('select', { onChange: (ev) => { fam = ev.target.value; render(); } }, FAMILIES.map((f) => h('option', { value: f, selected: f === fam }, f))))),
+          h('div', { class: 'bar-row' }, h('label', { class: 'f' }, 'Model', h('select', { onChange: (ev) => { fam = ev.target.value; render(); } }, FAMILIES.map((f) => h('option', { value: f, selected: f === fam }, FAMILY_LABEL[f] || f))))),
           fpreds.length >= 20 ? reliabilityChart(calibrationCurve(fpreds)) : note(`Need settled predictions to draw this (have ${fpreds.length}). Leave the engine running — markets resolve and fill this in automatically.`),
           h('p', { class: 'muted' }, 'Points on the dashed diagonal = honest probabilities. Dot size = sample count.'))),
         card('How each model works', h('div', { class: 'muted' },
           h('p', null, h('b', null, 'Weather: '), 'Open-Meteo GFS/ECMWF/ICON ensembles + NWS hourly forecast → kernel-smoothed mixture over integer °F, with the day\'s observed max/min locked in. Per-city bias/σ can be fitted from archived forecasts in Backtest.'),
           h('p', null, h('b', null, 'Crypto: '), 'Student-t log-return model, EWMA volatility from Coinbase 5-min/1-hr candles, vol-uncertainty → standard error.'),
           h('p', null, h('b', null, 'Sports: '), 'ESPN live score/clock + pregame odds → remaining-time normal margin model (Poisson for soccer). Textbook priors; the scorecard decides whether they are good enough.'),
+          h('p', null, h('b', null, 'Elections, Politics, Economics, Culture, Tech & Science, World: '), 'Kalshi\'s own category routes each market to its model. The price comes from the same question on Polymarket (only when that market is liquid and the wording matches closely), guarded by a news-burst check; with no verified match the bot stays silent. Settled history also feeds the price-pattern rules below.'),
           h('p', null, h('b', null, 'Calibration: '), 'Price-bucket rules mined from settled Kalshi history that survived walk-forward validation (Strategy Lab).'),
           h('p', null, h('b', null, 'Combining: '), 'Each estimate is shrunk toward the market price as a Bayesian prior; the model only moves it as far as its stated precision allows.')))),
       card(`Prediction log — ${fam}`, table('plog', [

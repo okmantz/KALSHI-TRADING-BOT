@@ -295,7 +295,7 @@ test('scorecard: a better-than-market model shows positive skill; a noisy one do
   assert.ok(a.skill > 0 && a.t > 1.65, `good skill=${a.skill} t=${a.t}`); assert.ok(!(b.skill > 0 && b.t > 1.65), `bad skill=${b.skill} t=${b.t}`);
   const s = settings(); const led = new Ledger({ bankroll: 1000 });
   const gate = gateStatus('weather', good, led, s);
-  assert.equal(gate.pass, false); assert.ok(gate.reasons.some((r) => /closed trades/.test(r)), 'needs paper trades too');
+  assert.equal(gate.pass, false); assert.ok(gate.reasons.some((r) => /test trades/.test(r)), 'needs paper (or replayed) trades too');
 });
 test('sweepReplay refuses small samples', () => { assert.ok(sweepReplay([], settings()).error); });
 

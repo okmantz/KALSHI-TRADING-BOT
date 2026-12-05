@@ -2,13 +2,16 @@
 import { h, card, kpi, table, icon } from './ui.js';
 import { isNum } from './util.js';
 import { researchReport } from './research.js';
+import { tabbed } from './ui.js';
+import { learningView } from './learnui.js';
+import { sourcesPage } from './datapages.js';
 
 const pct = (x, d = 1) => (isNum(x) ? (x * 100).toFixed(d) + '%' : '—');
 const cents = (x) => (isNum(x) ? (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(1) + '¢' : '—');
 const num = (x, d = 2) => (isNum(x) && isFinite(x) ? x.toFixed(d) : '—');
 const tone = (good, ok = true) => (!ok ? 'muted' : good ? 'pos' : 'neg');
 
-export function researchPage(A) {
+function scorecardView(A) {
   const root = h('div', { class: 'stack' });
   const render = () => {
     const e = A.engine, r = researchReport(e);
@@ -46,4 +49,15 @@ export function researchPage(A) {
   };
   render();
   return { el: root, update: render };
+}
+
+/** Research hub: is it learning (live), how good is it (twelve metrics), and where every number comes from */
+export function researchPage(A) {
+  const t = tabbed([
+    { id: 'learn', label: 'Learning', render: () => learningView(A) },
+    { id: 'score', label: 'Scorecard', render: () => scorecardView(A) },
+    { id: 'sources', label: 'Data sources', render: () => sourcesPage(A) },
+  ], A.focus?.tab || A.tab.research || 'learn', (x) => { A.tab.research = x; });
+  A.focus = null;
+  return { el: t.el, update: () => t.update() };
 }

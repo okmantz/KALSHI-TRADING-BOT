@@ -171,3 +171,47 @@ table.tbl thead th, .tbl th { font-size: 10.5px; letter-spacing: .12em; text-tra
 
 .setsec .conncard { padding: 20px 0; border-bottom: 1px solid var(--line); } .setsec .conncard:first-child { padding-top: 6px; }
 .card > header .sub { margin-top: 4px; padding-bottom: 6px; }
+
+/* v6 — Settings: each sidebar item is its own page */
+.sethead { display: flex; gap: 14px; align-items: flex-start; margin: 2px 0 14px; }
+.sethead .ic { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 14px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); flex: none; }
+.sethead h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: -.01em; }
+.sethead p { margin: 0; color: var(--muted); max-width: 62ch; }
+.setpage > .card > header:empty { display: none; }
+@media (max-width: 860px) {
+  .setlayout { grid-template-columns: 1fr; }
+  .setnav { position: static; flex-direction: row; overflow-x: auto; gap: 6px; padding-bottom: 6px; scrollbar-width: none; }
+  .setnav button { white-space: nowrap; flex: none; padding: 8px 12px; }
+}
+/* v6 — phone watch mode */
+.watchcard { border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.wlist { display: flex; flex-direction: column; }
+.wrow { display: flex; gap: 12px; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.wrow:last-child { border-bottom: 0; }
+.wrow .ttl { font-weight: 600; font-size: 14px; }
+
+/* v6 — Guide: a friendly home, topic cards and a calm reading view */
+.guide { display: flex; flex-direction: column; gap: 22px; max-width: 980px; }
+.ghero { padding: 30px 28px; border-radius: 24px; background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%), var(--surface); border: 1px solid var(--line); }
+.ghero h1 { margin: 6px 0 6px; font-size: clamp(26px, 4vw, 38px); letter-spacing: -.02em; line-height: 1.1; }
+.ghero > p { margin: 0 0 22px; color: var(--muted); font-size: 16px; }
+.gpath { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; counter-reset: none; }
+.gpath li { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: 18px; background: var(--bg); border: 1px solid var(--line); }
+.gpath .n { position: absolute; top: 12px; right: 14px; font: 700 12px var(--font); color: var(--muted); }
+.gpath .ic, .gtopic .ic { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.gpath b { font-size: 16px; } .gpath small { color: var(--muted); line-height: 1.45; font-size: 13.5px; }
+.ggroup h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
+.gtopics { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.gtopic { appearance: none; text-align: left; display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); color: var(--text); font: inherit; cursor: pointer; transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease; }
+.gtopic:hover, .gtopic:focus-visible { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); box-shadow: 0 10px 28px -18px rgba(0,0,0,.5); outline: none; }
+.gtopic b { font-size: 15.5px; } .gtopic small { color: var(--muted); line-height: 1.45; }
+.garticle { padding: 28px; border-radius: 22px; background: var(--surface); border: 1px solid var(--line); }
+.garticle .prose { font-size: 16.5px; line-height: 1.7; max-width: 68ch; }
+.garticle .prose p, .garticle .prose li { margin: 0 0 12px; }
+.gsteps { counter-reset: g; list-style: none; padding: 0; }
+.gsteps > li { counter-increment: g; position: relative; padding-left: 44px; }
+.gsteps > li::before { content: counter(g); position: absolute; left: 0; top: 1px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font: 700 13px var(--font); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.gnext { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.gnext button { appearance: none; display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 16px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+.gnext button.r { text-align: right; } .gnext small { color: var(--muted); }
+@media (max-width: 760px) { .gpath { grid-template-columns: 1fr 1fr; } .ghero { padding: 22px 18px; } .garticle { padding: 20px 16px; } .garticle .prose { font-size: 16px; } }

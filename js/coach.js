@@ -45,7 +45,10 @@ export const COACH_INDEX = [
   { label: 'Get the desktop app (Windows / Mac / Linux)', go: 'route:settings:desktop', kw: 'desktop app windows mac macos linux chromebook install download exe computer' },
   { label: 'Something is broken — how do I fix it?', go: 'route:settings:diagnostics', kw: 'error broken fix help problem not working failed red wrong stuck' },
   { label: 'Why isn\'t it placing trades?', go: 'action:why', kw: 'why no trades not trading nothing happening blocked losing stuck' },
-  { label: 'How well are the models doing?', go: 'route:strategies', kw: 'accuracy models calibration brier skill trust track record' },
+  { label: 'Is the bot learning? (progress, Quick Learn)', go: 'route:research:learn', kw: 'learning learn progress quick learn settled events 30 scorecard zero 0 logged not learning stuck replay history' },
+  { label: 'Learning settings (learning bets, auto-tune)', go: 'route:settings:learning', kw: 'learning bets probation small real auto tune quick learn prove gate' },
+  { label: 'Where does the data come from?', go: 'route:research:sources', kw: 'data sources feeds verify open-meteo coinbase espn polymarket' },
+  { label: 'How well are the models doing?', go: 'route:research:score', kw: 'accuracy models calibration brier skill trust track record' },
 ];
 
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9 ]+/g, ' ');
@@ -71,7 +74,7 @@ export function whyNoTrades(eng) {
   if (!s.autoTrade) lines.push('Auto-trade is off, so the bot will not place trades by itself. Turn it on (Home), or place one manually from Markets.');
   const c = eng.cands;
   if (!st.scan.nMarkets) lines.push('No markets were returned by the scan. Check Settings → Diagnostics (a connection or CORS problem is the usual cause).');
-  else if (!c.length) lines.push(`${st.scan.nMarkets} markets scanned but none could be priced by a model. Only weather, crypto, sports and learned-rule markets have models; other markets are skipped.`);
+  else if (!c.length) lines.push(`${st.scan.nMarkets} markets scanned but none could be priced by a model. A market is priced only when a model has a trustworthy source for it (weather, rain, crypto, indices, sports, a verified matching market for elections, politics, economics, culture, tech & science and world events, or a learned price rule). Learning → "Where markets drop out" shows the exact reason per strategy.`);
   else {
     const ready = c.filter((x) => x.status === 'ready').length;
     const tally = { win: 0, edge: 0, spread: 0, thin: 0, size: 0, research: 0 };

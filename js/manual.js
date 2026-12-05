@@ -8,7 +8,7 @@ const row = (label, f) => [label, f(P.safe), f(P.balanced), f(P.active)];
 
 export const MANUAL = [
   { id: 'what', title: 'What this app is', blocks: [
-    { t: 'p', x: 'Kalshi Quant is a trading assistant for Kalshi, the US-regulated prediction market. It scans open markets, prices each one with its own models (weather forecasts, crypto prices and volatility, live sports data), compares that price with what Kalshi is asking, and bets only when the model says the market is wrong by enough to cover fees and uncertainty.' },
+    { t: 'p', x: 'Kalshi Quant is a trading assistant for Kalshi, the US-regulated prediction market. It scans open markets, prices each one with its own models (weather forecasts, crypto prices and volatility, live sports data, and verified matching markets for elections, economics, culture, tech and world events), compares that price with what Kalshi is asking, and bets only when the model says the market is wrong by enough to cover fees and uncertainty.' },
     { t: 'p', x: 'It runs three ways: **Demo** (a simulated exchange, no account needed), **Paper** (real Kalshi prices, simulated money) and **Live** (real orders on your Kalshi account).' },
     { t: 'warn', x: 'Trading can lose money. Nothing in this app guarantees or implies a profit. Demo results come from a simulator and prove only that the machinery works. The honest test is Paper mode on real markets — the app keeps score of its own accuracy so you can judge it.' },
   ] },
@@ -19,7 +19,7 @@ export const MANUAL = [
       '**Install the Android app** for live trading (Settings → Get the Android app). The website does demo and paper; only the app can send orders to Kalshi without extra setup.',
       '**Connect Kalshi.** Settings → Account → Connect Kalshi. Start with a **practice** account (Kalshi Demo) — the wizard walks you through every click.',
       '**Pick a style.** Safe, Balanced or Active (see below). Balanced is a good start.',
-      '**Run in Paper mode for a while.** Let it collect results. The Strategies and Sources pages show how accurate each model has been.',
+      '**Run in Paper mode for a while.** Let it collect results. The **Learning** page shows how accurate each strategy has been and how close it is to real-money size.',
       '**Go live only when you are ready.** Practice money first, then real money with a small per-order cap.',
     ] },
   ] },
@@ -66,6 +66,7 @@ export const MANUAL = [
     ] },
     { t: 'p', x: '**Away from home: Tailscale.** Install Tailscale (free) on the computer and the phone and sign in with the same account on both. The **Tailscale** QR code then works on any network, including mobile data. Press **Get a trusted Tailscale address** on the phone page to remove the warning page for good (it uses Tailscale\'s own HTTPS certificates; the page tells you the one setting to switch on if your tailnet needs it).' },
     { t: 'tip', x: 'Only **one device trades live at a time**, so a bet is never placed twice. If the computer is armed and you arm the phone, the phone asks whether to **take over**; the computer then stops sending live orders and tells you why. Keep the computer on with the program running while you use the phone.' },
+    { t: 'tip', x: '**Watch from your phone.** While the computer trades, your phone\'s Home screen shows the computer\'s balance, today\'s profit, every open bet and every finished trade, refreshed every few seconds. Buttons let you **pause**, **resume** or **stop** the bot, or **take over** live trading on the phone. It is end-to-end encrypted with your account, so nobody else on the Wi-Fi can read it or send commands.' },
   ] },
   { id: 'fix', title: 'When something goes wrong: "How to fix"', blocks: [
     { t: 'p', x: 'Every red notice in the app has a **How to fix** button. It opens a sheet with what happened in plain words, numbered steps for your device (computer, phone through the desktop app, Android app or website), and buttons that take you to the exact screen that fixes it: Connect Kalshi, Test connection, Risk settings, Live controls, the Kalshi API-keys page, and so on. A failed line in Settings → Diagnostics has the same button, and so does a page that fails to draw. **Copy details** puts the exact error on your clipboard for a GitHub issue.' },
@@ -118,6 +119,7 @@ export const MANUAL = [
       ['Tennis', 'A live point-by-point match simulation from the scoreboard (sets, games, who serves); before a match it only has the ranking, so it is research-only.', 'ESPN tennis scoreboard'],
       ['Esports (optional)', 'The match state and team strength from PandaScore.', 'PandaScore (your own free key in Settings)'],
       ['Politics & public events', 'Executive-order counts from the Federal Register (official), approval and race polls (VoteHub), bill status (GovTrack) and the same question on Polymarket as an independent cross-check. If the sources disagree, the error bar widens; with no official or independent source, it is research-only. News flow can widen the error bar, never set a probability.', 'Federal Register, VoteHub, GovTrack, Polymarket, GDELT'],
+      ['Elections, Economics, Culture, Tech & Science, World', 'Kalshi\'s own category sorts each market. The price comes from the **same question on Polymarket** — used only when that market has real money on it and the wording matches closely — with a check for breaking news. No verified match means no opinion and no bet. Settled history adds learned price rules.', 'Kalshi series categories, Polymarket, news headlines'],
       ['Stock indexes, oil and gold (runner only)', 'Probability the S&P 500, Nasdaq-100, Dow, WTI or gold finishes above/below a level, from the live quote, trading-hours-only variance, the blend of implied (VIX-type) and recent realised volatility, and fat-tailed (Student-t) moves.', 'Yahoo Finance quotes and volatility indices. Browsers cannot reach this feed, so these markets are only priced by the headless runner.'],
       ['Mispriced price bands', 'Patterns in Kalshi\'s own settled history that held up out-of-sample.', 'Kalshi history (Strategy Lab)'],
       ['Arbitrage', 'Sets of outcomes whose combined price is below what they must pay.', 'Kalshi order books'],
@@ -134,7 +136,20 @@ export const MANUAL = [
       '**Scale by evidence (Edge Map).** Each strategy is "On probation" (small size) until it has enough settled predictions, "Developing" while its record is positive, "Proven" once it beats the market with statistical significance, and "Blocked" (zero size) if it is no better than the market price.',
       '**Throttle on losses.** The deeper the drawdown, the smaller the bets. A losing streak pauses trading. A daily loss limit and a drawdown kill switch stop everything.',
     ] },
-    { t: 'tip', x: 'In Live mode a strategy that has not yet passed the statistical gate trades on a **proving ground**: simulated trades at real prices that build its track record. Real orders start only once it passes. To use your balance right away instead, choose **Trade now** when you arm (Settings → Order execution → "Prove strategies before real money" switches it later). Arming is saved to your account and restored automatically after a refresh or app restart.' },
+    { t: 'tip', x: 'In Live mode a strategy that has not yet passed the statistical gate keeps a **proving ground** (simulated trades at real prices that build its track record) **and** may place small real **learning bets** — each one capped at a few dollars, a few at a time (Settings → **Learning**). Full-size real bets start once it passes. To bet full size right away instead, choose **Trade now** when you arm (Settings → Learning → "Prove strategies before full-size bets"). Arming is saved to your account and restored automatically after a refresh or app restart.' },
+  ] },
+  { id: 'learning', title: 'How the bot learns (and how fast)', blocks: [
+    { t: 'p', x: 'Think of each strategy as a new player trying out for a team. It has to **show** it is better than the market before it gets real playing time.' },
+    { t: 'ol', items: [
+      '**It writes down every guess.** Each time the bot prices a market it logs its number and the market\'s number. These are "predictions".',
+      '**It checks its homework.** When the market settles, every guess is scored: was the bot closer to the truth than the market was? This happens by itself every few minutes, and markets that have moved into Kalshi\'s archive are still found.',
+      '**Quick Learn gives it a head start.** Right after the first scan (and every few hours) the bot replays its models on markets Kalshi has **already settled** in the last three weeks, using only data that existed before each one closed. The scorecards fill in minutes instead of weeks. Replayed results are marked as replays everywhere.',
+      '**Small learning bets.** In Live, a strategy still proving itself may place small real bets (up to $2 each, a few at a time — change it in Settings → Learning). They need the same edge as any other bet.',
+      '**Full size when it has earned it.** Once a strategy has 30 settled events, beats the market price with statistical confidence and is profitable after fees on its trades, it bets full size. If it starts doing worse, it is sized down again.',
+      '**It keeps tuning itself.** Every few hours it re-checks its edge settings against settled results and changes them only if the newer half of the history agrees.',
+    ] },
+    { t: 'tip', x: 'See it happen: **Learning** in the menu shows, per strategy, how many predictions are logged, waiting and settled, a progress bar to the real-money bar, where markets drop out of the scan, and a **Run Quick Learn now** button.' },
+    { t: 'warn', x: 'Learning faster does not make a strategy good. If a model is not better than the market, the scorecard will show it quickly — and the bot will not bet it full size. That is the point.' },
   ] },
   { id: 'accuracy', title: 'How the bot keeps its probabilities honest', blocks: [
     { t: 'ul', items: [
@@ -145,8 +160,8 @@ export const MANUAL = [
       '**Source reliability.** Each news outlet starts with a tier (official records, wire services, major outlets, everything else) and drifts with how often its stories are independently confirmed.',
     ] },
   ] },
-  { id: 'research', title: 'The Research page', blocks: [
-    { t: 'p', x: 'Side menu → **Research** (or `npm run research` on the runner) shows twelve measures, each with how much data is behind it and a plain-English read. Small samples are shown but flagged as too few to judge.' },
+  { id: 'research', title: 'The Learning page', blocks: [
+    { t: 'p', x: 'Menu → **Learning** has three tabs: **Learning** (is it learning right now?), **Scorecard** and **Data sources**. The Scorecard (or `npm run research` on the runner) shows twelve measures, each with how much data is behind it and a plain-English read. Small samples are shown but flagged as too few to judge.' },
     { t: 'table', head: ['Measure', 'The question it answers'], rows: [
       ['Brier Skill Score', 'Do the model\'s probabilities beat the market\'s own? Above 0% means yes.'],
       ['Log Loss', 'How good are the probabilities when confident mistakes are punished hard? Compared with the market\'s.'],

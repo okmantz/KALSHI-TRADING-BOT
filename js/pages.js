@@ -8,12 +8,13 @@ import { flattenTrade, tradeSummary } from './trades.js';
 import { coachSteps } from './coach.js';
 import { execution } from './views1.js';
 import { sourceList } from './datapages.js';
+import { watchCard } from './mirrorui.js';
 import { readinessCard, openGoLive } from './golive.js';
 
 export const c1 = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
 export const pc = (x) => (isNum(x) ? Math.round(x * 100) + '%' : '—');
 export const ago = (ts) => (ts ? fmtDur(Date.now() - ts) + ' ago' : 'never');
-export const FAM = { weather: ['cloud', 'acc', 'Weather'], rain: ['cloud', 'acc', 'Rain'], crypto: ['coin', 'warn', 'Crypto'], finance: ['chart', 'acc', 'Indices & commodities'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Learned rules'], arb: ['swap', 'vio', 'Arbitrage'] };
+export const FAM = { weather: ['cloud', 'acc', 'Weather'], rain: ['cloud', 'acc', 'Rain'], crypto: ['coin', 'warn', 'Crypto'], finance: ['chart', 'acc', 'Indices & commodities'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Learned rules'], arb: ['swap', 'vio', 'Arbitrage'], politics: ['shield', 'acc', 'Politics'], elections: ['check', 'acc', 'Elections'], economics: ['chart', 'pos', 'Economics'], culture: ['play', 'vio', 'Culture'], techsci: ['cpu', 'acc', 'Tech & Science'], world: ['layers', 'warn', 'World'], other: ['info', '', 'Other'] };
 export const famPill = (f) => pill((FAM[f] || [0, '', f || 'Other'])[2], (FAM[f] || [0, ''])[1]);
 const tone = (p) => (p >= 0.7 ? '' : p >= 0.5 ? 'mid' : 'low');
 
@@ -57,10 +58,15 @@ export function openTrade(A, r) {
   const w = r.why || {};
   const res = r.status === 'won' ? pill('Won', 'pos') : r.status === 'lost' ? pill('Lost', 'neg') : r.status === 'open' ? pill('Open', 'acc') : pill('Pending');
   modal(r.title || r.ticker, h('div', { class: 'stack' },
-    h('div', { class: 'rowx' }, famPill(r.family), res, pill(r.how), pill(r.mode === 'live' ? 'Real money' : 'Simulated')),
+    h('div', { class: 'rowx wrap' }, famPill(r.family), res, pill(r.how), pill(r.mode === 'live' ? 'Real money' : 'Simulated', r.mode === 'live' ? 'warn' : ''), r.tag === 'learning' ? pill('Learning bet', 'vio') : r.tag === 'manual' ? pill('Placed by you') : null),
     h('div', { class: 'kv' },
       h('span', null, 'Bet'), h('b', null, `${String(r.side).toUpperCase()} · ${r.qty} contracts @ ${c1(r.entry)}`),
-      h('span', null, 'Cost'), h('b', null, fmtUsd(r.cost)),
+      h('span', null, 'Bet size (cost incl. fees)'), h('b', null, fmtUsd(r.cost)),
+      isNum(r.fees) ? [h('span', null, 'Fees'), h('b', null, fmtUsd(r.fees))] : null,
+      isNum(r.proceeds) ? [h('span', null, 'Paid back'), h('b', null, fmtUsd(r.proceeds))] : null,
+      r.result ? [h('span', null, 'Market outcome'), h('b', null, `${String(r.result).toUpperCase()} — your ${String(r.side).toUpperCase()} bet ${String(r.result) === String(r.side) ? 'won' : 'lost'}`)] : null,
+      r.closeMs ? [h('span', null, r.status === 'open' ? 'Market closes' : 'Market closed'), h('b', null, new Date(r.closeMs).toLocaleString())] : null,
+      h('span', null, 'Market'), h('b', { class: 'mono' }, r.ticker),
       isNum(r.pnl) ? [h('span', null, 'Result'), h('b', { class: cls(r.pnl) }, `${money(r.pnl)} (${fmtPct(r.roi, 0)})`)] : [h('span', null, 'If sold now'), h('b', { class: cls(r.unrealBid) }, money(r.unrealBid)), h('span', null, 'At model fair value'), h('b', { class: cls(r.unrealFair) }, money(r.unrealFair))],
       h('span', null, 'Opened'), h('b', null, r.openedAt ? new Date(r.openedAt).toLocaleString() : '—'), r.closedAt ? [h('span', null, 'Closed'), h('b', null, new Date(r.closedAt).toLocaleString())] : null,
       isNum(w.modelWinProb) ? [h('span', null, 'Model win chance'), h('b', null, pc(w.modelWinProb))] : null, isNum(w.edgePoint) ? [h('span', null, 'Edge at entry'), h('b', null, (w.edgePoint * 100).toFixed(1) + '¢')] : null),
@@ -72,7 +78,7 @@ export function openTrade(A, r) {
 function tradeCard(A, r) {
   const amt = isNum(r.pnl) ? h('span', { class: 'amt ' + cls(r.pnl) }, money(r.pnl)) : h('span', { class: 'amt ' + cls(r.unrealFair ?? r.unrealBid) }, isNum(r.unrealFair ?? r.unrealBid) ? money(r.unrealFair ?? r.unrealBid) : '…');
   return h('button', { class: 'tradecard', type: 'button', onClick: () => openTrade(A, r) },
-    h('div', null, h('div', { class: 'ttl' }, r.title || r.ticker), h('div', { class: 'sub' }, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)} · ${r.status === 'open' ? 'open' : r.status}`)), amt);
+    h('div', null, h('div', { class: 'ttl' }, r.title || r.ticker), h('div', { class: 'sub' }, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)} · ${fmtUsd(r.cost)} · ${r.status === 'open' ? 'open' : r.status}${r.result ? ` (${String(r.result).toUpperCase()})` : ''}${r.tag === 'learning' ? ' · learning bet' : ''}`)), amt);
 }
 
 // ------------------------------------------------------------------ Home
@@ -106,6 +112,7 @@ export function homePage(A) {
     const recent = rows.slice(0, 6);
     root.replaceChildren(
       h('div', { class: 'homeseg' }, segmented([['demo', 'Demo', 'flask'], ['paper', 'Paper', 'markets'], ['live', 'Live', 'bolt']], A.mode, (m) => A.setMode(m), { full: true })),
+      watchCard(A),
       phoneHomeCard(A),
       !demo && (s.mode === 'live' || A.account) ? (s.mode === 'live' || A.real.signer ? readinessCard(A) : h('button', { type: 'button', class: 'golivecta', onClick: () => openGoLive(A) }, h('span', { class: 'ic' }, icon('bolt', 20)), h('span', null, h('b', null, 'Trade real money'), h('small', null, 'Connect Kalshi and go live — guided, about 2 minutes')), icon('arrow', 18))) : null,
       hero, nextCard, kp,
@@ -119,7 +126,9 @@ export function homePage(A) {
 }
 
 // ------------------------------------------------------------------ Markets
-const CATS = [['all', 'All'], ['Weather', 'Weather'], ['Crypto', 'Crypto'], ['Sports', 'Sports'], ['other', 'Other']];
+const CATS = [['all', 'All'], ['Weather', 'Weather'], ['Crypto', 'Crypto'], ['Sports', 'Sports'], ['Financials', 'Indices'], ['Elections', 'Elections'], ['Politics', 'Politics'], ['Economics', 'Economics'], ['Culture', 'Culture'], ['Tech & Science', 'Tech & Science'], ['World', 'World'], ['other', 'Other']];
+const NAMED = CATS.map((c) => c[0]).filter((k) => k !== 'all' && k !== 'other');
+const inCat = (k, c) => k === 'all' || (k === 'other' ? !NAMED.includes(c.category) : c.category === k);
 export function marketsPage(A) {
   const root = h('div', { class: 'stack' });
   const F = (A.tab.mk ||= { cat: 'all', view: 'ready', q: '', n: 24 });
@@ -127,7 +136,7 @@ export function marketsPage(A) {
   const chipsEl = h('div', { class: 'chips' });
   const paintList = () => {
     const e = A.engine, q = F.q.trim().toLowerCase();
-    let rows = e.cands.filter((c) => (F.cat === 'all' || (F.cat === 'other' ? !['Weather', 'Crypto', 'Sports'].includes(c.category) : c.category === F.cat)) && (F.view === 'all' || (F.view === 'ready' ? c.status === 'ready' : c.status !== 'no-edge')) && (!q || `${c.title} ${c.ticker} ${c.yesSub} ${c.category}`.toLowerCase().includes(q)));
+    let rows = e.cands.filter((c) => inCat(F.cat, c) && (F.view === 'all' || (F.view === 'ready' ? c.status === 'ready' : c.status !== 'no-edge')) && (!q || `${c.title} ${c.ticker} ${c.yesSub} ${c.category}`.toLowerCase().includes(q)));
     rows = rows.sort((a, b) => b.evCons * b.pSide - a.evCons * a.pSide);
     const shown = rows.slice(0, F.n);
     const st = e.getState();
@@ -137,8 +146,8 @@ export function marketsPage(A) {
       rows.length > shown.length ? h('div', { style: { textAlign: 'center' } }, btn(`Show more (${rows.length - shown.length})`, () => { F.n += 24; paintList(); })) : null);
   };
   const paintChips = () => {
-    const e = A.engine, count = (k) => e.cands.filter((c) => k === 'all' || (k === 'other' ? !['Weather', 'Crypto', 'Sports'].includes(c.category) : c.category === k)).length;
-    chipsEl.replaceChildren(...CATS.map(([k, l]) => h('button', { class: 'chip' + (F.cat === k ? ' on' : ''), type: 'button', onClick: () => { F.cat = k; F.n = 24; paintChips(); paintList(); } }, l, h('small', null, count(k)))));
+    const e = A.engine, count = (k) => e.cands.filter((c) => inCat(k, c)).length;
+    chipsEl.replaceChildren(...CATS.filter(([k]) => k === 'all' || k === F.cat || count(k) > 0 || ['Weather', 'Crypto', 'Sports'].includes(k)).map(([k, l]) => h('button', { class: 'chip' + (F.cat === k ? ' on' : ''), type: 'button', onClick: () => { F.cat = k; F.n = 24; paintChips(); paintList(); } }, l, h('small', null, count(k)))));
   };
   root.append(
     h('div', { class: 'searchbox' }, icon('search', 18), h('input', { type: 'search', placeholder: 'Search markets…', value: F.q, onInput: (ev) => { F.q = ev.target.value; paintList(); } })),
@@ -179,8 +188,8 @@ function allTrades(A) {
     { k: 'when', label: 'When', v: (r) => r.closedAt || r.openedAt, r: (r) => new Date(r.closedAt || r.openedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) },
     { k: 'title', label: 'Market', wide: true, r: (r) => h('div', null, h('div', { class: 't1' }, r.title || r.ticker), h('div', { class: 't2' }, r.ticker)) },
     { k: 'family', label: 'Strategy', r: (r) => famPill(r.family) },
-    { k: 'bet', label: 'Bet', r: (r) => `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)}` },
-    { k: 'status', label: 'Result', r: (r) => (r.status === 'won' ? pill('Won', 'pos') : r.status === 'lost' ? pill('Lost', 'neg') : r.status === 'open' ? pill('Open', 'acc') : pill('Pending')) },
+    { k: 'bet', label: 'Bet', r: (r) => h('div', null, h('div', null, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)}`), h('div', { class: 't2' }, `${fmtUsd(r.cost)} staked${r.tag === 'learning' ? ' · learning bet' : ''}`)) },
+    { k: 'status', label: 'Result', r: (r) => h('div', null, r.status === 'won' ? pill('Won', 'pos') : r.status === 'lost' ? pill('Lost', 'neg') : r.status === 'open' ? pill('Open', 'acc') : pill('Pending'), r.result || (r.how && r.how !== 'open') ? h('div', { class: 't2' }, r.result ? `settled ${String(r.result).toUpperCase()}` : r.how) : null) },
     { k: 'pnl', label: 'P&L', align: 'r', v: (r) => r.pnl ?? r.unrealFair ?? 0, r: (r) => (isNum(r.pnl) ? h('b', { class: cls(r.pnl) }, money(r.pnl)) : h('span', { class: 'muted' }, isNum(r.unrealFair) ? money(r.unrealFair) + ' (est.)' : '—')) },
   ], rows, { empty: 'No trades match. They appear here as soon as the bot places one.', onRow: (r) => openTrade(A, r), limit: 300, defaultSort: { k: 'when', dir: 'desc' } }));
   root.append(body);

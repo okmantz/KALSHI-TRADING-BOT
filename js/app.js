@@ -4,9 +4,10 @@ import { loadSettings, saveSettings, hasSavedSettings } from './config.js';
 import { createAccounts } from './accounts.js';
 import { authScreen, logoSvg } from './authui.js';
 import { openWizard } from './connect.js';
+import { installMirror } from './mirrorui.js';
 import { installGoLive, liveBanner, openGoLive, rememberArm, setupStrip } from './golive.js';
 import { Notifier } from './alerts.js';
-import { sourcesPage, guidePage } from './datapages.js';
+import { guidePage } from './datapages.js';
 import { researchPage } from './researchui.js';
 import { openStore, MemStore } from './store.js';
 import { createDemoWorld, mergeDemoSettings } from './demo.js';
@@ -22,13 +23,14 @@ import { isDesktopHost, desktopSyncUrl } from './desktop.js';
 import { linkAccountsToDesktop } from './desktoplink.js';
 import { installFixIt, pageError, bootError } from './fixui.js';
 
-const VERSION = '5.1.0';
+const VERSION = '6.0.0';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
-  ['strategies', 'strategies', 'Strategies', strategiesPage], ['data', 'database', 'Sources', sourcesPage], ['settings', 'settings', 'Settings', settingsPage],
+  ['strategies', 'strategies', 'Bots', strategiesPage], ['research', 'chart', 'Learning', researchPage], ['settings', 'settings', 'Settings', settingsPage],
 ];
-const EXTRA = [['research', 'chart', 'Research', researchPage], ['guide', 'book', 'Guide', guidePage]]; // reachable from the side menu and Settings, not the phone tab bar
-const ALIAS = { portfolio: 'trades', trade: 'trades' };
+const EXTRA = [['guide', 'book', 'Guide', guidePage]]; // reachable from the side menu, not the phone tab bar
+const ALIAS = { portfolio: 'trades', trade: 'trades', data: 'research', sources: 'research', learning: 'research', bots: 'strategies' };
+const ALIAS_TAB = { data: 'sources', sources: 'sources', learning: 'learn' };
 const LS = { theme: 'kqe.theme', mode: 'kqe.mode', welcomed: 'kqe.welcomed2', guest: 'kqe.guest' };
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
@@ -83,7 +85,7 @@ async function boot() {
   const A = {
     real, s, store, tab: {}, mode: 'paper', engine: real, accounts, account: session, guest, ns, notifier, version: VERSION,
     save: () => { if (A.engine === real) saveSettings(s, ns); else if (A.engine === demo) saveDemo(); },
-    nav: (id) => { if ((location.hash || '#home').slice(1) === id) route(); else location.hash = id; }, top: () => renderTop(), focus: null,
+    nav: (id) => { if ((location.hash || '#home').slice(1).split('/')[0] === id) route(); else location.hash = id; }, top: () => renderTop(), focus: null,
     coach: (q) => openCoach(A, typeof q === 'string' ? q : ''),
     coachDo: (g) => coachDo(g),
     start: () => { A.engine.start(); lsSet(A.mode === 'demo' ? kAutoDemo : kAuto, '1'); renderTop(); route(); },
@@ -104,6 +106,7 @@ async function boot() {
   window.KQE = A;
   installFixIt(A);
   installGoLive(A);
+  try { installMirror(A); } catch (er) { console.warn('mirror', er); }
 
   const topEl = h('header', { class: 'top' });
   const bannerEl = h('div');
@@ -145,8 +148,10 @@ async function boot() {
           : h('div', { class: 'banner' }, icon('shield', 18), h('span', null, 'Paper mode — real market data, simulated fills. No real orders.')));
   }
   function route() {
-    let id = (location.hash || '#home').slice(1);
+    let [id, sub] = (location.hash || '#home').slice(1).split('/');
+    if (ALIAS_TAB[id]) { A.focus = { tab: ALIAS_TAB[id] }; A.tab.research = ALIAS_TAB[id]; }
     id = ALIAS[id] || id;
+    if (sub && id === 'settings') A.focus = { section: sub };
     const entry = NAV.find((n) => n[0] === id) || EXTRA.find((n) => n[0] === id) || NAV[0];
     currentId = entry[0];
     try { current = entry[3](A); main.replaceChildren(current.el); } catch (er) { console.error(er); current = null; main.replaceChildren(pageError(A, er)); }
@@ -162,7 +167,7 @@ async function boot() {
   const exportCsv = () => { const rows = A.engine.trades(); download(`kalshi-trades-${A.mode}.csv`, toCsv(rows.map(flattenTrade)), 'text/csv'); toast(`Exported ${rows.length} trades`, 'good'); };
   function coachDo(g) {
     const [kind, a, b] = String(g).split(':');
-    const route2 = (id, tab) => { if (id === 'settings' && tab) A.focus = { section: tab }; if (id === 'strategies' && tab) { A.focus = { tab }; A.tab.strategies = tab; } if (id === 'trades' && tab) A.tab.trades = tab; A.nav(id); };
+    const route2 = (id, tab) => { if (id === 'settings' && tab) A.focus = { section: tab }; if (id === 'strategies' && tab) { A.focus = { tab }; A.tab.strategies = tab; } if (id === 'trades' && tab) A.tab.trades = tab; if (id === 'research' && tab) { A.focus = { tab }; A.tab.research = tab; } A.nav(id); };
     if (kind === 'route') return route2(a, b);
     if (kind === 'action') {
       if (a === 'export-csv') return exportCsv();
@@ -175,7 +180,7 @@ async function boot() {
     switch (g) {
       case 'start': return A.start();
       case 'autotrade': A.engine.s.autoTrade = true; A.save(); renderTop(); return route();
-      case 'markets': case 'trades': case 'strategies': return A.nav(g);
+      case 'markets': case 'trades': case 'strategies': case 'research': return A.nav(g);
       case 'connect': return route2('settings', 'account');
       case 'controls': return route2('trades', 'controls');
       case 'paper': return A.setMode('paper');

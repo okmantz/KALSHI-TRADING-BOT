@@ -81,6 +81,7 @@ test('trade now: a $15 live account places real orders right away (no proving-gr
 });
 test('prove first (the old default): the same account sends unproven bets to the paper proving ground only', async () => {
   const { eng, world, step } = await liveEngine('tradenow15', { cash: 15, tradeNow: false });
+  eng.s.edge.probationLive = false; // strict: no small learning bets either
   await eng.armLive(); await step(60);
   assert.equal(eng.ledgers.live.fills.length, 0, 'no live fills before a strategy passes the gate');
   assert.ok(eng.ledgers.paper.fills.length > 0, 'the proving ground is trading instead');

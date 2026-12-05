@@ -25,7 +25,7 @@ export function snapshotAt(candles, tsLimit) {
   return { bid, ask, ts: best.end_period_ts, volume: pickNum(best.volume_fp, best.volume, 0) };
 }
 
-async function getCandles(client, m, startTs, endTs) {
+export async function getCandles(client, m, startTs, endTs) {
   try {
     const c = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period: 60 });
     if (c.length) return c;
