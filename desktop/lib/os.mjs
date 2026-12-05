@@ -31,19 +31,65 @@ const browsers = () => {
   return ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium', '/usr/bin/microsoft-edge'];
 };
 
+/** ChromeOS "Linux development environment" (Crostini): the browser is ChromeOS's own Chrome, OUTSIDE this Linux container */
+export function isChromebookLinux(fsExists = existsSync) {
+  if (OS !== 'linux') return false;
+  try { return fsExists('/opt/google/cros-containers') || fsExists('/dev/.cros_milestone') || fsExists('/usr/bin/garcon-url-handler'); } catch { return false; }
+}
+
 /**
- * Open the dashboard in its own app window (Chrome / Edge "--app" mode, no address bar). Falls back to the default browser.
+ * The address to open on THIS computer. Always "localhost": browsers only allow the encryption the app needs (WebCrypto) on https pages
+ * or on localhost. On a Chromebook the app therefore listens on a port that ChromeOS forwards to Chrome's localhost by itself
+ * (8080, 8000, 8888… — see CHROMEBOOK_PORTS in server.mjs); http://penguin.linux.test:<port> also reaches it but is not "secure".
+ */
+export function localUrl(port) { return `http://localhost:${port}/`; }
+
+/**
+ * Start a program without ever crashing this one. Node reports "program not found" as an 'error' EVENT a moment later (not as an
+ * exception), and an unhandled 'error' event kills the whole app — on a computer with no browser command that was exactly the bug
+ * "I double-click it and nothing happens". Resolves { ok, error } after the program started (or failed to).
+ */
+export function trySpawn(cmd, args, { spawnImpl = spawn, waitMs = 1200, ...o } = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    try {
+      const cp = spawnImpl(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true, ...o });
+      cp.on?.('error', (e) => finish({ ok: false, error: String(e?.code || e?.message || e) }));
+      // a launcher (xdg-open, gio, garcon) exits quickly; exit code ≠ 0 means it could not open the page
+      cp.on?.('exit', (code) => finish(code === 0 || code === null ? { ok: true } : { ok: false, error: `exit ${code}` }));
+      cp.unref?.();
+      setTimeout(() => finish({ ok: true }), waitMs); // still running (a browser window) = it worked
+    } catch (e) { finish({ ok: false, error: String(e?.message || e) }); }
+  });
+}
+
+/** every way to open a web address on this computer, best first */
+export function openers(url, { chromebook = isChromebookLinux(), fsExists = existsSync, env = process.env } = {}) {
+  const list = [];
+  const b = chromebook ? null : browsers().find((p) => { try { return fsExists(p); } catch { return false; } });
+  if (b) list.push([b, [`--app=${url}`, '--new-window']]); // own window, no address bar
+  if (OS === 'win32') { list.push(['cmd', ['/c', 'start', '""', url]]); list.push(['explorer.exe', [url]]); return list; }
+  if (OS === 'darwin') { list.push(['open', [url]]); return list; }
+  if (chromebook) for (const g of ['/usr/bin/garcon-url-handler', '/opt/google/cros-containers/bin/garcon']) if (fsExists(g)) list.push(g.endsWith('garcon') ? [g, ['--client', '--url', url]] : [g, [url]]);
+  if (env.BROWSER) for (const c of String(env.BROWSER).split(':').filter(Boolean)) list.push([c, [url]]);
+  for (const c of ['xdg-open', 'gio', 'sensible-browser', 'x-www-browser', 'gnome-www-browser', 'firefox', 'chromium', 'google-chrome']) list.push(c === 'gio' ? [c, ['open', url]] : [c, [url]]);
+  return list;
+}
+
+/**
+ * Open the dashboard in its own app window (Chrome / Edge "--app" mode, no address bar). Falls back to the default browser, then to
+ * every other way this computer has to open a page. Never throws, never crashes the app.
  * The same browser is picked every time on purpose: your account is saved in the browser, so switching browsers would hide it.
  */
-export function openAppWindow(url, { spawnImpl = spawn } = {}) {
-  const b = browsers().find((p) => { try { return existsSync(p); } catch { return false; } });
-  try {
-    if (b) { spawnImpl(b, [`--app=${url}`, '--new-window'], { detached: true, stdio: 'ignore' }).unref(); return { how: 'app-window', browser: basename(b) }; }
-    if (OS === 'win32') spawnImpl('cmd', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    else if (OS === 'darwin') spawnImpl('open', [url], { detached: true, stdio: 'ignore' }).unref();
-    else spawnImpl('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
-    return { how: 'default-browser' };
-  } catch (e) { return { how: 'none', error: String(e.message || e) }; }
+export async function openAppWindow(url, { spawnImpl = spawn, chromebook, fsExists, env } = {}) {
+  const tried = [];
+  for (const [cmd, args] of openers(url, { chromebook: chromebook ?? isChromebookLinux(fsExists), fsExists, env })) {
+    const r = await trySpawn(cmd, args, { spawnImpl });
+    if (r.ok) return { how: /chrome|edge|chromium/i.test(cmd) && args[0]?.startsWith('--app=') ? 'app-window' : 'default-browser', browser: basename(cmd), tried };
+    tried.push(`${basename(cmd)}: ${r.error}`);
+  }
+  return { how: 'none', error: tried.join('; ') || 'no way to open a browser', tried };
 }
 
 /** the folder holding the running app's files: the .exe and www/ (Windows/Linux) or Kalshi Quant.app (macOS) */
@@ -92,9 +138,14 @@ export function makeShortcuts(exe, iconPng) {
     return made;
   }
   if (OS === 'linux') {
-    const entry = `[Desktop Entry]\nType=Application\nName=Kalshi Quant\nComment=Kalshi prediction-market engine\nExec="${exe}"\nIcon=${iconPng}\nTerminal=false\nCategories=Finance;Office;\n`;
+    const entry = `[Desktop Entry]\nType=Application\nName=Kalshi Quant\nComment=Kalshi prediction-market engine\nExec="${exe}"\nPath=${dirname(exe)}\nIcon=${iconPng}\nTerminal=false\nStartupNotify=false\nCategories=Finance;Office;\n`;
     for (const p of [join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'applications', 'kalshi-quant.desktop'), join(homedir(), 'Desktop', 'kalshi-quant.desktop')]) {
-      try { if (p.includes('Desktop') && !existsSync(dirname(p))) continue; mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, entry); chmodSync(p, 0o755); made.push(p); } catch { /* read-only home */ }
+      try {
+        if (p.includes('Desktop') && !existsSync(dirname(p))) continue;
+        mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, entry); chmodSync(p, 0o755); made.push(p);
+        // GNOME: mark the Desktop icon as trusted so it opens on double-click (no "Allow Launching" step). Harmless elsewhere.
+        if (p.includes('Desktop')) { try { execFile('gio', ['set', p, 'metadata::trusted', 'true'], () => {}).on('error', () => {}); } catch { /* no gio */ } }
+      } catch { /* read-only home */ }
     }
   }
   return made;

@@ -107,7 +107,7 @@ if (OS === 'darwin') {
   copyFileSync(exe, join(dir, exeName)); if (OS !== 'win32') chmodSync(join(dir, exeName), 0o755);
   cpSync(www, join(dir, 'www'), { recursive: true });
   writeFileSync(join(dir, 'READ-ME-FIRST.txt'), OS === 'win32' ? readme.replace(/\n/g, '\r\n') : readme);
-  if (OS === 'linux') { writeFileSync(join(dir, 'start-kalshi-quant.sh'), '#!/bin/sh\ncd "$(dirname "$0")" && exec ./KalshiQuant "$@"\n'); chmodSync(join(dir, 'start-kalshi-quant.sh'), 0o755); }
+  if (OS === 'linux') { copyFileSync(join(ROOT, 'desktop', 'assets', 'start-kalshi-quant.sh'), join(dir, 'start-kalshi-quant.sh')); chmodSync(join(dir, 'start-kalshi-quant.sh'), 0o755); }
   pkgRoot = stage; runExe = join(dir, exeName);
 }
 

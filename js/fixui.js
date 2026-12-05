@@ -79,7 +79,10 @@ export function bootError(err) {
     h('b', null, 'Kalshi Quant could not start — ' + f.title), h('p', null, f.why),
     h('ol', null, f.steps.map((s) => h('li', null, s))),
     h('code', { style: { fontSize: '12px', opacity: 0.7 } }, f.message),
-    h('div', { class: 'rowx' }, btn('Reload', () => location.reload(), { kind: 'primary' }), fixContext({}).desktop ? h('a', { class: 'btn', href: desktopUrl('phone') }, 'Phone connection page') : null)));
+    h('div', { class: 'rowx wrap' },
+      ...(f.actions || []).filter((a) => a.go.startsWith('url:http')).map((a, i) => h('a', { class: 'btn' + (i === 0 ? ' primary' : ''), href: a.go.slice(4) }, a.label)),
+      btn('Reload', () => location.reload(), { kind: (f.actions || []).some((a) => a.go.startsWith('url:http')) ? '' : 'primary' }),
+      fixContext({}).desktop ? h('a', { class: 'btn', href: desktopUrl('phone') }, 'Phone connection page') : null)));
   return el;
 }
 

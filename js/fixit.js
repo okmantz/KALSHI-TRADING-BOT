@@ -34,6 +34,13 @@ const RULES = [
       : ['Check the computer is on, awake and the Kalshi Quant program is running.', 'Same Wi-Fi: the phone must be on the same Wi-Fi as the computer (not mobile data, not a guest network).', 'Away from home: open the Tailscale app on the phone and switch it on (same account as the computer).', 'Then press "Try again". Still stuck? On the computer open the app → Settings → Desktop app → "Connect your phone" for a fresh QR code.'],
     actions: [{ label: 'Try again', go: 'reconnect' }, { label: 'Reload the app', go: 'reload' }],
   })],
+  // ---- Chromebook: ChromeOS opened the app as penguin.linux.test (not "secure") instead of localhost
+  [(m, e, c) => (e?.code === 'nocrypto' || /secure storage needs https|crypto\.subtle|subtle is undefined|isSecureContext/i.test(m)) && /\.linux\.test$/.test(c.host || ''), (m, e, c) => ({
+    id: 'chromebook-localhost', title: 'Open the app at its localhost address',
+    why: 'On a Chromebook, Chrome only allows the encryption that protects your account on the "localhost" address of the Linux app — not on penguin.linux.test.',
+    steps: [`Press "Open on localhost" below (it opens http://localhost:${c.port || 8080}/).`, `If that page cannot be reached: ChromeOS Settings → About ChromeOS → Developers → Linux development environment → Port forwarding → Add → port ${c.port || 8080} → turn it on. Then press the button again.`, 'Bookmark the localhost page — that is your app from now on.'],
+    actions: [{ label: 'Open on localhost', go: `url:http://localhost:${c.port || 8080}/` }],
+  })],
   // ---- secure context (phone on plain http)
   [(m, e) => e?.code === 'nocrypto' || /secure storage needs https|crypto\.subtle|subtle is undefined|isSecureContext/i.test(m), (m, e, c) => ({
     id: 'nocrypto', title: 'This address is not secure enough for your account',
@@ -187,7 +194,7 @@ export function fixContext(A = {}, env = globalThis) {
   const native = !!env.Capacitor?.isNativePlatform?.();
   return {
     native, desktop: !!desk, desktopLocal: !!desk?.local, browser: !!env.document && !native,
-    https: loc.protocol === 'https:', host: loc.hostname || '', env: A.real?.s?.env || A.s?.env || 'prod',
+    https: loc.protocol === 'https:', host: loc.hostname || '', port: desk?.port || Number(loc.port) || 0, chromebook: !!desk?.chromebook, env: A.real?.s?.env || A.s?.env || 'prod',
     os: desk?.local ? desk.os : /Android/i.test(ua) ? 'android' : /iPhone|iPad/i.test(ua) ? 'ios' : /Windows/i.test(ua) ? 'win' : /Mac/i.test(ua) ? 'mac' : 'linux',
   };
 }

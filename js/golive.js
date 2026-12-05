@@ -223,3 +223,29 @@ export function liveBanner(A) {
   return h('div', { class: 'banner live armed' }, h('span', { class: 'livedot' }), h('span', null, h('b', null, `LIVE · ${s.env === 'demo' ? 'practice' : 'real money'}`), c.balance !== null && c.balance !== undefined ? ` · ${fmtUsd(c.balance)}` : '', ` · max ${fmtUsd(s.risk.maxOrderUsd, 0)}/order`, A.engine.running && s.autoTrade ? ' · trading' : ' · bot stopped'),
     h('span', { class: 'sp' }), btn('', () => A.reconnect(), { kind: 'sm ghost iconbtn', ico: 'refresh', title: 'Test connection' }), btn('', () => openGoLive(A), { kind: 'sm ghost iconbtn', ico: 'shield', title: 'Live settings' }));
 }
+
+/**
+ * The setup guide that follows you on EVERY page until live trading works: "Step 3 of 6 — Connect your Kalshi key  [Connect →]".
+ * One button, always the next thing to do, so nobody has to hunt through Settings. Hidden in Demo mode (nothing to set up there) and once
+ * every step passes; "Hide" hides it until the app is reopened.
+ */
+export function setupStrip(A, storage = globalThis.sessionStorage) {
+  if (A.mode === 'demo') return null;
+  try { if (storage?.getItem('kqe.setupstrip.hidden') === '1') return null; } catch { /* storage blocked */ }
+  const items = A.readiness();
+  const i = items.findIndex((x) => !x.ok);
+  if (i < 0) return null;
+  const x = items[i];
+  // paper mode needs only the first 4 steps to be useful; the last two (arm, run) are the live part
+  if (A.mode === 'paper' && i >= 4) return null;
+  // in Live mode the live banner right below already carries the fix for a missing key, a failed connection and arming — no double button
+  if (A.mode === 'live' && ['key', 'conn', 'arm'].includes(x.id)) return null;
+  const go = () => { if (x.href) window.open(x.href, '_blank', 'noopener'); else if (x.id === 'arm' || x.id === 'run') openGoLive(A); else Promise.resolve(x.action?.()).finally(() => A.top?.()); };
+  const hide = (ev) => { ev.stopPropagation(); try { storage.setItem('kqe.setupstrip.hidden', '1'); } catch { /* ignore */ } A.top?.(); };
+  return h('div', { class: 'setupstrip' },
+    h('div', { class: 'dots', 'aria-hidden': 'true' }, items.map((y, j) => h('i', { class: y.ok ? 'ok' : j === i ? 'now' : '' }))),
+    h('span', { class: 'tx' }, h('b', null, `Setup · step ${i + 1} of ${items.length}: `), x.title, h('small', null, x.text)),
+    btn(x.label || 'Continue', go, { kind: 'sm primary', ico: 'arrow' }),
+    btn('All steps', () => openGoLive(A), { kind: 'sm ghost' }),
+    h('button', { type: 'button', class: 'linkbtn', onClick: hide, title: 'Hide until the app is reopened' }, 'Hide'));
+}

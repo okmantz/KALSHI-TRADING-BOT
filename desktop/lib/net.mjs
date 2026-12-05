@@ -3,8 +3,10 @@ import { networkInterfaces, hostname, platform } from 'node:os';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
+/** 100.115.92.0/23 is ChromeOS's own network between Chrome and the Linux container (Tailscale never uses it) */
+export const isChromeOsBridgeIp = (ip) => { const p = String(ip).replace(/^::ffff:/, '').split('.').map(Number); return p.length === 4 && p[0] === 100 && p[1] === 115 && (p[2] === 92 || p[2] === 93); };
 /** 100.64.0.0/10 is Tailscale's (CGNAT) range */
-export const isTailscaleIp = (ip) => { const p = String(ip).split('.').map(Number); return p.length === 4 && p[0] === 100 && p[1] >= 64 && p[1] <= 127; };
+export const isTailscaleIp = (ip) => { const p = String(ip).split('.').map(Number); return p.length === 4 && p[0] === 100 && p[1] >= 64 && p[1] <= 127 && !isChromeOsBridgeIp(ip); };
 /** private home / office network ranges */
 export const isLanIp = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(String(ip));
 /** virtual adapters that a phone can never reach (Docker, WSL, VirtualBox, VMware, Hyper-V…) */
@@ -15,7 +17,7 @@ export function addresses(ifaces = networkInterfaces()) {
   const lan = [], ts = [];
   for (const [name, list] of Object.entries(ifaces || {})) {
     for (const a of list || []) {
-      if (a.internal || (a.family !== 'IPv4' && a.family !== 4)) continue;
+      if (a.internal || (a.family !== 'IPv4' && a.family !== 4) || isChromeOsBridgeIp(a.address)) continue;
       if (isTailscaleIp(a.address) || /tailscale/i.test(name)) ts.push({ ip: a.address, iface: name });
       else if (isLanIp(a.address)) lan.push({ ip: a.address, iface: name, virtual: VIRTUAL.test(name) });
     }

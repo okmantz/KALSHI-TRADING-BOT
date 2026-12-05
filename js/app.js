@@ -4,7 +4,7 @@ import { loadSettings, saveSettings, hasSavedSettings } from './config.js';
 import { createAccounts } from './accounts.js';
 import { authScreen, logoSvg } from './authui.js';
 import { openWizard } from './connect.js';
-import { installGoLive, liveBanner, openGoLive, rememberArm } from './golive.js';
+import { installGoLive, liveBanner, openGoLive, rememberArm, setupStrip } from './golive.js';
 import { Notifier } from './alerts.js';
 import { sourcesPage, guidePage } from './datapages.js';
 import { researchPage } from './researchui.js';
@@ -22,7 +22,7 @@ import { isDesktopHost, desktopSyncUrl } from './desktop.js';
 import { linkAccountsToDesktop } from './desktoplink.js';
 import { installFixIt, pageError, bootError } from './fixui.js';
 
-const VERSION = '5.0.0';
+const VERSION = '5.1.0';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Strategies', strategiesPage], ['data', 'database', 'Sources', sourcesPage], ['settings', 'settings', 'Settings', settingsPage],
@@ -40,6 +40,9 @@ async function boot() {
   // ---- who is using this device? an account (encrypted vault + its own data) or a guest (demo / paper only)
   // ask the browser to keep this site's storage (trades, history, learning) instead of clearing it when space runs low
   try { navigator.storage?.persist?.().catch(() => {}); } catch { /* unsupported */ }
+  // Chromebook: ChromeOS sometimes opens the Linux app as penguin.linux.test, where Chrome switches off the encryption the account needs.
+  // Say so right away (with a one-click fix) instead of failing later at "Create account".
+  if (window.KQE_DESKTOP?.chromebook && window.isSecureContext === false) throw Object.assign(new Error('Secure storage needs HTTPS (GitHub Pages is) or localhost.'), { code: 'nocrypto' });
   const accounts = createAccounts();
   // desktop app: mirror the (encrypted) account to the program, so a phone signs in with the same email + password
   if (isDesktopHost()) linkAccountsToDesktop(accounts, { url: desktopSyncUrl() });
@@ -134,7 +137,9 @@ async function boot() {
       e.running ? btn('Stop', () => A.stop(), { kind: 'sm startbtn', ico: 'stop' }) : btn('Start', () => A.start(), { kind: 'sm primary startbtn', ico: 'play' }));
     const live = A.mode === 'live';
     bannerEl.className = '';
+    let strip = null; try { strip = setupStrip(A); } catch (er) { console.error(er); }
     bannerEl.replaceChildren(
+      strip,
       A.mode === 'demo' ? h('div', { class: 'banner demo' }, icon('flask', 18), h('span', null, h('b', null, 'DEMO — '), 'simulated markets & fills. Not evidence of profitability.'))
         : live ? liveBanner(A)
           : h('div', { class: 'banner' }, icon('shield', 18), h('span', null, 'Paper mode — real market data, simulated fills. No real orders.')));

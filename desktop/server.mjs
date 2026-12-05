@@ -13,17 +13,17 @@
 // Run from the repo: `npm run desktop`. Packaged builds come from .github/workflows/desktop.yml (desktop/build.mjs).
 import http from 'node:http';
 import https from 'node:https';
-import { readFileSync, existsSync, statSync, createReadStream } from 'node:fs';
+import { readFileSync, existsSync, statSync, createReadStream, appendFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join, normalize, extname, sep, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import relayWorker from '../worker/cors-proxy.js';
 import syncWorker from '../worker/account-sync.js';
 import { fileKV } from './lib/kvfile.mjs';
 import { ensureCert } from './lib/cert.mjs';
-import { addresses, tailscaleStatus, tailscaleServe, computerName } from './lib/net.mjs';
+import { addresses, tailscaleStatus, tailscaleServe, computerName, isChromeOsBridgeIp } from './lib/net.mjs';
 import { qrSvg, qrText } from './lib/qr.mjs';
 import { phonePage } from './lib/phonepage.mjs';
-import { OS, dataDir, readJson, writeJson, openAppWindow, installApp, installDir, packageRoot } from './lib/os.mjs';
+import { OS, dataDir, readJson, writeJson, openAppWindow, installApp, installDir, packageRoot, isChromebookLinux, localUrl, trySpawn } from './lib/os.mjs';
 
 export const APP_ID = 'kalshi-quant';
 const HERE = typeof __dirname !== 'undefined' ? __dirname : dirname(fileURLToPath(import.meta.url));
@@ -31,8 +31,11 @@ const PACKAGED = (() => { try { return !!process.env.KQE_SEA || (typeof require 
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.woff2': 'font/woff2' };
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+/** on a Chromebook, ChromeOS's Chrome reaches the Linux container from 100.115.92.x — that is this computer, not a phone */
+export const CHROMEBOOK = isChromebookLinux();
+export const fromThisComputer = (addr, chromebook = CHROMEBOOK) => LOOPBACK.has(addr) || (chromebook && isChromeOsBridgeIp(addr));
 /** a request from this computer itself — not a phone. `tailscale serve` also connects from 127.0.0.1, but adds forwarding headers. */
-const isLocalReq = (req) => LOOPBACK.has(req.socket.remoteAddress) && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'] && !req.headers['tailscale-headers-info'];
+const isLocalReq = (req, chromebook) => fromThisComputer(req.socket.remoteAddress, chromebook) && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'] && !req.headers['tailscale-headers-info'];
 export const LEASE_TTL_MS = 45_000;
 
 /** find the dashboard files: next to the program (packaged) or the repo root (from source) */
@@ -70,6 +73,8 @@ export function createDesktopServer(opts = {}) {
   const syncEnv = { KQE_ACCOUNTS: kv };
   const relay = opts.fetchImpl ? { fetch: (req) => withFetch(opts.fetchImpl, () => relayWorker.fetch(req)) } : relayWorker;
   let port = opts.port ?? 8787, httpsPort = opts.httpsPort ?? 8788;
+  const chromebook = opts.chromebook ?? CHROMEBOOK;
+  const isLocal = (req) => isLocalReq(req, chromebook);
   let lease = null; // { device, label, env, at }
   let ts = { installed: false, running: false }, tsAt = 0;
   let cert = null;
@@ -86,18 +91,18 @@ export function createDesktopServer(opts = {}) {
   function certNames() {
     const a = addresses();
     const name = computerName();
-    return ['localhost', '127.0.0.1', name, ...(name.includes('.') ? [] : [name + '.local']), ...a.lan.map((x) => x.ip), ...a.tailscale.map((x) => x.ip), ...(ts.ip ? [ts.ip] : []), ...(ts.dnsName ? [ts.dnsName] : [])].filter((v, i, arr) => v && arr.indexOf(v) === i);
+    return ['localhost', '127.0.0.1', name, ...(name.includes('.') ? [] : [name + '.local']), ...(chromebook ? ['penguin.linux.test'] : []), ...a.lan.map((x) => x.ip), ...a.tailscale.map((x) => x.ip), ...(ts.ip ? [ts.ip] : []), ...(ts.dnsName ? [ts.dnsName] : [])].filter((v, i, arr) => v && arr.indexOf(v) === i);
   }
 
   function info() {
     const a = addresses();
     const tsIps = [...new Set([...a.tailscale.map((x) => x.ip), ...(ts.ip ? [ts.ip] : [])])];
     return {
-      app: APP_ID, version, os: OS, computer: computerName(), started, packaged: PACKAGED,
+      app: APP_ID, version, os: OS, computer: computerName(), started, packaged: PACKAGED, chromebook,
       ports: { http: port, https: httpsPort },
       https: { port: httpsPort, fingerprint: cert?.fingerprint || '' },
       urls: {
-        local: `http://localhost:${port}/`,
+        local: localUrl(port),
         wifi: a.lan.map((x) => `https://${x.ip}:${httpsPort}/`),
         tailscale: tsIps.map((ip) => `https://${ip}:${httpsPort}/`),
       },
@@ -109,7 +114,7 @@ export function createDesktopServer(opts = {}) {
   /** the dashboard's index.html with a note telling the app it runs inside the desktop app */
   function indexHtml(req) {
     const raw = readFileSync(join(www, 'index.html'), 'utf8');
-    const cfg = { v: version, relay: 'kalshi', sync: 'sync', api: 'desktop/api', computer: computerName(), local: isLocalReq(req), os: OS, https: !!req.socket.encrypted };
+    const cfg = { v: version, relay: 'kalshi', sync: 'sync', api: 'desktop/api', computer: computerName(), local: isLocal(req), os: OS, https: !!req.socket.encrypted, chromebook, port };
     const tag = `<script>window.KQE_DESKTOP=${JSON.stringify(cfg).replace(/</g, '\\u003c')};</script>`;
     return raw.includes('<script') ? raw.replace('<script', tag + '\n  <script') : raw.replace('</head>', tag + '</head>');
   }
@@ -134,12 +139,12 @@ export function createDesktopServer(opts = {}) {
   const hostOk = (req) => {
     const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
     if (!host) return false;
-    return host === 'localhost' || LOOPBACK.has(host) || certNames().map((n) => n.toLowerCase()).includes(host) || /\.ts\.net$/.test(host) || /^(10|192\.168|172\.(1[6-9]|2\d|3[01])|100)\./.test(host);
+    return host === 'localhost' || LOOPBACK.has(host) || (chromebook && /\.linux\.test$/.test(host)) || certNames().map((n) => n.toLowerCase()).includes(host) || /\.ts\.net$/.test(host) || /^(10|192\.168|172\.(1[6-9]|2\d|3[01])|100)\./.test(host);
   };
   const guarded = (req) => req.headers['x-kqe-desktop'] === '1' && hostOk(req);
 
   async function api(req, res, path, url) {
-    const isLocal = isLocalReq(req);
+    const local = isLocal(req);
     if (path === '/desktop/api/info') { await refreshTailscale(url.searchParams.has('fresh')); return json(res, 200, info()); }
     if (path === '/desktop/api/qr.svg') {
       const u = url.searchParams.get('u') || '';
@@ -161,19 +166,19 @@ export function createDesktopServer(opts = {}) {
       }
     }
     if (path === '/desktop/api/tailscale-serve' && req.method === 'POST') {
-      if (!isLocal) return json(res, 403, { ok: false, fix: 'Do this on the computer that runs the app (not from the phone).' });
+      if (!local) return json(res, 403, { ok: false, fix: 'Do this on the computer that runs the app (not from the phone).' });
       const r = await tailscaleServe(port);
       await refreshTailscale(true);
       return json(res, 200, { ...r, info: info() });
     }
     if (path === '/desktop/api/install' && req.method === 'POST') {
-      if (!isLocal) return json(res, 403, { ok: false });
+      if (!local) return json(res, 403, { ok: false });
       if (!PACKAGED) return json(res, 200, { ok: false, note: 'Running from source (npm run desktop): nothing to install.' });
       const r = installApp({ wwwDir: www });
       return json(res, 200, { ok: r.installed, ...r });
     }
     if (path === '/desktop/api/quit' && req.method === 'POST') {
-      if (!isLocal) return json(res, 403, { ok: false });
+      if (!local) return json(res, 403, { ok: false });
       json(res, 200, { ok: true });
       setTimeout(() => { api.onQuit?.(); }, 150);
       return undefined;
@@ -188,7 +193,7 @@ export function createDesktopServer(opts = {}) {
       res.setHeader('x-content-type-options', 'nosniff');
       res.setHeader('referrer-policy', 'no-referrer');
       // a phone on plain http has no WebCrypto → send it to the https address (same page)
-      if (!req.socket.encrypted && !LOOPBACK.has(req.socket.remoteAddress) && req.method === 'GET' && !path.startsWith('/desktop/api/')) {
+      if (!req.socket.encrypted && !fromThisComputer(req.socket.remoteAddress, chromebook) && req.method === 'GET' && !path.startsWith('/desktop/api/')) {
         const host = String(req.headers.host || '').replace(/:\d+$/, '');
         res.writeHead(302, { location: `https://${host}:${httpsPort}${req.url}` }); return res.end();
       }
@@ -197,7 +202,7 @@ export function createDesktopServer(opts = {}) {
       if (path.startsWith('/kalshi/')) return await viaWorker(relay, {}, req, res, path.slice('/kalshi'.length) + url.search);
       if (path.startsWith('/sync/')) { if (!hostOk(req)) return json(res, 403, { error: 'unknown host' }); return await viaWorker(syncWorker, syncEnv, req, res, path.slice('/sync'.length) + url.search); }
       if (path.startsWith('/desktop/api/')) return await api(req, res, path, url);
-      if (path === '/phone' || path === '/phone/') { await refreshTailscale(true); res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' }); return res.end(phonePage(info(), { local: isLocalReq(req) })); }
+      if (path === '/phone' || path === '/phone/') { await refreshTailscale(true); res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' }); return res.end(phonePage(info(), { local: isLocal(req) })); }
       return serveStatic(req, res, path);
     } catch (e) {
       if (!res.headersSent) json(res, 500, { error: String(e.message || e) }); else res.end();
@@ -239,21 +244,46 @@ async function probe(port) {
 }
 const newer = (a, b) => { const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); } return false; };
 
+/** ports ChromeOS forwards from the Linux container to Chrome's "localhost" by itself (localhost = a secure page = the app's encryption works) */
+export const CHROMEBOOK_PORTS = [8080, 8000, 8888, 8008, 8085, 9005, 4200, 5000, 3000];
+
+/** where the app writes what it did — the first thing to look at when it "does not open" (double-clicked apps have no window to print in) */
+export const logPath = (data) => join(data, 'kalshi-quant.log');
+
+/**
+ * Something stopped the app before its window could open. Say it in the terminal (if there is one), in the log, AND as a page in the
+ * browser — a double-clicked program has no terminal, so a message there alone is a message nobody sees.
+ */
+export async function showFatal({ data, title, why, steps = [], detail = '' }, { open = openAppWindow, write = writeFileSync } = {}) {
+  const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  console.error(`\n  ✗ ${title}\n    ${why}\n${steps.map((x, i) => `    ${i + 1}. ${x}`).join('\n')}\n${detail ? '    (' + detail + ')\n' : ''}`);
+  const html = `<!doctype html><meta charset="utf-8"><title>Kalshi Quant — ${esc(title)}</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;background:#0f1115;color:#e8e8ea}h1{font-size:22px;color:#ff8a80}
+ol li{margin:.5em 0}code{background:#22252c;padding:2px 6px;border-radius:4px}.d{color:#9aa0a6;font-size:13px;margin-top:2em;white-space:pre-wrap}</style>
+<h1>✗ ${esc(title)}</h1><p>${esc(why)}</p><h2>How to fix it</h2><ol>${steps.map((x) => `<li>${esc(x).replace(/`([^`]+)`/g, '<code>$1</code>')}</li>`).join('')}</ol>
+<p class="d">Details for support: ${esc(detail || 'none')}<br>Full log: ${esc(logPath(data))}</p>`;
+  try { mkdirSync(data, { recursive: true }); const f = join(data, 'START-PROBLEM.html'); write(f, html); await open('file://' + (OS === 'win32' ? '/' + f.replace(/\\/g, '/') : f)); } catch { /* the terminal / log message stands */ }
+}
+
 export async function main() {
-  const line = (s = '') => console.log(s);
   const data = argVal('--data') || dataDir();
+  try { mkdirSync(data, { recursive: true }); const lp = logPath(data); try { if (statSync(lp).size > 2_000_000) renameSync(lp, lp + '.old'); } catch { /* new log */ } } catch { /* read-only home: console only */ }
+  const line = (s = '') => { console.log(s); try { appendFileSync(logPath(data), `${new Date().toISOString()} ${s}\n`); } catch { /* no log */ } };
+  line(`--- start: ${process.execPath} ${process.argv.slice(2).join(' ')} (${OS}/${process.arch}, node ${process.versions.node}${CHROMEBOOK ? ', Chromebook Linux' : ''})`);
   const cfgPath = join(data, 'desktop.json');
   const cfg = readJson(cfgPath, {});
   const www = findWww();
   if (!www) {
-    line('\n  ✗ Kalshi Quant could not find its files (the "www" folder).');
-    line('    How to fix: delete this copy, download the zip again, right-click it → "Extract All…" (Windows) or double-click it (Mac),');
-    line('    then start the app from INSIDE the extracted folder. Do not move the program out of that folder.\n');
+    await showFatal({ data, title: 'Kalshi Quant could not find its files', why: 'The "www" folder that holds the app\'s pages must sit right next to the program.', detail: `looked next to ${process.execPath}`,
+      steps: ['Delete this copy and download the zip again.', OS === 'win32' ? 'Right-click the zip → "Extract All…" (do not run the program from inside the zip preview).' : OS === 'darwin' ? 'Double-click the zip, then open "Kalshi Quant".' : 'Extract the WHOLE zip (right-click → Extract Here, or `unzip Kalshi-Quant-Linux-*.zip`).', 'Start the app from INSIDE the extracted folder. Do not move the program out of that folder.'] });
     if (OS === 'win32') await new Promise((r) => setTimeout(r, 60_000));
     process.exit(1);
   }
   const version = readJson(join(www, 'build.json'), null)?.version || readJson(join(www, 'package.json'), {})?.version || 'dev';
-  let port = Number(argVal('--port') || process.env.KQE_PORT || cfg.port || 8787);
+  const portArg = argVal('--port') || process.env.KQE_PORT;
+  // Chromebook: use a port ChromeOS forwards to Chrome's localhost (8787 is not one of them)
+  let port = Number(portArg || (CHROMEBOOK && !CHROMEBOOK_PORTS.includes(Number(cfg.port)) ? CHROMEBOOK_PORTS[0] : cfg.port) || 8787);
+  const open = async (url) => { if (arg('--no-open')) return; const o = await openAppWindow(url); line(o.how === 'none' ? `  Could not open a browser by itself (${o.error}). Open ${url} in Chrome, Edge, Firefox or Safari.` : `  Opened ${url} (${o.how}${o.browser ? ', ' + o.browser : ''}).`); };
 
   // already running? open it (one copy at a time). If the running copy is OLDER than this one, replace it.
   const running = await probe(port);
@@ -263,13 +293,14 @@ export async function main() {
       try { await fetch(`http://127.0.0.1:${port}/desktop/api/quit`, { method: 'POST', headers: { 'x-kqe-desktop': '1' } }); } catch { /* it is going away */ }
       for (let i = 0; i < 20 && await probe(port); i++) await new Promise((r) => setTimeout(r, 250));
     } else {
-      line(`  Kalshi Quant is already running → opening it (http://localhost:${port}/).`);
-      if (!arg('--no-open')) openAppWindow(`http://localhost:${port}/`);
+      line(`  Kalshi Quant is already running → opening it.`);
+      await open(localUrl(port));
       return;
     }
   }
 
-  // first start of a downloaded copy: install it to a fixed place with Desktop / Start-menu shortcuts, then run the installed copy
+  // first start of a downloaded copy: install it to a fixed place with Desktop / Start-menu / app-menu shortcuts, then run the installed
+  // copy. If the installed copy does not come up within 20 s, keep going right here instead — the app must open either way.
   if (PACKAGED && !arg('--no-install') && !process.env.KQE_NO_INSTALL) {
     const root = packageRoot(), dest = installDir();
     const inside = OS === 'darwin' ? root.startsWith(dest + sep) : resolve(root) === resolve(dest);
@@ -277,24 +308,30 @@ export async function main() {
       line('  Installing Kalshi Quant on this computer…');
       const r = installApp({ wwwDir: www });
       if (r.installed && r.exe !== process.execPath) {
-        line(`  ✓ Installed to ${OS === 'darwin' ? dirname(dirname(dirname(r.exe))) : dirname(r.exe)}.`);
-        line(`    Next time, open "Kalshi Quant" from ${OS === 'win32' ? 'the Start menu or your Desktop' : OS === 'darwin' ? 'Applications (or the Desktop alias)' : 'your app menu'}. You can delete the downloaded zip.`);
-        const { spawn } = await import('node:child_process');
-        spawn(r.exe, ['--no-install', ...process.argv.slice(2)], { detached: true, stdio: OS === 'win32' ? 'ignore' : 'ignore' }).unref();
-        if (OS === 'win32') await new Promise((res) => setTimeout(res, 4000));
-        return;
-      }
-      if (!r.installed) line(`  (Could not install: ${r.note || 'unknown reason'}. Running from this folder instead. That is fine.)`);
+        line(`  ✓ Installed to ${OS === 'darwin' ? dirname(dirname(dirname(r.exe))) : dirname(r.exe)}. Shortcuts: ${r.shortcuts.join(', ') || 'none'}`);
+        const st = await trySpawn(r.exe, ['--no-install', ...process.argv.slice(2)], { cwd: dirname(r.exe), waitMs: 1500 });
+        let up = false;
+        if (st.ok) for (let i = 0; i < 40 && !up; i++) { await new Promise((res) => setTimeout(res, 500)); up = !!(await probe(port)) || !!(await probeAny(port)); }
+        if (up) {
+          line(`    Next time, open "Kalshi Quant" from ${OS === 'win32' ? 'the Start menu or your Desktop' : OS === 'darwin' ? 'Applications (or the Desktop alias)' : CHROMEBOOK ? 'the ChromeOS launcher → "Linux apps"' : 'your app menu'}. You can delete the downloaded zip.`);
+          if (OS === 'win32') await new Promise((res) => setTimeout(res, 4000));
+          return;
+        }
+        line(`  (The installed copy did not start${st.ok ? '' : ': ' + st.error}. Running from this folder instead. That is fine.)`);
+      } else if (!r.installed) line(`  (Could not install: ${r.note || 'unknown reason'}. Running from this folder instead. That is fine.)`);
     }
   }
 
   let srv;
+  const tryPorts = portArg ? [] : CHROMEBOOK ? CHROMEBOOK_PORTS.filter((p) => p !== port) : [];
   for (let attempt = 0; ; attempt++) {
     srv = createDesktopServer({ www, data, port, httpsPort: port + 1, version });
     try { await srv.listen(); break; } catch (e) {
-      if (e.code === 'EADDRINUSE' && attempt < 10) { port += 2; continue; }
-      line(`\n  ✗ Could not start: ${e.message}`);
-      line(e.code === 'EADDRINUSE' ? '    Another program is using the ports. Close it, or start with:  --port 9100' : e.code === 'EACCES' ? '    Your computer refused the network port. Start with:  --port 9100' : '    Restart the computer and try again. If it keeps happening, copy this message into a GitHub issue.');
+      if (e.code === 'EADDRINUSE' && attempt < 10) { port = tryPorts.length ? tryPorts.shift() : port + 2; continue; }
+      await showFatal({ data, title: 'Kalshi Quant could not start', why: e.code === 'EADDRINUSE' ? 'Other programs are using the network ports it needs.' : e.code === 'EACCES' ? 'Your computer refused the network port.' : 'Something on this computer stopped it from starting.', detail: `${e.code || ''} ${e.message}`,
+        steps: e.code === 'EADDRINUSE' || e.code === 'EACCES'
+          ? ['Close other copies of Kalshi Quant (and other local web servers), then start it again.', 'Still stuck? Start it from a terminal with a different port, e.g.  `KalshiQuant --port 9100`.']
+          : ['Restart the computer and start Kalshi Quant again.', `If it keeps happening, open the log file ${logPath(data)} and copy it into a GitHub issue.`] });
       if (OS === 'win32') await new Promise((r) => setTimeout(r, 60_000));
       process.exit(1);
     }
@@ -315,15 +352,26 @@ export async function main() {
   line(`  Connect your phone: ${inf.urls.local}phone   (QR codes + steps)`);
   if (inf.urls.wifi[0]) line(`  Phone, same Wi-Fi:  ${inf.urls.wifi[0]}`);
   if (inf.tailscale.serveUrl) line(`  Phone, Tailscale:   ${inf.tailscale.serveUrl}`); else if (inf.urls.tailscale[0]) line(`  Phone, Tailscale:   ${inf.urls.tailscale[0]}`);
-  if (inf.urls.wifi[0]) { line('\n  Scan with your phone (same Wi-Fi):'); line(qrText(inf.urls.wifi[0]).split('\n').map((l) => '  ' + l).join('\n')); }
+  if (inf.urls.wifi[0] && process.stdout.isTTY) { console.log('\n  Scan with your phone (same Wi-Fi):'); console.log(qrText(inf.urls.wifi[0]).split('\n').map((l) => '  ' + l).join('\n')); }
   line('\n  Keep this program running while you use the app (on the computer or the phone).');
   line(OS === 'win32' ? '  Close this window to stop it. If Windows Firewall asks, tick "Private networks" and click Allow.' : '  Stop it with Ctrl+C here, or Settings → Desktop app → Quit in the app.');
+  line(`  Log file: ${logPath(data)}`);
   line('');
-  if (!arg('--no-open')) {
-    const o = openAppWindow(inf.urls.local);
-    if (o.how === 'none') line(`  Could not open a browser by itself. Open ${inf.urls.local} in Chrome, Edge or Safari.`);
-  }
+  await open(inf.urls.local);
+}
+
+/** is ANY copy of the app answering on this port's https twin or a Chromebook port? (the installed copy may have moved to a free port) */
+async function probeAny(port) {
+  for (const p of [...new Set([port + 2, port + 4, ...(CHROMEBOOK ? CHROMEBOOK_PORTS : [])])]) if (await probe(p)) return true;
+  return false;
 }
 
 const isMain = (() => { try { if (process.env.KQE_SEA) return true; if (typeof require !== 'undefined' && typeof module !== 'undefined') return require.main === module; return process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url); } catch { return false; } })();
-if (isMain) main().catch((e) => { console.error('\n  ✗ Kalshi Quant stopped:', e.message || e, '\n'); if (OS === 'win32') setTimeout(() => process.exit(1), 60_000); else process.exit(1); });
+// a stray error in a background task must never silently kill the running app: log it and keep serving
+if (isMain) process.on('uncaughtException', (e) => { try { appendFileSync(logPath(argVal('--data') || dataDir()), `${new Date().toISOString()} uncaught: ${e?.stack || e}\n`); } catch { /* no log */ } console.error('  (internal error, the app keeps running):', e?.message || e); });
+if (isMain) main().catch(async (e) => {
+  const data = argVal('--data') || dataDir();
+  try { appendFileSync(logPath(data), `${new Date().toISOString()} fatal: ${e?.stack || e}\n`); } catch { /* no log */ }
+  await showFatal({ data, title: 'Kalshi Quant stopped', why: String(e?.message || e), detail: String(e?.stack || '').split('\n').slice(0, 3).join(' | '), steps: ['Start Kalshi Quant again.', 'If it stops again, restart the computer.', `Still stuck: send the log file ${logPath(data)} (it holds no keys or passwords).`] });
+  if (OS === 'win32') setTimeout(() => process.exit(1), 60_000); else process.exit(1);
+});
