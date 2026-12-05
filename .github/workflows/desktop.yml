@@ -28,8 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: '22' }
       - run: npm run check
       - run: npm test
@@ -51,15 +51,34 @@ jobs:
           - { os: ubuntu-24.04,     label: Linux-x64 }
           - { os: ubuntu-24.04-arm, label: Linux-ARM64, experimental: true }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: '22' }
       - name: Desktop server tests on this OS
         run: node tests/engine12.mjs
       - name: Build, smoke-test and zip the app
         id: build
         run: node desktop/build.mjs --label ${{ matrix.label }} --out dist-desktop
-      - uses: actions/upload-artifact@v4
+      # The Linux zips are also for Chromebooks (ChromeOS Linux = Debian 12, usually WITHOUT a browser or xdg-open inside). Start the
+      # built program there exactly like a double-click does — first start installs itself and hands over to the installed copy — and
+      # fail the build if it does not stay up and serve the app. (This is the "I downloaded the Linux app and it would not open" check.)
+      - name: Start the app on a bare Debian 12 / Chromebook Linux (no browser installed)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -u
+          docker run -d --name kq --network host -v "$PWD/dist-desktop/stage/kalshi-quant:/dl:ro" debian:bookworm-slim \
+            sh -c 'export HOME=/root; /dl/KalshiQuant --port 18080; sleep 600'
+          ok=0; for i in $(seq 1 60); do if curl -fsS http://127.0.0.1:18080/health; then ok=1; break; fi; sleep 1; done; echo
+          sleep 4
+          docker exec kq sh -c 'cat /root/.config/kalshi-quant/kalshi-quant.log; ls -la /root/.local/share/kalshi-quant /root/.local/share/applications'
+          [ "$ok" = 1 ] || { echo "::error::the Linux app did not answer on a bare Debian 12"; docker logs kq; exit 1; }
+          docker exec kq sh -c 'grep -q "Installed to" /root/.config/kalshi-quant/kalshi-quant.log && grep -q "is running on" /root/.config/kalshi-quant/kalshi-quant.log' \
+            || { echo "::error::install + start did not complete"; exit 1; }
+          curl -fsS http://127.0.0.1:18080/ | grep -q KQE_DESKTOP || { echo "::error::the dashboard page is missing"; exit 1; }
+          curl -fsS http://127.0.0.1:18080/health
+          docker rm -f kq >/dev/null
+      - uses: actions/upload-artifact@v6
         with:
           name: Kalshi-Quant-App-${{ matrix.label }}
           path: |
@@ -74,8 +93,8 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !cancelled()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
         with: { path: dl, pattern: 'Kalshi-Quant-App-*', merge-multiple: true }
       - name: Publish (replaces the previous desktop build)
         env:
@@ -90,6 +109,7 @@ jobs:
             --notes "Kalshi Quant for your computer — download the zip for yours:
           - **Windows**: Kalshi-Quant-Windows.zip → Extract All → double-click KalshiQuant.exe (\"Windows protected your PC\" → More info → Run anyway).
           - **Mac with Apple chip (M1–M4)**: Kalshi-Quant-macOS-AppleSilicon.zip · **older Intel Mac**: Kalshi-Quant-macOS-Intel.zip → first time: right-click the app → Open → Open.
-          - **Linux / Chromebook**: Kalshi-Quant-Linux-x64.zip (ARM Chromebook: Linux-ARM64) → \`unzip … && ./kalshi-quant/KalshiQuant\`.
+          - **Linux**: Kalshi-Quant-Linux-x64.zip (ARM: Linux-ARM64) → extract → double-click **KalshiQuant**. Nothing happens? \`bash kalshi-quant/start-kalshi-quant.sh\` in a terminal.
+          - **Chromebook**: turn on Linux, drag the zip into Linux files, then in Terminal: \`unzip Kalshi-Quant-Linux-*.zip && bash kalshi-quant/start-kalshi-quant.sh\` → opens at http://localhost:8080.
 
           The first start installs it with a shortcut. Then: create your account, connect your Kalshi key, and Settings → Desktop app & phone → scan the QR code with your phone (same Wi-Fi, or Tailscale anywhere). Read READ-ME-FIRST.txt inside the zip. Built from ${GITHUB_SHA::7}."

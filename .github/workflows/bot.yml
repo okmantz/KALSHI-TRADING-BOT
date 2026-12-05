@@ -35,11 +35,11 @@ jobs:
       KQE_WEBHOOK_URL: ${{ secrets.KQE_WEBHOOK_URL }}
       KQE_ODDS_API_KEY: ${{ secrets.KQE_ODDS_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - name: Restore saved state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: kqe-state.json
           key: kqe-state-${{ github.run_id }}
@@ -51,7 +51,7 @@ jobs:
         run: node cli/run.mjs --minutes 55 --state kqe-state.json
       - name: Save state
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: kqe-state.json
           key: kqe-state-${{ github.run_id }}
