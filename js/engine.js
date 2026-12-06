@@ -21,7 +21,7 @@ import { ForecastTracker } from './models/wxplus.js';
 import { VolBook } from './models/volplus.js';
 import { fitStackWeights } from './models/sportsplus.js';
 import { NewsDesk, SourceScores, PriceWatch, RevisionTracker, verdict } from './signals.js';
-import { predictCalibration } from './models/calibration.js';
+import { predictCalibration, predictTable, PriceTable } from './models/calibration.js';
 import { evaluateMarket, midPrice } from './edge.js';
 import { trackRecord, trust } from './learn.js';
 import { tradeRows } from './trades.js';
@@ -40,6 +40,7 @@ const MAX_PREDS = 60000; // live prediction rows kept (newest); Quick Learn repl
 const MAX_BACKFILL = 25000;
 const EVENT_FAMS = new Set(['politics', 'elections', ...EVENT_FAMILIES]);
 const LADDER = [25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
+const LOG_TABLE_MS = 3 * 3600_000; // market-calibration rows cover every market on Kalshi, so each is logged far less often
 const LOG_EVERY_MS = 30 * 60_000; // one logged prediction per market per half hour is plenty for scoring and keeps storage bounded
 
 export class Engine {
@@ -76,6 +77,7 @@ export class Engine {
     // "proving ground": in live mode, model families that have not yet passed the statistical gate trade on a simulated
     // (paper) book with real prices, so evidence accumulates and they can earn live money — never real orders.
     this.shadowRisk = new RiskManager(() => this.shadowEff());
+    this.executor.onJournal = (e) => this._journalPut(e);
     this.shadow = new Executor({
       getClient: () => this.client, ledger: this.ledgers.paper, risk: this.shadowRisk, getSettings: () => this.shadowEff(),
       getFeeMeta: (series) => this.feeMeta(series), log: (l, t) => this.logMsg(l, t.replace(/^PAPER/, 'PROVING (paper)')), getMarkets: () => this.markets, now: () => this.now(),
@@ -88,6 +90,7 @@ export class Engine {
     this.lastLogged = new Map();
     this.seriesMeta = new Map();
     this.calibRules = [];
+    this.priceTable = null; // market-calibration table learned from Kalshi's settled history (models/calibration.js)
     this.gates = {};
     this.niche = {}; // Edge Map: per-family sizing multiplier from earned evidence (niche.js)
     this.learned = {}; // per-model trust learned from its own resolved predictions (see learn.js)
@@ -159,6 +162,7 @@ export class Engine {
       if (saved) this.ledgers[mode] = Ledger.from(saved);
     }
     this.executor.ledger = this.ledger; this.shadow.ledger = this.ledgers.paper;
+    try { const j = (await st.all('orders')).filter((x) => x && x.ts).sort((a, b) => a.ts - b.ts).slice(-1500); this.executor.journal = j; } catch { /* no journal yet */ }
     const kill = await st.get('kv', 'kill');
     if (kill?.on) this.risk.kill = kill;
     this.famPause = (await st.get('kv', 'famPause')) || {};
@@ -172,6 +176,7 @@ export class Engine {
       const op = await st.get('kv', 'opp'); if (Array.isArray(op)) this.opp = new Map(op);
     } catch (e) { this.logMsg('warn', 'could not restore learned state: ' + e.message); }
     this.calibRules = (await st.get('kv', 'calibRules'))?.rules || [];
+    { const pt = await st.get('kv', 'priceTable'); if (pt?.cells) this.priceTable = PriceTable.from(pt); }
     const wcal = await st.get('kv', 'weatherCal');
     if (wcal?.cal && !Object.keys(this.s.weather.cal || {}).length) this.s.weather.cal = wcal.cal;
     for (const [k, v] of await st.entries('series')) this.seriesMeta.set(k, v);
@@ -185,6 +190,15 @@ export class Engine {
     this.refreshGates();
     this.refreshLearn();
     this.logMsg('info', `engine ready — ${this.preds.length} logged predictions, ${this.calibRules.length} calibration rules, mode=${this.s.mode}`);
+  }
+
+  /** save one order-journal line (the oldest are dropped past 1,500) */
+  _journalPut(e) {
+    const key = `${String(e.ts).padStart(14, '0')}-${(this._jn = (this._jn || 0) + 1)}`;
+    e.id = key;
+    this.store.put('orders', key, e)?.catch?.(() => {});
+    const j = this.executor.journal;
+    if (j.length >= 1500 && j[0]?.id) this.store.del('orders', j[0].id)?.catch?.(() => {});
   }
 
   async setSigner(keyId, pem) {
@@ -202,6 +216,10 @@ export class Engine {
     this.executor.ledger = this.ledger;
     if (this.s.mode !== 'live') this.s.liveArmed = false;
     this.emit('update');
+  }
+  async setPriceTable(t) {
+    this.priceTable = t;
+    await this.store.put('kv', 'priceTable', JSON.parse(JSON.stringify(t)));
   }
   async setCalibRules(rules) {
     this.calibRules = rules;
@@ -357,7 +375,7 @@ export class Engine {
 
   async predict(m) {
     const cls = m.cls || classify(m);
-    const ctx = { sources: this.sources, settings: this.s, cache: this.mcache, now: this.now, calibRules: this.calibRules, fc: this.fc, vol: this.vol, stack: this.stack, news: this.s.signals?.enabled !== false && this.s.signals?.news !== false ? this.news : null };
+    const ctx = { sources: this.sources, settings: this.s, cache: this.mcache, now: this.now, calibRules: this.calibRules, priceTable: this.priceTable, fc: this.fc, vol: this.vol, stack: this.stack, news: this.s.signals?.enabled !== false && this.s.signals?.news !== false ? this.news : null };
     let pred = null;
     let cls2 = cls;
     if (cls.family === 'weather' && this.s.models.weather) pred = await predictWeather(m, cls, ctx);
@@ -374,6 +392,8 @@ export class Engine {
     }
     // a validated price-pattern rule (models/calibration.js) covers markets the specialist model has no tradeable opinion on
     if ((!pred || pred.tradeable === false) && this.s.models.calibration) { const c = predictCalibration(m, cls, ctx); if (c) { pred = c; cls2 = { ...cls, family: 'other' }; } } // 'other' → the row is filed under the calibration family
+    // nothing else has an opinion on this market: price it from Kalshi's own settled history (research-only until that table has beaten the market out of sample)
+    if (!pred && this.s.models.calibration) { const c = predictTable(m, cls, ctx); if (c) { pred = c; cls2 = { ...cls, family: 'other' }; } }
     return pred ? { pred, cls: cls2 } : null;
   }
 
@@ -470,6 +490,8 @@ export class Engine {
       if (!cand.count && !cand.reasons.length) cand.reasons.push('size is zero');
       cand.gatePass = !!this.gates[cand.family]?.pass;
       cand.status = cand.reasons.length === 0 ? 'ready' : b.evCons > 0 ? 'watch' : 'no-edge';
+      // exploration: everything passes except the full edge bar, yet the conservative edge after fees is still positive → eligible for a tiny bet
+      cand.explore = cand.status === 'watch' && cand.tradeable && S.edge.explore !== false && cand.reasons.length === 1 && /^edge /.test(cand.reasons[0]) && b.evCons >= (S.edge.exploreMinEdge ?? 0.015) && !rz.paused && sn.status !== 'blocked';
       this._fn(cand.family, cand.status === 'ready' ? 'ready' : 'watch');
       this.noteSeen(cand);
       out.push(cand);
@@ -485,7 +507,9 @@ export class Engine {
 
   logPrediction(m, cls, pred, ev, meta, sub = null, extra = {}) {
     const t = this.now();
-    if (t - (this.lastLogged.get(m.ticker) || 0) < LOG_EVERY_MS) return;
+    const tbl = pred.features?.kind === 'table';
+    if (t - (this.lastLogged.get(m.ticker) || 0) < (tbl ? LOG_TABLE_MS : LOG_EVERY_MS)) return;
+    if (tbl && !(isNum(m.ask) && isNum(m.bid) && m.ask - m.bid <= 0.15)) return; // a wide, empty quote says nothing about the price
     this.lastLogged.set(m.ticker, t);
     const row = { id: `${m.ticker}|${Math.floor(t / LOG_EVERY_MS)}`, ts: t, ticker: m.ticker, event: m.event, series: m.series, family: cls.family === 'other' ? pred.family : cls.family, sub, category: cls.category, p: ev.post.p, pRaw: pred.p, pCal: extra.pCal, leadH: isNum(extra.leadH) ? +extra.leadH.toFixed(2) : undefined, mkt: extra.mkt || undefined, comps: pred.features?.comps, se: pred.se, q: ev.q, bid: m.bid, ask: m.ask, closeMs: m.closeMs, feeMeta: meta, result: null };
     this.preds.push(row);
@@ -528,7 +552,7 @@ export class Engine {
   async runQuickLearn({ force = false } = {}) {
     if (this.quick.running) return null;
     const L = this.s.learn || {};
-    if (!force && (L.quickLearn === false || !this.markets.size)) return null;
+    if (!force && L.quickLearn === false) return null;
     this.quick.running = true; this.quick.progress = { done: 0, total: 0, text: 'Starting…' }; this.emit('update');
     this.logMsg('info', 'Quick Learn: replaying the models on Kalshi\'s recently settled markets…');
     try {
@@ -536,7 +560,9 @@ export class Engine {
       this.quick.last = sum;
       await this.store.put('kv', 'quickLearn', sum);
       const bf = Object.entries(sum.backfill).map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
-      this.logMsg('info', `Quick Learn done in ${Math.round(sum.durMs / 1000)}s — ${sum.settled} settled markets, replayed predictions: ${bf}; ${sum.rules} price-pattern rule(s) passed the out-of-sample test${sum.errors.length ? `; ${sum.errors.length} source problem(s)` : ''}`);
+      this.logMsg('info', `Quick Learn done in ${Math.round(sum.durMs / 1000)}s — ${sum.settled} settled markets, replayed predictions: ${bf}; ${sum.rules} price-pattern rule(s) passed the out-of-sample test${sum.problems?.length ? `; ${sum.problems.length} problem(s)` : ''}`);
+      this.logMsg(sum.backfill && Object.keys(sum.backfill).length ? 'info' : 'warn', sum.headline);
+      for (const p of (sum.problems || []).slice(0, 6)) this.logMsg('warn', `Quick Learn: ${p.text}${p.count > 1 ? ` (×${p.count})` : ''}${p.sample ? ` — ${p.sample}` : ''}`);
       return sum;
     } catch (e) { this.logMsg('warn', 'Quick Learn failed: ' + (e.message || e)); this.quick.last = { ts: this.now(), error: String(e.message || e) }; return null; }
     finally { this.quick.running = false; this.quick.progress = null; this.emit('update'); }
@@ -643,6 +669,7 @@ export class Engine {
       this.recent.set(c.ticker, this.now());
       if (r.ok) { this.noteTaken(c); placed++; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
     }
+    await this.exploreBets({ perCat, events, maxCat });
     if (this.s.models.arbitrage) {
       for (const a of this.arbs.slice(0, 3)) {
         const key = `${a.event}|${a.kind}`;
@@ -652,6 +679,60 @@ export class Engine {
         await this.executor.submitArb(a);
       }
     }
+  }
+
+  // ------------------------------------------------------------------ exploration bets
+  /** exploration bets (ledger tag 'explore') currently open, and what was spent on those opened today (UTC day) — read from the ledger so it survives restarts */
+  exploreStats(ledger = this.ledger) {
+    const today = new Date(this.now()).toISOString().slice(0, 10), day = (ts) => new Date(ts || 0).toISOString().slice(0, 10);
+    let open = 0, spent = 0;
+    for (const p of ledger.positions.values()) if (p.tag === 'explore') { open++; if (day(p.openedAt) === today) spent += p.cost; } // (a position's cost already includes its fees)
+    const byFam = {};
+    for (const c of ledger.closedTrades()) if (c.tag === 'explore') {
+      if (day(c.openedAt) === today) spent += c.cost;
+      const f = byFam[c.family] || (byFam[c.family] = { n: 0, cost: 0, pnl: 0 }); f.n++; f.cost += c.cost; f.pnl += c.pnl;
+    }
+    return { open, spent, byFam };
+  }
+
+  /**
+   * Small bets that clear every rule except the full edge bar (cand.explore). Why: the full bar is rarely met, and a bot that waits for
+   * perfect setups never gathers the settled results that tell it what actually works. These bets are tiny (edge.exploreUsd), few at a time
+   * (exploreMaxOpen), capped per day (exploreDailyUsd), still need a positive conservative edge after fees, and a strategy whose exploration
+   * bets have clearly lost (≥10 settled, ROI below −20%) is dropped from exploring. Everything is tagged "exploration" in the trade log.
+   */
+  async exploreBets({ perCat = {}, events = new Set(), maxCat = 2 } = {}) {
+    const S = this.eff(), E = S.edge;
+    if (E.explore === false || !this.s.autoTrade || !this.running) return 0;
+    const live = this.s.mode === 'live';
+    if (live && !(this.s.liveArmed && E.probationLive !== false)) return 0;
+    const st = this.exploreStats();
+    const openMax = E.exploreMaxOpen ?? 6, dayMax = E.exploreDailyUsd ?? 8, per = 2;
+    if (st.open >= openMax || st.spent >= dayMax) return 0;
+    const snap = this.ledger.snapshot(this.markets, this.now());
+    const pool = this.cands.filter((c) => c.explore && c.status === 'watch').sort((a, b) => this.rankScore(b, 0) - this.rankScore(a, 0));
+    let placed = 0, spent = st.spent, open = st.open;
+    for (const c of pool) {
+      if (placed >= per || open >= openMax) break;
+      if (!this.confirmed(c)) continue;
+      if ((this.recent.get(c.ticker) || 0) > this.now() - 120_000) continue;
+      if (this.ledger.positions.has(`${c.ticker}|yes`) || this.ledger.positions.has(`${c.ticker}|no`)) continue;
+      if ((perCat[c.category] || 0) >= maxCat || events.has(c.event)) continue;
+      if (this.niche[c.family]?.status === 'blocked' || this.realismFor(c.family).paused) continue;
+      const f = st.byFam[c.family];
+      if (f && f.n >= 10 && f.cost > 0 && f.pnl / f.cost < -0.2) continue; // its exploration bets have lost clearly: stop exploring it
+      const fee = this.feeFnFor(c, S);
+      let count = Math.max(1, Math.floor((E.exploreUsd ?? 1.5) / (c.price + c.fee1)));
+      while (count > 1 && count * c.price + fee(count) > (E.exploreUsd ?? 1.5) + 1e-9) count--;
+      const cost = count * c.price + fee(count);
+      if (cost > snap.cash + 1e-9 || spent + cost > dayMax + 1e-9) continue;
+      const book = c.side === 'yes' ? c.askSize : c.bidSize;
+      if (isNum(book) && book < count) continue;
+      const r = await this.executor.submit({ ...c, count, stake: cost }, { explore: true, probation: live, gatePass: true });
+      this.recent.set(c.ticker, this.now());
+      if (r.ok && r.count > 0) { placed++; open++; spent += cost; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); this.noteTaken(c); }
+    }
+    return placed;
   }
 
   /** real-money learning bets currently open */
@@ -743,7 +824,12 @@ export class Engine {
     if (this.s.mode === 'live' && this.s.liveArmed && this.signer && t - this._lastReconcile > 5 * 60_000) { this._lastReconcile = t; await this.executor.reconcileLive().catch((e) => this.logMsg('warn', 'account sync: ' + e.message)); }
     if (t - this._lastResolve > 3 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
     const L = this.s.learn || {};
-    if (L.quickLearn !== false && !this.quick.running && this.markets.size && t - (this.quick.last?.ts || 0) > (L.quickEveryHours ?? 6) * 3600_000) this.runQuickLearn(); // background
+    if (L.quickLearn !== false && !this.quick.running) {
+      // first run right away; then every `quickEveryHours`; a run that scored nothing is retried after 15 minutes (a connection that was down, a feed that was busy)
+      const last = this.quick.last, empty = last && !last.error && !Object.keys(last.backfill || {}).length && !(last.stages?.alreadyKnown > 0);
+      const wait = !last ? 0 : last.error || empty ? 15 * 60_000 : (L.quickEveryHours ?? 2) * 3600_000;
+      if (t - (last?.ts || 0) >= wait) this.runQuickLearn(); // background
+    }
     if (L.autoTune !== false && t - (this.tune?.ts || 0) > 3 * 3600_000) this.autoTune();
     if (t - this._lastGate > 5 * 60_000) { this._lastGate = t; this.refreshGates(); }
     if (t - this._lastLearn > 60_000) { this._lastLearn = t; this.refreshLearn(); }

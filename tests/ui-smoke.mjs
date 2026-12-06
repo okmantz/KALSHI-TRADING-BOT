@@ -66,6 +66,15 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
     check(overflow <= 2, `page "${p}" has no horizontal overflow (${overflow}px)`);
     await page.screenshot({ path: `${shots}/${label}-${i++}-${p}.png` });
   }
+  // ---- guided status + order journal (v6.1)
+  await page.evaluate(() => { location.hash = 'home'; }); await page.waitForTimeout(400);
+  check((await page.textContent('main')).includes('What the bot is doing'), 'Home shows the "What the bot is doing" card');
+  await page.evaluate(() => { location.hash = 'trades'; }); await page.waitForTimeout(300);
+  await page.click('.tabs button:has-text("Order journal")');
+  check((await page.textContent('main')).includes('Order journal') && (await page.textContent('main')).includes('Export CSV'), 'Trades has an Order journal tab with CSV export');
+  await page.evaluate(() => { location.hash = 'research'; }); await page.waitForTimeout(300);
+  await page.click('.tabs button:has-text("Learning")'); await page.waitForTimeout(300);
+  check((await page.textContent('main')).includes('What the bot is doing'), 'Research → Learning leads with the status card');
   // ---- new screens
   await page.evaluate(() => { location.hash = 'strategies'; }); await page.waitForTimeout(300);
   await page.click('.tabs button:has-text("Edge Map")');

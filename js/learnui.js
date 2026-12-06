@@ -3,6 +3,7 @@
 import { h, card, kpi, pill, btn, note, table, toast } from './ui.js';
 import { isNum } from './util.js';
 import { FAMILIES, FAMILY_LABEL } from './analytics.js';
+import { doctorCard } from './doctorui.js';
 
 const when = (ts) => (ts ? new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
 
@@ -35,10 +36,16 @@ export function learningView(A) {
     if (q.running) qlBtn.disabled = true;
     const prog = q.running && q.progress ? h('div', { class: 'stack' }, h('div', { class: 'progress' }, h('i', { style: { width: Math.max(3, Math.round(100 * (q.progress.total ? q.progress.done / q.progress.total : 0.05))) + '%' } })), h('small', { class: 'muted' }, q.progress.text || '')) : null;
     const lastLine = last?.error ? note('Last Quick Learn stopped: ' + last.error + ' — it retries automatically.', 'warn')
-      : last?.ts ? h('p', { class: 'muted' }, `Last run ${when(last.ts)}: read ${last.settled ?? 0} settled Kalshi markets, replayed ${Object.values(last.backfill || {}).reduce((a, b) => a + b, 0)} predictions (${Object.entries(last.backfill || {}).filter(([, n]) => n).map(([f, n]) => `${FAMILY_LABEL[f] || f} ${n}`).join(' · ') || 'none'}), kept ${last.rules ?? 0} price-pattern rule(s).`)
-        : h('p', { class: 'muted' }, 'Not run yet. It starts by itself after the first full scan, then every few hours.');
+      : last?.ts ? h('div', { class: 'stack' }, last.headline ? h('b', null, last.headline) : null, h('p', { class: 'muted' }, `Last run ${when(last.ts)}: read ${last.settled ?? 0} settled Kalshi markets, replayed ${Object.values(last.backfill || {}).reduce((a, b) => a + b, 0)} predictions (${Object.entries(last.backfill || {}).filter(([, n]) => n).map(([f, n]) => `${FAMILY_LABEL[f] || f} ${n}`).join(' · ') || 'none'}), kept ${last.rules ?? 0} price-pattern rule(s).`))
+        : h('p', { class: 'muted' }, 'Not run yet. It starts by itself as soon as the bot is running, then every couple of hours.');
+    const stg = last?.stages, cal = stg?.calibration;
+    const stageLine = stg ? h('div', { class: 'stack' },
+      h('p', { class: 'muted' }, `Found ${stg.settledMarkets ?? 0} settled markets across ${stg.series ?? 0} series; read ${stg.toRead ?? 0} new (${stg.alreadyKnown ?? 0} already known); added ${stg.rowsAdded ?? 0} scored predictions. Prices came from: ${Object.entries(stg.prices || {}).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ') || 'nothing'}.`),
+      cal ? h('p', { class: 'muted' }, cal.events ? `Kalshi-only price model: trained on ${cal.trainedOn}, scored out-of-sample on ${cal.scoredOutOfSample} (${cal.events} events). ${cal.beatsMarket ? 'It beats the raw market price.' : 'It does not beat the raw market price yet, so it will not be used for real bets until it does.'}` : 'Kalshi-only price model: not enough settled markets to score yet.') : null,
+      ...(last.problems || []).map((p) => note(`${p.text}${p.count > 1 ? ` (×${p.count})` : ''}${p.sample ? ' — ' + p.sample : ''}`, 'warn'))) : null;
 
     root.replaceChildren(
+      doctorCard(A),
       card('Is the bot learning?', h('div', { class: 'stack' },
         h('p', { class: 'muted' }, 'Every price the bot computes is logged as a prediction. When the market settles, the prediction is scored against what the market itself said at that moment. A strategy earns full-size real bets only after enough settled questions show it beats the market price. Quick Learn speeds this up by replaying the models on Kalshi\'s recently settled markets, using only data that existed before each market closed.'),
         h('div', { class: 'kpis' },
@@ -46,7 +53,7 @@ export function learningView(A) {
           kpi('Settled & scored', String(totalSettled), `${pend} waiting for their market to settle`, totalSettled ? 'pos' : ''),
           kpi('Strategies cleared', `${passed} / ${rows.length}`, 'for full-size real bets', passed ? 'pos' : ''),
           kpi('Last settlement check', res?.ts ? when(res.ts) : '—', res ? `${res.settled} settled · ${res.waiting} still open` : 'runs every 3 minutes while the bot is on')),
-        h('div', { class: 'rowx wrap' }, qlBtn, s.learn?.quickLearn === false ? pill('Quick Learn is off in Settings → Learning', 'warn') : null), prog, lastLine,
+        h('div', { class: 'rowx wrap' }, qlBtn, s.learn?.quickLearn === false ? pill('Quick Learn is off in Settings → Learning', 'warn') : null), prog, lastLine, stageLine,
         e.tune?.ts ? h('p', { class: 'muted' }, e.tune.applied ? `Auto-tune (${when(e.tune.ts)}): minimum edge set to ${(e.tune.minEdge * 100).toFixed(0)}¢ after the held-out half of history confirmed it.` : `Auto-tune (${when(e.tune.ts)}): kept the current settings — ${e.tune.why}.`) : null)),
       card('Progress by strategy', table('learnfam', [
         { k: 'f', label: 'Strategy', r: (r) => h('b', null, FAMILY_LABEL[r.f] || r.f) },

@@ -126,7 +126,8 @@ test('Quick Learn end to end: replayed predictions fill the scorecards within on
   assert.ok(eng.gates.weather.score.events > 0, 'the weather scorecard has settled events right away');
   const n0 = eng.preds.length;
   await eng.runQuickLearn({ force: true });
-  assert.equal(eng.preds.length, n0, 'running it again adds no duplicates');
+  assert.ok(eng.preds.length >= n0, 'running it again never loses rows');
+  assert.equal(new Set(eng.preds.map((r) => r.id)).size, eng.preds.length, 'running it again adds no duplicates (a re-run only adds markets it had not read yet)');
   assert.ok(eng.quick.last?.ts, 'the summary is kept');
 });
 

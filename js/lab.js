@@ -15,37 +15,74 @@ const feeApprox = (c) => 0.07 * c * (1 - c); // per-contract fee at size (no cen
 // ---------------------------------------------------------------- data collection
 const pickNum = (...v) => { for (const x of v) { const n = num(x); if (Number.isFinite(n)) return n; } return NaN; };
 
-export function snapshotAt(candles, tsLimit) {
-  let best = null;
-  for (const c of candles) if (c.end_period_ts <= tsLimit && (!best || c.end_period_ts > best.end_period_ts)) best = c;
-  if (!best) return null;
-  const bid = pickNum(best.yes_bid?.close_dollars, best.yes_bid?.close / 100);
-  const ask = pickNum(best.yes_ask?.close_dollars, best.yes_ask?.close / 100);
-  if (!(bid > 0) || !(ask > 0) || ask >= 1 || bid >= ask + 1e-9) return null; // need a real two-sided quote
-  return { bid, ask, ts: best.end_period_ts, volume: pickNum(best.volume_fp, best.volume, 0) };
-}
+const HOUR_S = 3600;
+const cdl = (c, side, k) => pickNum(c?.[side]?.[`${k}_dollars`], c?.[side]?.[k] / 100); // one price out of a candle: dollars string first, legacy cents second
 
-export async function getCandles(client, m, startTs, endTs) {
-  try {
-    const c = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period: 60 });
-    if (c.length) return c;
-  } catch { /* fall through to historical */ }
-  try { return await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period: 60, historical: true }); } catch { return []; }
-}
-
-export async function fetchSettled(client, series) {
-  const all = new Map();
-  for (const historical of [false, true]) {
-    try {
-      const ms = await client.settledMarkets({ series, historical, maxPages: 5 });
-      for (const raw of ms) {
-        const m = normalizeMarket(raw);
-        if ((m.result === 'yes' || m.result === 'no') && m.closeMs) all.set(m.ticker, m);
-      }
-    } catch { /* endpoint may be unavailable for this series */ }
+/**
+ * The market's quote at `tsLimit` (unix s), from hourly candles.
+ *
+ * Kalshi's candles are SPARSE: an hour with no activity has no candle at all, and a candle's bid or ask can be null / "0.0000" when that side of
+ * the book was empty. So this walks BACK from the last candle at or before the moment to the latest one with a real two-sided quote (never
+ * older than `maxStaleSec`). If none has one but a trade price exists, the quote is that price ± `halfSpread` and is flagged `approx` — good
+ * enough to score a probability against, and conservative (wide) when it is used to test a trade.
+ */
+export function snapshotAt(candles, tsLimit, { maxStaleSec = 36 * HOUR_S, halfSpread = 0.02 } = {}) {
+  const ok = (candles || []).filter((c) => c && c.end_period_ts <= tsLimit && c.end_period_ts >= tsLimit - maxStaleSec).sort((a, b) => b.end_period_ts - a.end_period_ts);
+  for (const c of ok) {
+    const bid = cdl(c, 'yes_bid', 'close'), ask = cdl(c, 'yes_ask', 'close');
+    if (bid > 0 && ask > 0 && ask < 1 && bid < ask + 1e-9) return { bid, ask, ts: c.end_period_ts, volume: pickNum(c.volume_fp, c.volume, 0), approx: false };
   }
+  for (const c of ok) {
+    const px = pickNum(c.price?.close_dollars, c.price?.mean_dollars, c.price?.previous_dollars, c.price?.close / 100);
+    if (px >= 0.03 && px <= 0.97) return { bid: Math.max(0.01, +(px - halfSpread).toFixed(4)), ask: Math.min(0.99, +(px + halfSpread).toFixed(4)), ts: c.end_period_ts, volume: pickNum(c.volume_fp, c.volume, 0), approx: true };
+  }
+  return null;
+}
+
+/** an approximate quote from the last TRADE at or before `tsLimit` (unix s) — the fallback when a market has no usable candles */
+export function tradeSnapshot(trades, tsLimit, { halfSpread = 0.03 } = {}) {
+  let best = null;
+  for (const t of trades || []) {
+    const ts = Math.floor(Date.parse(t.created_time || '') / 1000);
+    if (!(ts <= tsLimit) || (best && ts <= best.ts)) continue;
+    const px = pickNum(t.yes_price_dollars, t.yes_price / 100);
+    if (px >= 0.03 && px <= 0.97) best = { ts, px };
+  }
+  return best ? { bid: Math.max(0.01, +(best.px - halfSpread).toFixed(4)), ask: Math.min(0.99, +(best.px + halfSpread).toFixed(4)), ts: best.ts, volume: 0, approx: true } : null;
+}
+
+/** does this candle list hold at least one usable quote or trade price? */
+const usable = (c) => !!snapshotAt(c, Infinity, { maxStaleSec: Infinity });
+
+/**
+ * Candles for one settled market. Live candles first, then the archive (markets that settled before Kalshi's historical cutoff are only
+ * there). Keeps whichever answers with something usable; never throws.
+ */
+export async function getCandles(client, m, startTs, endTs, diag = null) {
+  let live = [];
+  try { live = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period: 60 }); } catch (e) { diag?.note?.('candles', e); }
+  if (live.length && usable(live)) return live;
+  let hist = [];
+  try { hist = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period: 60, historical: true }); } catch (e) { diag?.note?.('candles-archive', e); }
+  return hist.length ? hist : live;
+}
+
+/**
+ * Settled markets of ONE series (or, with no series, the most recently settled markets of the whole exchange), live and archived.
+ * `sinceTs` (unix s) asks Kalshi for a settlement-time window first; if that is refused or empty it asks again without it, so a filter
+ * the server does not like can never be the reason nothing is learned. `diag` (optional) collects what happened at each step.
+ */
+export async function fetchSettledDiag(client, series, { sinceTs = null, maxPages = 5, archive = true, diag = null } = {}) {
+  const all = new Map();
+  const take = (ms) => { for (const raw of ms || []) { const m = normalizeMarket(raw); if ((m.result === 'yes' || m.result === 'no') && m.closeMs) all.set(m.ticker, m); } };
+  let live = [];
+  if (sinceTs) { try { live = await client.settledMarkets({ series, minSettledTs: sinceTs, maxPages }); } catch (e) { diag?.note?.('settled-window', e); } }
+  if (!live.length) { try { live = await client.settledMarkets({ series, maxPages }); } catch (e) { diag?.note?.('settled', e); } }
+  take(live);
+  if (series && archive) { try { take(await client.settledMarkets({ series, historical: true, maxPages })); } catch (e) { diag?.note?.('settled-archive', e); } }
   return [...all.values()].sort((a, b) => b.closeMs - a.closeMs);
 }
+export const fetchSettled = (client, series) => fetchSettledDiag(client, series, { maxPages: 5 });
 
 /** Pull settled markets + pre-close quotes for the given series. Returns rows; also persists to store.hist */
 export async function collectSnapshots(client, { series, perSeries = 150, horizons = [1, 6, 24], store, onProgress, concurrency = 4 }) {

@@ -2,7 +2,7 @@
 // Everything that can change risk lives here so the UI, engine, CLI and tests all share it.
 
 /** bump when a default changes in a way saved settings must follow (see migrateSettings) */
-export const SETTINGS_VERSION = 2;
+export const SETTINGS_VERSION = 3;
 
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
@@ -47,6 +47,10 @@ export const DEFAULTS = {
     // "Learn with small real bets": in Live, a strategy that has not passed the gate yet may still place REAL orders — but only bets that clear
     // the full conservative edge above, each capped at risk.probationMaxUsd, at most risk.probationMaxOpen at a time. Off = unproven strategies paper-trade only.
     probationLive: true,
+    // Exploration: a bet that clears every rule EXCEPT the full edge bar, but still has a positive conservative edge after fees (≥ exploreMinEdge), may be
+    // placed as a tiny bet (≤ exploreUsd) so the bot gathers real fills and settled results fast instead of waiting for a perfect setup. Hard budget:
+    // exploreMaxOpen at a time and exploreDailyUsd a day; a strategy whose exploration bets lose clearly is dropped from exploring (see Engine.exploreBets).
+    explore: true, exploreMinEdge: 0.015, exploreUsd: 1.5, exploreMaxOpen: 6, exploreDailyUsd: 8,
   },
 
   // Realised-edge feedback (see js/realism.js). The bot compares what its settled trades actually earned with what the model
@@ -72,7 +76,7 @@ export const DEFAULTS = {
     minResolved: 15, // below this the starting trust is used as-is
     // Quick Learn: on start (then every few hours) replay the models over Kalshi's own recently settled markets, so the scorecards fill in
     // minutes instead of weeks. Uses real settled results + real pre-close prices + archived forecasts / price history (see quicklearn.js).
-    quickLearn: true, quickDays: 21, quickEveryHours: 6,
+    quickLearn: true, quickDays: 21, quickEveryHours: 2,
     // Auto-tune: re-pick the minimum edge and the confidence margin from settled results — only when the held-out half agrees.
     autoTune: true,
   },
@@ -258,7 +262,11 @@ export function runnerConfig(s) {
  * without a `version` counts as v1. Mutates and returns `s`.
  */
 export function migrateSettings(s, fromVersion) {
-  if ((Number(fromVersion) || 1) < 2) s.exec.recycle = false;
+  const v = Number(fromVersion) || 1;
+  if (v < 2) s.exec.recycle = false;
+  if (v < 3) { // v3 (bot v6.1): Quick Learn re-runs every 2 h (was 6) and small exploration bets exist; saved settings follow the new defaults
+    if (s.learn && s.learn.quickEveryHours === 6) s.learn.quickEveryHours = 2;
+  }
   s.version = SETTINGS_VERSION;
   return s;
 }

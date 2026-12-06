@@ -134,6 +134,7 @@ export function installGoLive(A) {
     const b = await real.armLive();
     A.conn = { state: 'ok', at: Date.now(), balance: b.cash, text: '' };
     if (!A.engine.running) A.start(); else { A.top?.(); }
+    real.runQuickLearn({}).catch(() => {}); // learn right away; trading does not wait for it (small exploration bets start on the first scan)
     return b;
   };
   A.disarmNow = () => { real.disarm(); A.top?.(); };

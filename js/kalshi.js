@@ -137,8 +137,18 @@ export class KalshiClient {
   seriesList() { return this.get('/series', {}).then((r) => r.series || []); }
   /** a settled market that has been moved to the archive (older than Kalshi's historical cutoff) */
   historicalMarket(ticker) { return this.get(`/historical/markets/${encodeURIComponent(ticker)}`).then((r) => r.market || null); }
-  settledMarkets({ series, maxPages = 5, minCloseTs, maxCloseTs, historical = false }) {
-    return this.listAll(historical ? '/historical/markets' : '/markets', historical ? { series_ticker: series, limit: 1000 } : { status: 'settled', series_ticker: series, limit: 1000, min_settled_ts: minCloseTs, max_settled_ts: maxCloseTs }, 'markets', { maxPages });
+  /**
+   * Settled markets, newest settlement first when a settlement-time filter is used (Kalshi sorts those by settlement time, latest first).
+   * `series` is optional: without it this lists the most recently settled markets of the WHOLE exchange — Quick Learn uses that to find what
+   * to learn from without needing a scan first. `minSettledTs`/`maxSettledTs` are unix seconds (Kalshi: valid with status=settled).
+   */
+  settledMarkets({ series, maxPages = 5, minSettledTs, maxSettledTs, minCloseTs, maxCloseTs, historical = false, mve = 'exclude' }) {
+    const lo = minSettledTs ?? minCloseTs, hi = maxSettledTs ?? maxCloseTs; // (older callers passed the close-time names)
+    return this.listAll(historical ? '/historical/markets' : '/markets', historical ? { series_ticker: series, limit: 1000 } : { status: 'settled', series_ticker: series, limit: 1000, min_settled_ts: lo, max_settled_ts: hi, mve_filter: !series ? mve || undefined : undefined }, 'markets', { maxPages });
+  }
+  /** trades on one market up to `maxTs` (unix s). The newest-first order is not documented, so callers pick the latest by time themselves. */
+  trades({ ticker, minTs, maxTs, limit = 100, maxPages = 1 }) {
+    return this.listAll('/markets/trades', { ticker, min_ts: minTs, max_ts: maxTs, limit }, 'trades', { maxPages });
   }
   candlesticks({ series, ticker, startTs, endTs, period = 60, historical = false }) {
     const path = historical ? `/historical/markets/${encodeURIComponent(ticker)}/candlesticks` : `/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(ticker)}/candlesticks`;
