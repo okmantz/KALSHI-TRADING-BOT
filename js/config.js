@@ -2,7 +2,7 @@
 // Everything that can change risk lives here so the UI, engine, CLI and tests all share it.
 
 /** bump when a default changes in a way saved settings must follow (see migrateSettings) */
-export const SETTINGS_VERSION = 4;
+export const SETTINGS_VERSION = 5;
 
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
@@ -22,8 +22,11 @@ export const DEFAULTS = {
   growth: { mode: 'auto', threshold: 100, taper: 0.25 },
 
   scan: {
-    maxPages: 4, // pages of 1000 open markets per full scan
+    maxPages: 6, // pages of 1000 open markets per full scan (the general sweep; model-backed series are also fetched by name — see prioritySeries)
     horizonHours: 72, // only consider markets closing within this window
+    // Ask for the series that have a dedicated model (temperature, rain, snow, crypto, indices, league games) by name on every full scan, so a flood of
+    // sports props in the general pages can never push them out. priorityMax = most series per scan, priorityPages = pages (of 1000) per series.
+    prioritySeries: true, priorityMax: 160, priorityPages: 2,
     fullEverySec: 150,
     hotEverySec: 20,
     maxSpread: 0.10,
@@ -276,6 +279,10 @@ export function migrateSettings(s, fromVersion) {
     if (s.edge && s.edge.exploreMinEdge === 0.015) s.edge.exploreMinEdge = 0.01;
     if (s.edge && s.edge.exploreMaxOpen === 6) s.edge.exploreMaxOpen = 8;
     if (s.edge && s.edge.exploreDailyUsd === 8) s.edge.exploreDailyUsd = 10;
+  }
+  if (v < 5) { // v5 (bot v6.3): model-backed series are fetched by name; the general sweep reads 6 pages (was 4)
+    if (s.scan && s.scan.maxPages === 4) s.scan.maxPages = 6;
+    if (s.scan && s.scan.prioritySeries === undefined) s.scan.prioritySeries = true;
   }
   s.version = SETTINGS_VERSION;
   return s;

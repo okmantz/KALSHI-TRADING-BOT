@@ -562,6 +562,12 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
         return [200, { markets: out, cursor: '' }];
       }
       if (q.status === 'settled' && q.series_ticker) return [200, { markets: histMarkets(q.series_ticker).map(rawHist), cursor: '' }];
+      // GET /markets?series_ticker=X&status=open — every open market of one series (what the scanner uses to reach the model-backed series by name)
+      if (q.series_ticker && q.status === 'open') {
+        const list = [];
+        for (const ev of activeEvents(t, t, t + 14 * 24 * HOUR)) if (ev.series === q.series_ticker) for (const mk of ev.markets) list.push(rawMarket(mk, ev, t));
+        return [200, { markets: list, cursor: '' }];
+      }
       const from = q.min_close_ts ? +q.min_close_ts * 1000 : t, to = q.max_close_ts ? +q.max_close_ts * 1000 : t + 24 * HOUR;
       const list = [];
       for (const ev of activeEvents(t, from, to)) for (const mk of ev.markets) list.push(rawMarket(mk, ev, t));
@@ -572,6 +578,11 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
       return [200, { candlesticks: h ? histCandles(h, +q.start_ts, +q.end_ts) : [] }];
     }
     if (method === 'GET' && /^\/historical\/markets/.test(p)) return [200, { markets: [], candlesticks: [], cursor: '' }];
+    if (method === 'GET' && p === '/series') { // the bulk series list (optionally one category), as Kalshi returns it
+      const catOf = (sr) => (/^KX(HIGH|LOW)/.test(sr) || /SNOW/.test(sr) ? 'Climate and Weather' : /^KX(BTC|ETH)/.test(sr) ? 'Crypto' : /NBA|NFL|ATP/.test(sr) ? 'Sports' : sr === 'KXCPI' ? 'Economics' : 'Politics');
+      const all = [...new Set([...HIST_SERIES, ...Object.keys(NEW_SERIES)])].map((sr) => ({ ticker: sr, fee_type: 'quadratic', fee_multiplier: 1, category: catOf(sr), title: sr + ' (demo)' }));
+      return [200, { series: q.category ? all.filter((x) => x.category === q.category) : all }];
+    }
     if (method === 'GET' && (m = /^\/series\/([^/]+)$/.exec(p))) return [200, { series: { ticker: m[1], fee_type: 'quadratic', fee_multiplier: 1, category: 'Simulated', title: m[1] + ' (demo)' } }];
     if (method === 'GET' && (m = /^\/markets\/([^/]+)\/orderbook$/.exec(p))) {
       const f = findMarket(decodeURIComponent(m[1]));

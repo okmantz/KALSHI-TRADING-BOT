@@ -7,6 +7,7 @@ import { KalshiClient, normalizeMarket } from './kalshi.js';
 import { Signer } from './auth.js';
 import { Sources } from './sources.js';
 import { classify } from './classify.js';
+import { prioritySeries, hasPriorityMeta, PRIORITY_CATEGORIES, SEED_PRIORITY_SERIES } from './scanplan.js';
 import { predictWeather } from './models/weather.js';
 import { predictCrypto } from './models/crypto.js';
 import { predictRain } from './models/rain.js';
@@ -106,7 +107,7 @@ export class Engine {
     this.logs = [];
     this.handlers = new Map();
     this.mcache = new Map();
-    this.scan = { lastFull: 0, lastHot: 0, nMarkets: 0, nPred: 0, durMs: 0, errors: 0, busy: false, universe: {} };
+    this.scan = { lastFull: 0, lastHot: 0, nMarkets: 0, nPred: 0, durMs: 0, errors: 0, busy: false, universe: {}, priority: null };
     this.timers = [];
     this.recent = new Map();
     this.doneArbs = new Map();
@@ -272,8 +273,11 @@ export class Engine {
         this.logMsg('warn', `closing-window query failed (${e.message}); falling back to status=open`);
         raw = await this.client.openMarkets({ maxPages: this.s.scan.maxPages });
       }
-      let all = raw.map(normalizeMarket).filter((m) => (m.status === 'active' || m.status === 'open') && m.marketType !== 'scalar' && m.closeMs && m.closeMs > this.now() && m.closeMs < this.now() + H * 3600_000 && (m.bid !== null || m.ask !== null));
+      const inWindow = (m) => (m.status === 'active' || m.status === 'open') && m.marketType !== 'scalar' && m.closeMs && m.closeMs > this.now() && m.closeMs < this.now() + H * 3600_000 && (m.bid !== null || m.ask !== null);
+      let all = raw.map(normalizeMarket).filter(inWindow);
       await this.loadSeriesMeta(all);
+      // the general pages above fill up with sports props on a busy day: the series that have a real model are asked for by name
+      await this.addPriorityMarkets(all, inWindow);
       // Elections, politics, economics, culture, tech & science and world questions usually close weeks out: scan those too (liquid ones only)
       const LD = this.s.scan.longHorizonDays ?? 0;
       if (LD > H / 24) {
@@ -311,6 +315,54 @@ export class Engine {
       this.scan.busy = false;
       this.emit('update');
     }
+  }
+
+  /**
+   * Fetch every open market of the model-backed series (temperature, rain, snow, crypto, indices, league games) by series ticker and add the ones
+   * the general scan missed. Never throws and never blocks the scan: a series that fails is counted in `scan.priority` and skipped; a series that
+   * had no open markets is not asked again for 30 minutes. Mutates `all`.
+   */
+  async addPriorityMarkets(all, inWindow) {
+    const info = this.scan.priority = { series: 0, fetched: 0, added: 0, errors: 0, lastError: '', byFamily: {} };
+    if (this.s.scan.prioritySeries === false) return info;
+    try {
+      // Kalshi's full series list normally arrives with loadSeriesMeta; when it did not, ask for the four categories that matter
+      if (!hasPriorityMeta(this.seriesMeta) && !(this._prioMetaTry && this.now() - this._prioMetaTry < 10 * 60_000)) {
+        this._prioMetaTry = this.now();
+        await pMap(PRIORITY_CATEGORIES, async (cat) => {
+          try {
+            for (const x of await this.client.seriesList(cat)) {
+              if (!x?.ticker || this.seriesMeta.has(x.ticker)) continue;
+              this.seriesMeta.set(x.ticker, { feeType: x.fee_type || 'quadratic', multiplier: Number.isFinite(+x.fee_multiplier) ? +x.fee_multiplier : 1, category: x.category || cat, title: x.title, ts: this.now() });
+            }
+          } catch (e) { info.errors++; info.lastError = String(e.message || e).slice(0, 160); }
+        }, 2);
+      }
+      const names = prioritySeries(this.seriesMeta, { max: this.s.scan.priorityMax ?? 160, extra: hasPriorityMeta(this.seriesMeta) ? [] : SEED_PRIORITY_SERIES });
+      info.series = names.length;
+      const have = new Set(all.map((m) => m.ticker));
+      const empty = this._prioEmpty || (this._prioEmpty = new Map());
+      const fresh = [];
+      await pMap(names, async (sr) => {
+        const t = empty.get(sr);
+        if (t && this.now() - t < 30 * 60_000) return;
+        try {
+          const rows = (await this.client.openMarketsBySeries(sr, { maxPages: this.s.scan.priorityPages ?? 2 })).map(normalizeMarket).filter(inWindow);
+          info.fetched++;
+          if (!rows.length) { empty.set(sr, this.now()); return; }
+          empty.delete(sr);
+          for (const m of rows) if (!have.has(m.ticker)) { have.add(m.ticker); fresh.push(m); }
+        } catch (e) { info.errors++; info.lastError = `${sr}: ${String(e.message || e).slice(0, 140)}`; }
+      }, 4);
+      if (empty.size > 2000) empty.clear();
+      if (fresh.length) {
+        await this.loadSeriesMeta(fresh);
+        for (const m of fresh) { m.cls = classify(m, this.seriesMeta.get(m.series)); info.byFamily[m.cls.family] = (info.byFamily[m.cls.family] || 0) + 1; all.push(m); }
+      }
+      info.added = fresh.length;
+      if (info.errors && !info.fetched) this.logMsg('warn', `priority series fetch failed (${info.lastError}) — only the general scan is used`);
+    } catch (e) { info.errors++; info.lastError = String(e.message || e).slice(0, 160); this.logMsg('warn', `priority series fetch skipped: ${info.lastError}`); }
+    return info;
   }
 
   async scanHot() {

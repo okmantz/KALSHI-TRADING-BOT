@@ -93,7 +93,7 @@ export function learningView(A) {
         { k: 'seen', label: 'Seen', align: 'r' }, { k: 'priced', label: 'Priced', align: 'r' },
         { k: 'noForecast', label: 'No data', align: 'r' }, { k: 'errors', label: 'Errors', align: 'r' }, { k: 'ready', label: 'Ready', align: 'r' },
         { k: 'lastError', label: 'Last problem', r: (r) => (r.lastError ? h('small', { class: 'muted' }, r.lastError) : '—') },
-      ], rows.filter((r) => r.seen), { empty: 'Shown after the next full scan.' }), { sub: '"No data" = the strategy had no trustworthy source for that market, so it stays silent instead of guessing.' }),
+      ], rows.filter((r) => r.seen), { empty: 'Shown after the next full scan.' }), { sub: '"No data" = the strategy had no trustworthy source for that market, so it stays silent instead of guessing.' + (st.scan?.priority?.series ? ` Temperature, rain, snow, crypto, index and game series are fetched by name every scan: ${st.scan.priority.series} series asked for, ${st.scan.priority.added} markets the general sweep had missed${st.scan.priority.errors ? `, ${st.scan.priority.errors} request(s) failed (${st.scan.priority.lastError})` : ''}.` : '') }),
       totalLogged ? null : note('Nothing logged yet. Press Start on Home: the first full scan logs predictions, and Quick Learn fills the scorecards from settled history within a few minutes.'),
     );
   };

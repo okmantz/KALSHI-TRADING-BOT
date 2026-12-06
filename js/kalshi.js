@@ -133,8 +133,17 @@ export class KalshiClient {
   series(ticker) { return this.get(`/series/${encodeURIComponent(ticker)}`).then((r) => r.series); }
   event(ticker) { return this.get(`/events/${encodeURIComponent(ticker)}`); }
   historicalCutoff() { return this.get('/historical/cutoff'); }
-  /** every series Kalshi lists, with its category and fee schedule — one request (GET /series) */
-  seriesList() { return this.get('/series', {}).then((r) => r.series || []); }
+  /** every series Kalshi lists, with its category and fee schedule — one request (GET /series). `category` narrows it ("Climate and Weather", "Crypto", …) */
+  seriesList(category) { return this.get('/series', category ? { category } : {}).then((r) => r.series || []); }
+  /**
+   * Every OPEN market of ONE series (GET /markets?series_ticker=…&status=open). The general scan reads a fixed number of pages of whatever
+   * closes soon, and on a busy sports day those pages fill up with props and never reach the temperature / crypto / index series the bot's
+   * real models cover — so those series are asked for by name. (Only `status` is sent as a filter: Kalshi accepts the close-time filters only
+   * with some statuses, so the caller keeps the close-time window itself.)
+   */
+  openMarketsBySeries(series, { maxPages = 2 } = {}) {
+    return this.listAll('/markets', { series_ticker: series, status: 'open', limit: 1000 }, 'markets', { maxPages });
+  }
   /** a settled market that has been moved to the archive (older than Kalshi's historical cutoff) */
   historicalMarket(ticker) { return this.get(`/historical/markets/${encodeURIComponent(ticker)}`).then((r) => r.market || null); }
   /**

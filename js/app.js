@@ -23,7 +23,7 @@ import { isDesktopHost, desktopSyncUrl } from './desktop.js';
 import { linkAccountsToDesktop } from './desktoplink.js';
 import { installFixIt, pageError, bootError } from './fixui.js';
 
-const VERSION = '6.2.0';
+const VERSION = '6.3.0';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Bots', strategiesPage], ['research', 'chart', 'Learning', researchPage], ['settings', 'settings', 'Settings', settingsPage],

@@ -31,7 +31,10 @@ export function doctorCard(A, { compact = false } = {}) {
     !x.done && x.action ? btn(x.action === 'quicklearn' ? 'Learn now' : x.action === 'start' ? 'Start' : x.action === 'golive' ? 'Set up' : x.action === 'autotrade' ? 'Turn on' : 'Open', () => doctorAct(A, x.action), { kind: x.id === d.next?.id ? 'sm primary' : 'sm' }) : null)));
   const blockers = d.blockers.length ? h('div', { class: 'stack' }, d.blockers.slice(0, compact ? 2 : 5).map((b) => note(b.text, b.level === 'bad' ? 'bad' : b.level === 'warn' ? 'warn' : undefined))) : null;
   const reasons = !compact && d.topReasons.length ? h('p', { class: 'muted' }, 'Most common reasons markets are skipped: ' + d.topReasons.map(([r, n]) => `${r} (${n})`).join(' · ')) : null;
-  return card('What the bot is doing', h('div', { class: 'stack' }, h('div', { class: 'rowx' }, pill(d.stage, tone), h('b', null, d.headline)), compact && d.stage === 'trading' ? null : steps, blockers, reasons));
+  const near = !compact && d.closest?.length ? h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'Closest to a trade right now:'), ...d.closest.map((c) => h('div', { class: 'rowx wrap' },
+    pill(c.family, ''), h('span', null, `${String(c.side || '').toUpperCase()} ${c.title || c.ticker}${c.yesSub ? ' — ' + c.yesSub : ''} @ ${Math.round((c.price || 0) * 100)}¢`),
+    h('span', { class: 'sp' }), h('small', { class: 'muted' }, `edge ${(c.edge * 100).toFixed(1)}¢ · win ${(c.win * 100).toFixed(0)}%${c.reasons.length ? ' · ' + c.reasons.join(' · ') : ''}`)))) : null;
+  return card('What the bot is doing', h('div', { class: 'stack' }, h('div', { class: 'rowx' }, pill(d.stage, tone), h('b', null, d.headline)), compact && d.stage === 'trading' ? null : steps, blockers, reasons, near));
 }
 
 const JCOLS = (A) => [

@@ -4,6 +4,44 @@
 
 const hasRows = (e) => e.preds.filter((r) => r.result === 0 || r.result === 1).length;
 
+/**
+ * Why markets are skipped, in plain words. Reasons are grouped by KIND (the numbers inside a reason differ per market, so grouping on the
+ * raw text would give one group per market) and each group shows the real numbers: how many markets, and the closest one to passing.
+ * Pure — exported for tests.
+ * @returns {{kind:string,label:string,n:number}[]} most common first
+ */
+export function summarizeReasons(cands, s = {}) {
+  const need = (v, f) => (v === undefined || v === null ? '' : f(v));
+  const KINDS = [
+    { kind: 'edge', test: /^edge /, label: (g) => `Edge after fees below the ${need(s.edge?.minEdge, (v) => (v * 100).toFixed(0) + '¢')} minimum${g.best != null ? ` (closest: ${(g.best * 100).toFixed(1)}¢)` : ''}`, val: (r) => parseFloat(/^edge (-?[\d.]+)/.exec(r)?.[1]) / 100 },
+    { kind: 'win', test: /^win chance /, label: (g) => `Win chance below the ${need(s.edge?.minWinProb, (v) => (v * 100).toFixed(0) + '%')} minimum${g.best != null ? ` (closest: ${(g.best * 100).toFixed(0)}%)` : ''}`, val: (r) => parseFloat(/^win chance (-?[\d.]+)/.exec(r)?.[1]) / 100 },
+    { kind: 'thin', test: /^thin book/, label: () => `Order book too thin (under ${s.scan?.minAskSize ?? 5} contracts at the price)` },
+    { kind: 'spread', test: /^spread /, label: () => `Bid-ask spread wider than ${need(s.scan?.maxSpread, (v) => (v * 100).toFixed(0) + '¢')}` },
+    { kind: 'research', test: /research only|^no executable price/, label: () => 'Research-only market (no tradeable opinion yet)' },
+    { kind: 'unproven', test: /has not beaten the market|stood down/, label: () => 'Strategy stood down or has not beaten the market yet' },
+  ];
+  const groups = new Map();
+  for (const c of cands) {
+    if (c.status === 'ready') continue;
+    for (const r of c.reasons || []) {
+      const txt = String(r);
+      const k = KINDS.find((x) => x.test.test(txt));
+      const key = k ? k.kind : txt.replace(/-?[\d.]+/g, '#');
+      const g = groups.get(key) || { kind: key, n: 0, best: null, example: txt, def: k || null };
+      g.n++;
+      if (k?.val) { const v = k.val(txt); if (Number.isFinite(v) && (g.best === null || v > g.best)) g.best = v; }
+      groups.set(key, g);
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.n - a.n).map((g) => ({ kind: g.kind, n: g.n, label: g.def ? g.def.label(g) : g.example }));
+}
+
+/** the candidates nearest to a trade: highest conservative edge first, with what still stands in the way. Pure — exported for tests. */
+export function closestToTrading(cands, limit = 5) {
+  return [...(cands || [])].filter((c) => c.status !== 'ready' && Number.isFinite(c.evCons)).sort((a, b) => b.evCons - a.evCons).slice(0, limit)
+    .map((c) => ({ ticker: c.ticker, title: c.title, yesSub: c.yesSub, family: c.family, side: c.side, price: c.price, edge: c.evCons, win: c.pSide, reasons: (c.reasons || []).slice(0, 3) }));
+}
+
 /** @returns {{stage:string, headline:string, steps:{id:string,label:string,done:boolean,action?:string,note?:string}[], blockers:{level:'bad'|'warn'|'info',text:string,action?:string}[], topReasons:[string,number][], lastRefused:any, trades:{total:number,open:number,live:number,exploration:number}}} */
 export function diagnose(e) {
   const s = e.s, st = e.getState(), q = st.quick || {}, last = q.last || null;
@@ -43,9 +81,8 @@ export function diagnose(e) {
   if (e.running && scanned && !cands.length) add('warn', 'The scan found no market the models could price. Check the "Where markets drop out" table on the Learning tab.', 'learning');
   if (e.running && scanned && cands.length && !ready && !explore && s.autoTrade) add('info', 'No market clears the edge bar right now. That is normal — the bot waits for real mispricings instead of guessing.', null);
 
-  const tally = {};
-  for (const c of cands) if (c.status !== 'ready') for (const r of c.reasons || []) { const k = String(r).replace(/[\d.]+/g, '#'); tally[k] = (tally[k] || 0) + 1; }
-  const topReasons = Object.entries(tally).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const topReasons = summarizeReasons(cands, s).slice(0, 4).map((x) => [x.label, x.n]);
+  const closest = closestToTrading(cands, 5);
   const lastRefused = [...journal].reverse().find((j) => j.outcome === 'refused') || null;
   if (lastRefused && (!filled.length || lastRefused.ts > filled[filled.length - 1].ts)) add('warn', `The last order was refused: ${lastRefused.reason || 'no reason given'}.`, 'journal');
 
@@ -59,7 +96,7 @@ export function diagnose(e) {
     : `Ready — ${ready} signal${ready === 1 ? '' : 's'} clear the bar${explore ? `, ${explore} small exploration bet${explore === 1 ? '' : 's'} possible` : ''}. ${gatesPassed ? `${gatesPassed} strateg${gatesPassed === 1 ? 'y has' : 'ies have'} earned full size.` : 'Strategies prove themselves with small bets first.'}`;
 
   return {
-    stage, headline, steps, blockers, topReasons, lastRefused, next: firstOpen || null,
+    stage, headline, steps, blockers, topReasons, closest, lastRefused, next: firstOpen || null,
     trades: { total: placed, open: e.ledger.positions.size, live: journal.filter((j) => j.mode === 'live' && j.outcome === 'filled').length, exploration: journal.filter((j) => j.kind === 'exploration' && j.outcome === 'filled').length },
   };
 }

@@ -63,7 +63,8 @@ export async function getCandles(client, m, startTs, endTs, diag = null, period 
   try { live = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period }); } catch (e) { diag?.note?.('candles', e); }
   if (live.length && usable(live)) return live;
   let hist = [];
-  try { hist = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period, historical: true }); } catch (e) { diag?.note?.('candles-archive', e); }
+  // a 404 from the archive just means "this market has not been moved to the archive yet" (every recently settled market) — not a failure worth reporting
+  try { hist = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period, historical: true }); } catch (e) { if (e?.status !== 404) diag?.note?.('candles-archive', e); }
   return hist.length ? hist : live;
 }
 

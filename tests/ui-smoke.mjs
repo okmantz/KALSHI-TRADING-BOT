@@ -115,8 +115,13 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   await page.waitForSelector('.auth');
   await page.fill('.authform input[type=email]', 'owen@example.com');
   await page.fill('.authform input[type=password]', 'wrong-password!1');
-  await page.click('.authform button[type=submit]');
-  await page.waitForFunction(() => /incorrect/.test([...document.querySelectorAll('.autherr')].map((e) => e.textContent).join(' ')), null, { timeout: 45000 });
+  // The sign-in form is built right after the page reloads; a click that lands before its handler is attached does nothing (this made the test fail
+  // about one run in three on a busy machine, with or without any change to the app). So: click, and if no answer arrives, click again.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await page.click('.authform button[type=submit]');
+    try { await page.waitForFunction(() => /incorrect/.test([...document.querySelectorAll('.autherr')].map((e) => e.textContent).join(' ')), null, { timeout: attempt === 3 ? 45000 : 12000 }); break; }
+    catch (e) { if (attempt === 3) { console.log('  state:', await page.evaluate(() => JSON.stringify({ btn: document.querySelector('.authform button[type=submit]')?.outerHTML, err: document.querySelector('.autherr')?.textContent, url: location.href }))); throw e; } }
+  }
   check(true, 'wrong password is rejected');
   await page.fill('.authform input[type=password]', 'Corr3ct-horse-battery!');
   await page.click('.authform button[type=submit]');
