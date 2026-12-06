@@ -1,7 +1,7 @@
 // sw.js — makes the site installable ("Add to Home screen" / "Install app") and lets it open without a connection.
 // Network-first for the app's own files, so a new version on GitHub Pages is picked up on the next open; the cached copy
 // is used only when the network is unavailable. Requests to Kalshi and data feeds (other origins) are never touched.
-const CACHE = 'kqe-shell-v6.1.0';
+const CACHE = 'kqe-shell-v6.2.0';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './css/style.css', './css/theme.css', './css/luxe.css', './css/app.css', './js/app.js', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

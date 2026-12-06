@@ -58,12 +58,12 @@ const usable = (c) => !!snapshotAt(c, Infinity, { maxStaleSec: Infinity });
  * Candles for one settled market. Live candles first, then the archive (markets that settled before Kalshi's historical cutoff are only
  * there). Keeps whichever answers with something usable; never throws.
  */
-export async function getCandles(client, m, startTs, endTs, diag = null) {
+export async function getCandles(client, m, startTs, endTs, diag = null, period = 60) {
   let live = [];
-  try { live = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period: 60 }); } catch (e) { diag?.note?.('candles', e); }
+  try { live = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period }); } catch (e) { diag?.note?.('candles', e); }
   if (live.length && usable(live)) return live;
   let hist = [];
-  try { hist = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period: 60, historical: true }); } catch (e) { diag?.note?.('candles-archive', e); }
+  try { hist = await client.candlesticks({ series: m.series, ticker: m.ticker, startTs, endTs, period, historical: true }); } catch (e) { diag?.note?.('candles-archive', e); }
   return hist.length ? hist : live;
 }
 

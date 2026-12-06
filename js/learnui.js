@@ -4,6 +4,8 @@ import { h, card, kpi, pill, btn, note, table, toast } from './ui.js';
 import { isNum } from './util.js';
 import { FAMILIES, FAMILY_LABEL } from './analytics.js';
 import { doctorCard } from './doctorui.js';
+import { autopilotCard } from './autopilot.js';
+import { tableInsights } from './models/calibration.js';
 
 const when = (ts) => (ts ? new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
 
@@ -44,8 +46,32 @@ export function learningView(A) {
       cal ? h('p', { class: 'muted' }, cal.events ? `Kalshi-only price model: trained on ${cal.trainedOn}, scored out-of-sample on ${cal.scoredOutOfSample} (${cal.events} events). ${cal.beatsMarket ? 'It beats the raw market price.' : 'It does not beat the raw market price yet, so it will not be used for real bets until it does.'}` : 'Kalshi-only price model: not enough settled markets to score yet.') : null,
       ...(last.problems || []).map((p) => note(`${p.text}${p.count > 1 ? ` (×${p.count})` : ''}${p.sample ? ' — ' + p.sample : ''}`, 'warn'))) : null;
 
+    const ins = tableInsights(e.priceTable, { minN: 30, limit: 10 });
+    const ex = e.exploreStats(), arms = Object.entries(ex.byArm).map(([k, v]) => ({ k, ...v, roi: v.cost ? v.pnl / v.cost : NaN })).sort((a, b) => b.pnl - a.pnl).slice(0, 12);
+    const learnedCard = card('What it has learned about Kalshi prices', h('div', { class: 'stack' },
+      h('p', { class: 'muted' }, e.priceTable?.n ? `Trained on ${e.priceTable.n} settled markets (${e.priceTable.val?.ok ? 'it beats the raw market price out of sample, so it may place real bets' : 'not yet proven out of sample, so it only places tiny starter bets'}). Each row says how often YES really happened compared with the price. A positive gap means the market under-priced it.` : 'Nothing yet — Quick Learn builds this from recently settled markets.'),
+      table('insights', [
+        { k: 'scope', label: 'Where', r: (r) => h('b', null, r.scope) }, { k: 'band', label: 'Price' },
+        { k: 'n', label: 'Markets', align: 'r' },
+        { k: 'price', label: 'Priced at', align: 'r', r: (r) => Math.round(r.price * 100) + '%', v: (r) => r.price },
+        { k: 'win', label: 'Really happened', align: 'r', r: (r) => Math.round(r.win * 100) + '%', v: (r) => r.win },
+        { k: 'shift', label: 'Gap', align: 'r', r: (r) => h('b', { class: r.shift >= 0 ? 'pos' : 'neg' }, (r.shift >= 0 ? '+' : '') + (r.shift * 100).toFixed(1) + '¢'), v: (r) => r.shift },
+        { k: 'z', label: 'Confidence', align: 'r', r: (r) => (Math.abs(r.z) >= 3 ? 'strong' : Math.abs(r.z) >= 2 ? 'likely' : 'weak'), v: (r) => Math.abs(r.z) },
+      ], ins, { empty: 'Appears after the first Quick Learn.' })), { sub: 'Updated by every Quick Learn and by every market the bot priced that then settles.' });
+    const armsCard = card('Which bets are earning (small exploration bets)', h('div', { class: 'stack' },
+      h('p', { class: 'muted' }, 'The bot places tiny bets in many narrow groups (strategy · category · side), keeps the ones that earn money and bets a little more on them, and drops the ones that lose. This is how it gets better with use.'),
+      table('arms', [
+        { k: 'k', label: 'Group', r: (r) => h('b', null, r.k.split('|').filter(Boolean).join(' · ')) },
+        { k: 'n', label: 'Finished', align: 'r' },
+        { k: 'cost', label: 'Risked', align: 'r', r: (r) => '$' + r.cost.toFixed(2), v: (r) => r.cost },
+        { k: 'pnl', label: 'Profit / loss', align: 'r', r: (r) => h('b', { class: r.pnl >= 0 ? 'pos' : 'neg' }, (r.pnl >= 0 ? '+$' : '−$') + Math.abs(r.pnl).toFixed(2)), v: (r) => r.pnl },
+        { k: 'roi', label: 'Return', align: 'r', r: (r) => (isNum(r.roi) ? (r.roi * 100).toFixed(0) + '%' : '—'), v: (r) => r.roi },
+        { k: 'st', label: 'Status', r: (r) => (r.n < 8 ? pill('testing', '') : r.roi < -0.25 ? pill('dropped', 'neg') : r.roi > 0.03 ? pill('growing', 'pos') : pill('holding', 'warn')) },
+      ], arms, { empty: 'No finished exploration bets yet. They start once the bot finds markets that look mispriced after fees.' })));
     root.replaceChildren(
+      autopilotCard(A, { compact: true }),
       doctorCard(A),
+      learnedCard, armsCard,
       card('Is the bot learning?', h('div', { class: 'stack' },
         h('p', { class: 'muted' }, 'Every price the bot computes is logged as a prediction. When the market settles, the prediction is scored against what the market itself said at that moment. A strategy earns full-size real bets only after enough settled questions show it beats the market price. Quick Learn speeds this up by replaying the models on Kalshi\'s recently settled markets, using only data that existed before each market closed.'),
         h('div', { class: 'kpis' },

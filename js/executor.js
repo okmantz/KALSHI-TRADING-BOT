@@ -64,7 +64,7 @@ export class Executor {
     try { this.onJournal?.(e); } catch { /* best effort */ }
   }
 
-  async _submit(cand, { manual = false, gatePass = true, probation = false, explore = false } = {}) {
+  async _submit(cand, { manual = false, gatePass = true, probation = false, explore = false, minEv = null, capUsd = null } = {}) {
     const s = this.getSettings();
     const live = s.mode === 'live';
     const snap = this.snapshot();
@@ -93,13 +93,14 @@ export class Executor {
     const role = style === 'maker' ? 'maker' : 'taker';
     const feeMeta = this.getFeeMeta(cand.series);
     let fee = feeDollars({ price: avg, count, role, ...feeMeta });
-    const evNow = cand.lcb - (avg + fee / count);
-    const bar = explore ? (s.edge.exploreMinEdge ?? 0.015) : s.edge.minEdge;
-    if (evNow < bar * 0.75) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow });
-    const capUsd = explore ? (s.edge.exploreUsd ?? 1.5) : (s.risk.probationMaxUsd ?? 2);
-    if ((live && probation || explore) && count * avg + fee > capUsd + 1e-9) {
-      count = Math.floor(capUsd / (avg + fee / count));
-      if (!(count > 0)) return this._fail(`${explore ? 'exploration' : 'learning'}-bet cap $${capUsd} is below one contract`);
+    // exploration bets are judged with the looser probe margin they were chosen with (cand.lcbProbe); everything else with the full one
+    const evNow = (explore && Number.isFinite(cand.lcbProbe) ? cand.lcbProbe : cand.lcb) - (avg + fee / count);
+    if (explore && minEv !== null) { if (evNow < minEv - 0.005) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow }); }
+    else { const bar = explore ? (s.edge.exploreMinEdge ?? 0.01) : s.edge.minEdge; if (evNow < bar * 0.75) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow }); }
+    const cap = explore ? (capUsd ?? s.edge.exploreUsd ?? 1.5) : (s.risk.probationMaxUsd ?? 2);
+    if ((live && probation || explore) && count * avg + fee > cap + 1e-9) {
+      count = Math.floor(cap / (avg + fee / count));
+      if (!(count > 0)) return this._fail(`${explore ? 'exploration' : 'learning'}-bet cap $${cap} is below one contract`);
       fee = feeDollars({ price: avg, count, role, ...feeMeta });
     }
     const notional = count * avg + fee;

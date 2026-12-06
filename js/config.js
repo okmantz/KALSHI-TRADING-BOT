@@ -2,7 +2,7 @@
 // Everything that can change risk lives here so the UI, engine, CLI and tests all share it.
 
 /** bump when a default changes in a way saved settings must follow (see migrateSettings) */
-export const SETTINGS_VERSION = 3;
+export const SETTINGS_VERSION = 4;
 
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
@@ -50,7 +50,12 @@ export const DEFAULTS = {
     // Exploration: a bet that clears every rule EXCEPT the full edge bar, but still has a positive conservative edge after fees (≥ exploreMinEdge), may be
     // placed as a tiny bet (≤ exploreUsd) so the bot gathers real fills and settled results fast instead of waiting for a perfect setup. Hard budget:
     // exploreMaxOpen at a time and exploreDailyUsd a day; a strategy whose exploration bets lose clearly is dropped from exploring (see Engine.exploreBets).
-    explore: true, exploreMinEdge: 0.015, exploreUsd: 1.5, exploreMaxOpen: 6, exploreDailyUsd: 8,
+    explore: true, exploreMinEdge: 0.01, exploreUsd: 1.5, exploreMaxOpen: 8, exploreDailyUsd: 10,
+    // Probe z: exploration bets are judged with a LOOSER confidence margin than full-size bets (0.5 standard errors instead of zConf), because
+    // they are tiny and exist to find out. Starter bets: until the bot has this many SETTLED trades of its own, it may place a few tiny bets whose
+    // estimated edge after fees is no worse than starterMinEdge (a cent or so of expected cost each) so that real results start arriving within
+    // hours instead of never. They stop by themselves once the record exists. starterBets: 0 switches them off.
+    probeZ: 0.5, probeMinTable: 150, starterBets: 30, starterMinEdge: -0.01,
   },
 
   // Realised-edge feedback (see js/realism.js). The bot compares what its settled trades actually earned with what the model
@@ -76,7 +81,7 @@ export const DEFAULTS = {
     minResolved: 15, // below this the starting trust is used as-is
     // Quick Learn: on start (then every few hours) replay the models over Kalshi's own recently settled markets, so the scorecards fill in
     // minutes instead of weeks. Uses real settled results + real pre-close prices + archived forecasts / price history (see quicklearn.js).
-    quickLearn: true, quickDays: 21, quickEveryHours: 2,
+    quickLearn: true, quickDays: 21, quickEveryHours: 2, lightEveryMin: 20, // a light top-up (the last two days, markets not yet known) runs between the full replays
     // Auto-tune: re-pick the minimum edge and the confidence margin from settled results — only when the held-out half agrees.
     autoTune: true,
   },
@@ -266,6 +271,11 @@ export function migrateSettings(s, fromVersion) {
   if (v < 2) s.exec.recycle = false;
   if (v < 3) { // v3 (bot v6.1): Quick Learn re-runs every 2 h (was 6) and small exploration bets exist; saved settings follow the new defaults
     if (s.learn && s.learn.quickEveryHours === 6) s.learn.quickEveryHours = 2;
+  }
+  if (v < 4) { // v4 (bot v6.2): exploration judged with a looser margin; starter bets exist; the budget grew a little
+    if (s.edge && s.edge.exploreMinEdge === 0.015) s.edge.exploreMinEdge = 0.01;
+    if (s.edge && s.edge.exploreMaxOpen === 6) s.edge.exploreMaxOpen = 8;
+    if (s.edge && s.edge.exploreDailyUsd === 8) s.edge.exploreDailyUsd = 10;
   }
   s.version = SETTINGS_VERSION;
   return s;

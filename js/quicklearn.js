@@ -31,6 +31,25 @@ import { pMap, mean, std, num, isNum, clamp } from './util.js';
 
 const DAY = 86_400_000, HOUR = 3_600_000;
 export const QL_HORIZONS = [2, 6, 24];
+const H_CANDIDATES = [24, 6, 2, 1, 0.5, 0.25];
+
+/**
+ * Hours-before-close at which to read one settled market's price. Kalshi's newest settled markets are dominated by short-lived ones (esports and
+ * in-game sports markets, 15-minute and hourly crypto, same-day ranges) that opened less than an hour before they closed — a fixed 2 h / 6 h / 24 h
+ * schedule finds nothing for them, which is exactly how a Quick Learn can run, show a progress bar, and score zero markets. So the schedule follows
+ * the market's own lifetime: only moments at which the market already existed, at most three, spread from early to late. Pure — exported for tests.
+ */
+export function pickHorizons(m) {
+  const life = Number.isFinite(m.openMs) && Number.isFinite(m.closeMs) && m.closeMs > m.openMs ? (m.closeMs - m.openMs) / HOUR : Infinity;
+  if (life >= 28) return QL_HORIZONS.slice();
+  const valid = H_CANDIDATES.filter((h) => h <= life * 0.85).sort((a, b) => b - a);
+  if (!valid.length) return [Math.max(0.05, +(life * 0.5).toFixed(3))];
+  const spread = (a) => (a.length <= 3 ? a : [a[0], a[Math.floor((a.length - 1) / 2)], a[a.length - 1]]);
+  const long = valid.filter((h) => h >= 1); // day-ahead style markets (weather, daily ranges): keep the hour-scale moments, a price 15 minutes out says little
+  return spread(long.length >= 2 ? long : valid);
+}
+/** candle size for a market: one-minute candles for anything that lived under 7 hours (hourly candles would hold one or two bars), hourly otherwise */
+export const candlePeriod = (m) => (Number.isFinite(m.openMs) && Number.isFinite(m.closeMs) && m.closeMs - m.openMs < 7 * HOUR ? 1 : 60);
 
 /** which series to learn from: everything the live scan sees, a few per category (biggest first), model families first */
 export function pickSeries(markets, { maxSeries = 28, perCategory = 4 } = {}) {
@@ -183,7 +202,7 @@ function interleave(groups, cap) {
  * from the most active series, and — whatever the outside weather / crypto archives do — fills the "market calibration" scorecard from
  * Kalshi's own prices and results alone.
  */
-export async function quickLearn(eng, { days, maxSeries = 28, maxMarkets = 420, onProgress } = {}) {
+export async function quickLearn(eng, { days, maxSeries = 28, maxMarkets = 520, onProgress } = {}) {
   const s = eng.s, t0 = eng.now();
   const D = days ?? s.learn?.quickDays ?? 21;
   const since = t0 - D * DAY;
@@ -220,7 +239,7 @@ export async function quickLearn(eng, { days, maxSeries = 28, maxMarkets = 420, 
     try {
       let list = bySeries.get(S.series) || [];
       if (list.length < 18 || modelled(S.family)) { const more = await fetchSettledDiag(eng.client, S.series, { sinceTs: Math.floor(since / 1000), maxPages: 3, diag }); const seen = new Set(list.map((x) => x.ticker)); list = [...list, ...more.filter((x) => !seen.has(x.ticker))]; }
-      const pick = pickSettled(list, { since, ...(S.family === 'crypto' ? { maxEvents: 30, perEvent: 3 } : modelled(S.family) ? { maxEvents: 18, perEvent: 3 } : { maxEvents: 10, perEvent: 3 }) });
+      const pick = pickSettled(list, { since, ...(S.family === 'crypto' ? { maxEvents: 30, perEvent: 3 } : modelled(S.family) ? { maxEvents: 18, perEvent: 3 } : { maxEvents: 24, perEvent: 2 }) });
       if (pick.length) groups.push(pick);
     } catch (e) { summary.errors.push(`${S.series}: ${e.message || e}`); }
     done++; step(`Reading settled markets · ${S.series}`);
@@ -234,21 +253,30 @@ export async function quickLearn(eng, { days, maxSeries = 28, maxMarkets = 420, 
   stage('toRead', work.length);
   stage('alreadyKnown', groups.reduce((a, g) => a + g.length, 0) - work.length);
 
-  // ---- 3. the market's price some hours before it closed (candles; trades as a last resort)
+  // ---- 3. the market's price some time before it closed (candles; trades as a last resort). The moments follow each market's own lifetime (pickHorizons).
   total = work.length; done = 0;
   const rows = [], snaps = [];
-  let tradeBudget = 120;
-  const q = { quote: 0, approx: 0, viaTrades: 0, none: 0 };
+  let tradeBudget = 250;
+  const q = { quote: 0, approx: 0, viaTrades: 0, none: 0, shortLived: 0 };
   await pMap(work, async (m) => {
     const closeTs = Math.floor(m.closeMs / 1000);
-    const candles = await getCandles(eng.client, m, closeTs - (Math.max(...QL_HORIZONS) + 36) * 3600, closeTs, diag);
+    const hs = pickHorizons(m);
+    const period = candlePeriod(m);
+    if (period === 1) q.shortLived++;
+    const lifeS = Number.isFinite(m.openMs) ? Math.max(0, closeTs - Math.floor(m.openMs / 1000)) : Infinity;
+    const startTs = period === 1 ? Math.max(closeTs - Math.ceil(Math.max(...hs) * 3600) - 1800, closeTs - lifeS - 120) : closeTs - (Math.max(...hs) + 36) * 3600;
+    // circuit breaker: if Kalshi keeps failing on price histories and nothing has been read yet, stop hammering it (the trade-price fallback below still runs)
+    const failed = (diag.m.get('candles')?.count || 0) + (diag.m.get('candles-archive')?.count || 0);
+    const candles = failed >= 24 && q.quote + q.approx === 0 ? [] : await getCandles(eng.client, m, startTs, closeTs, diag, period);
     const cls = classify(m, eng.seriesMeta.get(m.series));
     let trades = null;
-    for (const h of QL_HORIZONS) {
-      let snap = snapshotAt(candles, closeTs - h * 3600);
+    for (const h of hs) {
+      const at = closeTs - Math.round(h * 3600);
+      const stale = Math.min(36 * 3600, Math.max(600, h * 3600 * 0.6));
+      let snap = snapshotAt(candles, at, { maxStaleSec: stale });
       if (!snap && tradeBudget > 0) {
         tradeBudget--;
-        try { trades = trades || await eng.client.trades({ ticker: m.ticker, maxTs: closeTs, limit: 100 }); snap = tradeSnapshot(trades, closeTs - h * 3600); if (snap) q.viaTrades++; } catch (e) { diag.note('trades', e); }
+        try { trades = trades || await eng.client.trades({ ticker: m.ticker, minTs: Math.max(0, startTs - 600), maxTs: closeTs, limit: 1000 }); snap = tradeSnapshot(trades, at); if (snap) q.viaTrades++; } catch (e) { diag.note('trades', e); }
       }
       if (!snap) { q.none++; continue; }
       if (snap.approx) q.approx++; else q.quote++;
@@ -305,8 +333,8 @@ export async function quickLearn(eng, { days, maxSeries = 28, maxMarkets = 420, 
   step('Training the market-calibration model…');
   try {
     const stored = (await eng.store.all('hist')).filter((r) => r && r.bid > 0 && r.ask > 0 && (r.result === 0 || r.result === 1) && r.closeTs);
-    const seen = new Set(snaps.map((x) => `${x.m.ticker}|${x.h}`));
-    const old = stored.filter((r) => !seen.has(`${r.ticker}|${r.h}`)).map((r) => ({ m: { ticker: r.ticker, event: r.event, series: r.series, closeMs: r.closeTs * 1000 }, cls: { category: r.category }, h: r.h, snapMs: r.closeTs * 1000 - r.h * 3600_000, bid: r.bid, ask: r.ask, result: r.result, approx: !!r.approx }));
+    const seen = new Set(snaps.map((x) => `${x.m.ticker}|${x.h}`)), seenT = new Set(snaps.map((x) => x.m.ticker));
+    const old = stored.filter((r) => !seen.has(`${r.ticker}|${r.h}`) && !(r.live && seenT.has(r.ticker))).map((r) => ({ m: { ticker: r.ticker, event: r.event, series: r.series, closeMs: r.closeTs * 1000 }, cls: { category: r.category }, h: r.h, snapMs: r.closeTs * 1000 - r.h * 3600_000, bid: r.bid, ask: r.ask, result: r.result, approx: !!r.approx }));
     const all = [...old, ...snaps];
     const { rows: oos, table } = baselineWalkForward(all);
     for (const r of oos) pushRow(r.sn, 'calibration', r.sn.cls.category, { pRaw: r.r.p, se: r.r.se, features: { kind: 'table', n: r.r.n, shift: +r.r.shift.toFixed(4) } });
@@ -318,6 +346,7 @@ export async function quickLearn(eng, { days, maxSeries = 28, maxMarkets = 420, 
   for (const r of add) summary.backfill[r.family] = (summary.backfill[r.family] || 0) + 1;
   const fresh = eng.addBackfill(add);
   stage('rowsAdded', fresh);
+  if (eng.priceTable) { eng.refreshTableVal(); await eng.setPriceTable(eng.priceTable).catch(() => {}); } // judge the table on everything scored so far, live rows included
 
   // ---- 6. market-only evidence → price-pattern rules (must survive walk-forward)
   try {

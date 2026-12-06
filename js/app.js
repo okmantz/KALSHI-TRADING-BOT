@@ -23,7 +23,7 @@ import { isDesktopHost, desktopSyncUrl } from './desktop.js';
 import { linkAccountsToDesktop } from './desktoplink.js';
 import { installFixIt, pageError, bootError } from './fixui.js';
 
-const VERSION = '6.0.0';
+const VERSION = '6.2.0';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Bots', strategiesPage], ['research', 'chart', 'Learning', researchPage], ['settings', 'settings', 'Settings', settingsPage],
@@ -90,6 +90,15 @@ async function boot() {
     coachDo: (g) => coachDo(g),
     start: () => { A.engine.start(); lsSet(A.mode === 'demo' ? kAutoDemo : kAuto, '1'); renderTop(); route(); },
     stop: () => { A.engine.stop(); lsSet(A.mode === 'demo' ? kAutoDemo : kAuto, ''); renderTop(); route(); },
+    // one tap: (connect if live) → start the bot → auto-trade on → learn from settled markets right now. The Autopilot card shows each stage.
+    autopilot: async () => {
+      const e = A.engine, es = e.s;
+      if (A.mode === 'live' && !es.liveArmed) return openGoLive(A);
+      es.autoTrade = true; A.save();
+      if (!e.running) A.start(); else { renderTop(); route(); }
+      toast('Started: scanning, then learning from recently settled markets, then small bets.', 'good');
+      e.runQuickLearn({ force: true }).catch(() => {});
+    },
     setMode: async (m, quiet = false) => {
       if (m === A.mode && A.engine) return;
       A.engine.stop();

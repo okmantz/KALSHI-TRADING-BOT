@@ -4,7 +4,8 @@ import { phoneHomeCard } from './desktopui.js';
 import { fmtUsd, fmtPct, fmtDur, isNum } from './util.js';
 import { PRESETS, applyPreset, detectPreset } from './config.js';
 import { explain } from './explain.js';
-import { flattenTrade, tradeSummary } from './trades.js';
+import { flattenTrade, tradeSummary, tradeBreakdown } from './trades.js';
+import { autopilotCard } from './autopilot.js';
 import { coachSteps } from './coach.js';
 import { execution } from './views1.js';
 import { sourceList } from './datapages.js';
@@ -59,7 +60,7 @@ export function openTrade(A, r) {
   const w = r.why || {};
   const res = r.status === 'won' ? pill('Won', 'pos') : r.status === 'lost' ? pill('Lost', 'neg') : r.status === 'open' ? pill('Open', 'acc') : pill('Pending');
   modal(r.title || r.ticker, h('div', { class: 'stack' },
-    h('div', { class: 'rowx wrap' }, famPill(r.family), res, pill(r.how), pill(r.mode === 'live' ? 'Real money' : 'Simulated', r.mode === 'live' ? 'warn' : ''), r.tag === 'learning' ? pill('Learning bet', 'vio') : r.tag === 'manual' ? pill('Placed by you') : null),
+    h('div', { class: 'rowx wrap' }, famPill(r.family), res, pill(r.how), pill(r.mode === 'live' ? 'Real money' : 'Simulated', r.mode === 'live' ? 'warn' : ''), r.tag === 'explore' ? pill('Small exploration bet', 'vio') : r.tag === 'learning' ? pill('Learning bet', 'vio') : r.tag === 'manual' ? pill('Placed by you') : null),
     h('div', { class: 'kv' },
       h('span', null, 'Bet'), h('b', null, `${String(r.side).toUpperCase()} · ${r.qty} contracts @ ${c1(r.entry)}`),
       h('span', null, 'Bet size (cost incl. fees)'), h('b', null, fmtUsd(r.cost)),
@@ -79,7 +80,7 @@ export function openTrade(A, r) {
 function tradeCard(A, r) {
   const amt = isNum(r.pnl) ? h('span', { class: 'amt ' + cls(r.pnl) }, money(r.pnl)) : h('span', { class: 'amt ' + cls(r.unrealFair ?? r.unrealBid) }, isNum(r.unrealFair ?? r.unrealBid) ? money(r.unrealFair ?? r.unrealBid) : '…');
   return h('button', { class: 'tradecard', type: 'button', onClick: () => openTrade(A, r) },
-    h('div', null, h('div', { class: 'ttl' }, r.title || r.ticker), h('div', { class: 'sub' }, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)} · ${fmtUsd(r.cost)} · ${r.status === 'open' ? 'open' : r.status}${r.result ? ` (${String(r.result).toUpperCase()})` : ''}${r.tag === 'learning' ? ' · learning bet' : ''}`)), amt);
+    h('div', null, h('div', { class: 'ttl' }, r.title || r.ticker), h('div', { class: 'sub' }, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)} · ${fmtUsd(r.cost)} · ${r.status === 'open' ? 'open' : r.status}${r.result ? ` (${String(r.result).toUpperCase()})` : ''}${r.tag === 'explore' ? ' · exploration bet' : r.tag === 'learning' ? ' · learning bet' : ''}`)), amt);
 }
 
 // ------------------------------------------------------------------ Home
@@ -113,6 +114,7 @@ export function homePage(A) {
     const recent = rows.slice(0, 6);
     root.replaceChildren(
       h('div', { class: 'homeseg' }, segmented([['demo', 'Demo', 'flask'], ['paper', 'Paper', 'markets'], ['live', 'Live', 'bolt']], A.mode, (m) => A.setMode(m), { full: true })),
+      autopilotCard(A),
       watchCard(A),
       phoneHomeCard(A),
       !demo && (s.mode === 'live' || A.account) ? (s.mode === 'live' || A.real.signer ? readinessCard(A) : h('button', { type: 'button', class: 'golivecta', onClick: () => openGoLive(A) }, h('span', { class: 'ic' }, icon('bolt', 20)), h('span', null, h('b', null, 'Trade real money'), h('small', null, 'Connect Kalshi and go live — guided, about 2 minutes')), icon('arrow', 18))) : null,
@@ -160,6 +162,14 @@ export function marketsPage(A) {
 }
 
 // ------------------------------------------------------------------ Trades
+function breakdownCard(b) {
+  if (!b.byKind.length) return null;
+  const cols = (first) => [{ k: 'label', label: first, r: (x) => h('b', null, (FAM[x.key] || [0, 0, x.label])[2] || x.label) }, { k: 'n', label: 'Finished', align: 'r' }, { k: 'winRate', label: 'Win rate', align: 'r', v: (x) => x.winRate, r: (x) => pc(x.winRate) }, { k: 'cost', label: 'Risked', align: 'r', v: (x) => x.cost, r: (x) => fmtUsd(x.cost) }, { k: 'pnl', label: 'Profit / loss', align: 'r', v: (x) => x.pnl, r: (x) => h('b', { class: cls(x.pnl) }, money(x.pnl)) }, { k: 'roi', label: 'Return', align: 'r', v: (x) => x.roi, r: (x) => fmtPct(x.roi, 1) }];
+  return card('Where the profit and loss comes from', h('div', { class: 'stack' },
+    table('bk-kind', cols('Kind of bet').map((c, i) => (i === 0 ? { ...c, r: (x) => h('b', null, x.label) } : c)), b.byKind, { empty: '' }),
+    table('bk-fam', cols('Strategy'), b.byFamily, { empty: '' }),
+    table('bk-cat', cols('Category').map((c, i) => (i === 0 ? { ...c, r: (x) => h('b', null, x.label) } : c)), b.byCategory.slice(0, 8), { empty: '' })), { sub: 'Only finished trades. Small exploration bets are how the bot finds out what works — judge the strategies by their own rows.' });
+}
 function allTrades(A) {
   const root = h('div', { class: 'stack' });
   const F = (A.tab.tr ||= { status: 'all', fam: 'all', q: '' });
@@ -179,6 +189,7 @@ function allTrades(A) {
         segmented([['all', 'All'], ['open', 'Open'], ['won', 'Won'], ['lost', 'Lost']], F.status, (v) => { F.status = v; paint(); }),
         h('select', { style: { width: 'auto' }, onChange: (ev) => { F.fam = ev.target.value; paint(); } }, h('option', { value: 'all' }, 'All strategies'), ...fams.map((f) => h('option', { value: f, selected: F.fam === f }, (FAM[f] || [0, 0, f])[2]))),
         h('span', { class: 'sp' }), btn('Export CSV', exportCsv, { kind: 'sm primary', ico: 'download', disabled: !rows.length }), btn('JSON', exportJson, { kind: 'sm', disabled: !rows.length })),
+      breakdownCard(tradeBreakdown(all)),
       h('div', { class: 'searchbox' }, icon('search', 18), h('input', { type: 'search', placeholder: 'Search trades…', value: F.q, onInput: (ev) => { F.q = ev.target.value; paintRows(); } })),
       rowsEl);
     function paintRows() { /* only the list re-renders while typing (keeps focus) */ const q2 = F.q.trim().toLowerCase(); const rr = all.filter((r) => (F.status === 'all' || (F.status === 'closed' ? r.status === 'won' || r.status === 'lost' : r.status === F.status)) && (F.fam === 'all' || r.family === F.fam) && (!q2 || `${r.title} ${r.ticker} ${r.category}`.toLowerCase().includes(q2))); drawRows(rr); }
@@ -189,7 +200,7 @@ function allTrades(A) {
     { k: 'when', label: 'When', v: (r) => r.closedAt || r.openedAt, r: (r) => new Date(r.closedAt || r.openedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) },
     { k: 'title', label: 'Market', wide: true, r: (r) => h('div', null, h('div', { class: 't1' }, r.title || r.ticker), h('div', { class: 't2' }, r.ticker)) },
     { k: 'family', label: 'Strategy', r: (r) => famPill(r.family) },
-    { k: 'bet', label: 'Bet', r: (r) => h('div', null, h('div', null, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)}`), h('div', { class: 't2' }, `${fmtUsd(r.cost)} staked${r.tag === 'learning' ? ' · learning bet' : ''}`)) },
+    { k: 'bet', label: 'Bet', r: (r) => h('div', null, h('div', null, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)}`), h('div', { class: 't2' }, `${fmtUsd(r.cost)} staked${r.tag === 'explore' ? ' · exploration bet' : r.tag === 'learning' ? ' · learning bet' : ''}`)) },
     { k: 'status', label: 'Result', r: (r) => h('div', null, r.status === 'won' ? pill('Won', 'pos') : r.status === 'lost' ? pill('Lost', 'neg') : r.status === 'open' ? pill('Open', 'acc') : pill('Pending'), r.result || (r.how && r.how !== 'open') ? h('div', { class: 't2' }, r.result ? `settled ${String(r.result).toUpperCase()}` : r.how) : null) },
     { k: 'pnl', label: 'P&L', align: 'r', v: (r) => r.pnl ?? r.unrealFair ?? 0, r: (r) => (isNum(r.pnl) ? h('b', { class: cls(r.pnl) }, money(r.pnl)) : h('span', { class: 'muted' }, isNum(r.unrealFair) ? money(r.unrealFair) + ' (est.)' : '—')) },
   ], rows, { empty: 'No trades match. They appear here as soon as the bot places one.', onRow: (r) => openTrade(A, r), limit: 300, defaultSort: { k: 'when', dir: 'desc' } }));

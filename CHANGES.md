@@ -1,3 +1,16 @@
+# v6.2.0
+
+**One-tap Autopilot, Quick Learn that works on short-lived markets, probe and starter bets so trading starts without waiting, and a trade ledger that shows where the money came from.**
+- **Root cause of "0 settled events".** Quick Learn read prices at fixed 2 / 6 / 24 hours before close. Many Kalshi markets (esports, in-game sports) live under an hour, so no price existed at those points and nothing was scored. Horizons now follow each market's own lifetime and use 1-minute candles for short markets (`pickHorizons`, `candlePeriod`). A circuit breaker stops a failing candle endpoint from stalling the whole run.
+- **Continuous learning.** Every market the bot priced that later settles teaches the market-calibration table. A light Quick Learn top-up runs every 20 minutes between the full replays.
+- **Exploration that actually fires.** The repeat-look confirmation counter was only kept for full-size bets, so exploration candidates never confirmed. Fixed. New probe bets (judged with a looser margin) and starter bets (only while the bot has fewer than 30 settled trades of its own) are tiny, capped, tagged `explore`, tracked per group (strategy, category, side), grown when a group earns, and dropped when it loses. Starter bets cost a little in expectation by design and switch off after 30 settled trades.
+- **Autopilot card (Home and Research → Learning).** One button runs connect (live only), start, auto-trade on, and Quick Learn now, with a progress bar and the current stage in plain words.
+- **Research → Learning** now shows what the price table learned (price band, how often YES really happened, the gap, confidence) and which bet groups are earning.
+- **Trades**: new "Where the profit and loss comes from" breakdown by kind of bet, strategy and category; exploration bets are labelled in the trade card, detail sheet and CSV (`bet_type`).
+- Settings migrate to version 4 (new defaults only; your choices are kept).
+- Tests: `tests/engine17.mjs` (16 tests) added to `npm test`; the full suite is 303 tests plus selftest, all browser suites and the desktop build.
+- **Not verified**: the build environment cannot reach Kalshi, so all of this ran against simulators and a fake exchange shaped like the real API. No profit is promised; real edges after fees are small. Start in Paper or with practice money first.
+
 # v6.1.0
 
 **Quick Learn now actually learns on real Kalshi data, the bot places small exploration bets so it can start earning evidence right away, and every order — including refused ones — is recorded.**

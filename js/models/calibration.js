@@ -38,6 +38,7 @@ export function predictCalibration(m, cls, ctx) {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 const EDGES = [0, 0.02, 0.05, 0.08, 0.12, 0.17, 0.23, 0.3, 0.38, 0.46, 0.54, 0.62, 0.7, 0.77, 0.83, 0.88, 0.92, 0.95, 0.98, 1.0001];
 const HBANDS = [3, 12, Infinity]; // hours to close: ≤3 h, ≤12 h, longer
+export const bandLabel = (b) => `${Math.round(EDGES[b] * 100)}–${Math.round(Math.min(1, EDGES[b + 1]) * 100)}¢`;
 const bandOf = (q) => { for (let i = 0; i < EDGES.length - 1; i++) if (q >= EDGES[i] && q < EDGES[i + 1]) return i; return EDGES.length - 2; };
 const hbOf = (h) => { for (let i = 0; i < HBANDS.length; i++) if (h <= HBANDS[i]) return i; return HBANDS.length - 1; };
 
@@ -73,6 +74,23 @@ export class PriceTable {
 }
 
 /**
+ * What the table has learned, in words a person can read: for each category and price band with enough settled markets, how often "YES" really
+ * happened compared with the price it traded at. shift > 0 → the market under-priced YES (buy YES / avoid NO); shift < 0 → it over-priced YES.
+ * `z` says how many standard errors the gap is — the bigger, the less likely it is luck. Sorted by z.
+ */
+export function tableInsights(table, { minN = 30, limit = 12 } = {}) {
+  if (!table?.cells) return [];
+  const out = [];
+  for (const [k, c] of Object.entries(table.cells)) {
+    const [cat, hb, b] = k.split('|');
+    if (hb !== '*' || !(c.n >= minN)) continue;
+    const win = c.w / c.n, price = c.q / c.n, shift = win - price, se = Math.sqrt(Math.max(win * (1 - win), 0.01) / c.n);
+    out.push({ scope: cat === '*' ? 'All markets' : cat, band: bandLabel(+b), n: c.n, win, price, shift, z: shift / se });
+  }
+  return out.sort((a, b) => Math.abs(b.z) - Math.abs(a.z)).slice(0, limit);
+}
+
+/**
  * Live prediction from the table. Tradeable only once the table has beaten the market out of sample (table.val.ok, set by Quick Learn's
  * walk-forward pass and refreshed as live markets settle); before that it still prices every market — so the scorecard keeps filling — but is
  * marked research-only and never places a bet.
@@ -87,5 +105,5 @@ export function predictTable(m, cls, ctx) {
   const r = t.predict({ category: cls.category, h, q });
   if (!r) return null;
   const ok = !!t.val?.ok;
-  return { family: 'calibration', p: clamp(r.p, 0.01, 0.99), se: r.se, tradeable: ok, note: ok ? '' : 'market-calibration table — research only until it beats the market out of sample', features: { rule: `market calibration · ${cls.category}`, n: r.n, shift: +r.shift.toFixed(4), kind: 'table' } };
+  return { family: 'calibration', p: clamp(r.p, 0.01, 0.99), se: r.se, tradeable: ok, note: ok ? '' : 'market-calibration table — research only until it beats the market out of sample', features: { rule: `market calibration · ${cls.category}`, n: r.n, tableN: t.n, shift: +r.shift.toFixed(4), kind: 'table' } };
 }
