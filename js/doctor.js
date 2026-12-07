@@ -79,7 +79,11 @@ export function diagnose(e) {
   if (last?.error) add('warn', `Quick Learn stopped: ${last.error}. It retries automatically; you can also run it again.`, 'quicklearn');
   for (const p of (last?.problems || []).slice(0, 3)) add('warn', `Quick Learn: ${p.text || p}`, 'quicklearn');
   if (e.running && scanned && !cands.length) add('warn', 'The scan found no market the models could price. Check the "Where markets drop out" table on the Learning tab.', 'learning');
-  if (e.running && scanned && cands.length && !ready && !explore && s.autoTrade) add('info', 'No market clears the edge bar right now. That is normal — the bot waits for real mispricings instead of guessing.', null);
+  const floorOn = s.edge?.floor !== false, floorN = cands.filter((c) => c.activity).length;
+  if (e.running && scanned && cands.length && !ready && !explore && s.autoTrade) {
+    if (floorOn && floorN) add('info', `No market clears the edge bar right now, so the activity floor keeps the bot trading: up to ${s.edge.floorPerDay ?? 4} small bets a day (about $${(s.edge.floorUsd ?? 1.5).toFixed(2)} each) on ${floorN} liquid favorite${floorN === 1 ? '' : 's'}, with the day's estimated cost capped at $${Math.min(s.edge.floorDailyCostUsd ?? 0.5, (s.edge.floorDailyCostPct ?? 0.01) * Math.max(0, st.snap?.equity ?? 0)).toFixed(2)}. These bets are for staying active, not for profit.`, null);
+    else add('info', 'No market clears the edge bar right now. That is normal — the bot waits for real mispricings instead of guessing.', null);
+  }
 
   const topReasons = summarizeReasons(cands, s).slice(0, 4).map((x) => [x.label, x.n]);
   const closest = closestToTrading(cands, 5);

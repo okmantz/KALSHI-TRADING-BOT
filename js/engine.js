@@ -89,6 +89,7 @@ export class Engine {
     this.markets = new Map();
     this.cands = [];
     this.probeCands = []; // candidates eligible for a tiny exploration bet (see _evaluate → cand.explore), best first
+    this.activityCands = []; // candidates eligible for an activity-floor bet (see _evaluate → cand.activity), cheapest first
     this.arbs = [];
     this.preds = [];
     this.predByTicker = new Map();
@@ -301,6 +302,7 @@ export class Engine {
       const cands = await this.evaluateMarkets(all, { count: true });
       this.funnel = this._funnel; this._funnel = null;
       this.probeCands = cands.filter((c) => c.explore || c.starter).sort((a, b) => this.probeScore(b) - this.probeScore(a)).slice(0, 150);
+      this.activityCands = cands.filter((c) => c.activity).sort((a, b) => this.activityScore(b) - this.activityScore(a)).slice(0, 80);
       this.cands = cands.sort((a, b) => b.evCons - a.evCons).slice(0, 800);
       if (this.s.models.arbitrage) this.arbs = findArbs(all, (sr) => this.feeMeta(sr));
       this.scan.lastFull = this.now();
@@ -372,6 +374,7 @@ export class Engine {
       const hot = new Set();
       for (const c of this.cands.slice(0, 60)) if (c.evCons > -0.01) hot.add(c.ticker);
       for (const c of this.probeCands.slice(0, 40)) hot.add(c.ticker);
+      for (const c of this.activityCands.slice(0, 20)) hot.add(c.ticker);
       for (const p of this.ledger.positions.values()) hot.add(p.ticker);
       for (const o of this.ledger.resting) hot.add(o.ticker);
       const tickers = [...hot];
@@ -390,7 +393,8 @@ export class Engine {
       for (const c of upd) byT.set(c.ticker, c);
       this.cands = [...byT.values()].sort((a, b) => b.evCons - a.evCons).slice(0, 800);
       { const refreshed = new Set(upd.map((c) => c.ticker)), closed = new Set(fresh.filter((m) => !(m.status === 'active' || m.status === 'open')).map((m) => m.ticker));
-        this.probeCands = [...this.probeCands.filter((c) => !refreshed.has(c.ticker) && !closed.has(c.ticker)), ...upd.filter((c) => c.explore || c.starter)].sort((a, b) => this.probeScore(b) - this.probeScore(a)).slice(0, 150); }
+        this.probeCands = [...this.probeCands.filter((c) => !refreshed.has(c.ticker) && !closed.has(c.ticker)), ...upd.filter((c) => c.explore || c.starter)].sort((a, b) => this.probeScore(b) - this.probeScore(a)).slice(0, 150);
+        this.activityCands = [...this.activityCands.filter((c) => !refreshed.has(c.ticker) && !closed.has(c.ticker)), ...upd.filter((c) => c.activity)].sort((a, b) => this.activityScore(b) - this.activityScore(a)).slice(0, 80); }
       await this.executor.manageExits(this.markets, this.predByTicker);
       if (this.s.mode === 'live') { this.shadow.settleFromMarkets(fresh); this.shadow.tickResting(this.markets); await this.shadow.manageExits(this.markets, this.predByTicker); }
       this.scan.lastHot = this.now();
@@ -558,9 +562,14 @@ export class Engine {
       const isTable = raw.features?.kind === 'table';
       const soft = (r) => /^edge /.test(r) || (isTable && /research only/.test(r));
       const tableOk = !isTable || ((raw.features?.tableN ?? 0) >= (S.edge.probeMinTable ?? 150) && (raw.features?.n ?? 0) >= 20);
-      const explorable = S.edge.explore !== false && cand.reasons.length > 0 && cand.reasons.every(soft) && tableOk && !rz.paused && sn.status !== 'blocked' && cand.evProbe >= -0.05;
+      const softOnly = cand.reasons.length > 0 && cand.reasons.every(soft) && tableOk && !rz.paused && sn.status !== 'blocked' && cand.evProbe >= -0.05;
+      const explorable = S.edge.explore !== false && softOnly;
       cand.explore = explorable && cand.evProbe >= (S.edge.exploreMinEdge ?? 0.01);
       cand.starter = explorable && !cand.explore && cand.evProbe >= (S.edge.starterMinEdge ?? -0.01);
+      // activity floor (see edge.floor in config.js): same safety rules as exploration (only "edge below the bar" may stand in the way), plus a tight spread
+      // and a bounded estimated cost per contract (point estimate: win chance − price − fee). Lets the bot stay active on markets that merely match their price.
+      const spreadNow = isNum(m.ask) && isNum(m.bid) ? m.ask - m.bid : null;
+      cand.activity = S.edge.floor !== false && softOnly && spreadNow !== null && spreadNow <= (S.edge.floorMaxSpread ?? 0.03) && cand.evPoint >= -(S.edge.floorMaxCost ?? 0.05);
       this._fn(cand.family, cand.status === 'ready' ? 'ready' : 'watch');
       this.noteSeen(cand);
       out.push(cand);
@@ -683,7 +692,7 @@ export class Engine {
    */
   noteSeen(c) {
     const t = this.now();
-    if (c.status !== 'ready' && !c.explore && !c.starter) { this.seen.delete(c.ticker); return; } // (small exploration bets need the same repeated looks)
+    if (c.status !== 'ready' && !c.explore && !c.starter && !c.activity) { this.seen.delete(c.ticker); return; } // (small exploration bets need the same repeated looks)
     if (c.status !== 'ready') { /* fall through to the confirmation count only */ } else if (c.tradeable !== false && !this.opp.has(c.ticker)) { this.opp.set(c.ticker, { f: c.family, ts: t, taken: false }); if (this.opp.size > 6000) this.opp.delete(this.opp.keys().next().value); }
     const X = this.s.exec, e = this.seen.get(c.ticker);
     if (!e || e.side !== c.side || t - e.last > 6 * 60_000 || Math.abs(c.price - e.px) > (X.confirmDrift ?? 0.03)) { this.seen.set(c.ticker, { side: c.side, px: c.price, first: t, last: t, n: 1 }); return; }
@@ -741,6 +750,7 @@ export class Engine {
       if (r.ok) { this.noteTaken(c); placed++; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); }
     }
     await this.exploreBets({ perCat, events, maxCat });
+    await this.activityBets({ perCat, events, maxCat });
     if (this.s.models.arbitrage) {
       for (const a of this.arbs.slice(0, 3)) {
         const key = `${a.event}|${a.kind}`;
@@ -825,6 +835,80 @@ export class Engine {
       const r = await this.executor.submit({ ...c, count, stake: cost }, { explore: true, probation: live, gatePass: true, minEv, capUsd: Math.max(budget, E.exploreUsd ?? 1.5) });
       this.recent.set(c.ticker, this.now());
       if (r.ok && r.count > 0) { placed++; open++; spent += cost; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); this.noteTaken(c); }
+    }
+    return placed;
+  }
+
+  // ------------------------------------------------------------------ activity floor
+  /** cheapest first: the estimated cost per contract (win chance − price − fee, negative = a cost), with a small preference for markets that settle soon */
+  activityScore(c) {
+    const hours = Math.max(0.1, ((c.closeMs || this.now()) - this.now()) / 3600_000);
+    return (c.evPoint ?? -1) - 0.0004 * Math.min(hours, 48);
+  }
+
+  /**
+   * Today's (UTC) trading activity, read from the ledger so it survives restarts: how many positions were opened today (any kind), how many
+   * activity-floor bets are open, and the ESTIMATED expected cost of today's activity bets (what the model said each contract would cost on average:
+   * price + fee − win chance, never below zero) — the number the daily cost cap is checked against.
+   */
+  activityStats(ledger = this.ledger) {
+    const today = new Date(this.now()).toISOString().slice(0, 10), day = (ts) => new Date(ts || 0).toISOString().slice(0, 10);
+    const est = (p) => Math.max(0, (p.c0 ?? 0) - (p.p0 ?? 0)) * (p.count ?? 0);
+    let buysToday = 0, open = 0, estCost = 0, spent = 0;
+    const baskets = new Set(); // the legs of one arbitrage basket are ONE trade
+    const once = (p) => { if (!p.basket) return true; if (baskets.has(p.basket)) return false; baskets.add(p.basket); return true; };
+    for (const p of ledger.positions.values()) {
+      if (day(p.openedAt) === today && once(p)) buysToday++;
+      if (p.tag === 'activity') { open++; if (day(p.openedAt) === today) { estCost += est(p); spent += p.cost; } }
+    }
+    for (const c of ledger.closed) {
+      if (day(c.openedAt) !== today) continue;
+      if (once(c)) buysToday++;
+      if (c.tag === 'activity') { estCost += est(c); spent += c.cost; }
+    }
+    return { buysToday, open, estCost, spent };
+  }
+
+  /**
+   * The activity floor: keep the bot trading when no real edge exists. Spreads `edge.floorPerDay` small bets over the UTC day (the n-th bet is due
+   * n/floorPerDay of the way through it; every position opened today counts, so real strategy bets satisfy the floor too), cheapest-and-most-likely-to-win
+   * first, one per event, spread across categories, inside two hard limits: at most `floorMaxOpen` open at once, and the day's ESTIMATED expected cost
+   * at most min(floorDailyCostUsd, floorDailyCostPct × equity). In Live it needs the session armed, like every other real order.
+   */
+  async activityBets({ perCat = {}, events = new Set(), maxCat = 2 } = {}) {
+    const S = this.eff(), E = S.edge;
+    if (E.floor === false || !this.s.autoTrade || !this.running) return 0;
+    if (this.s.mode === 'live' && !(this.s.liveArmed && E.probationLive !== false)) return 0; // real money: armed, and the owner has not switched small real bets off ("prove first")
+    const now = this.now(), dayStart = Date.parse(new Date(now).toISOString().slice(0, 10) + 'T00:00:00Z');
+    const perDay = Math.max(0, Math.floor(E.floorPerDay ?? 4));
+    if (!perDay) return 0;
+    const due = Math.min(perDay, Math.max(1, Math.ceil((perDay * (now - dayStart)) / 86_400_000)));
+    const st = this.activityStats();
+    if (st.buysToday >= due || st.open >= (E.floorMaxOpen ?? 6)) return 0;
+    const snap = this.ledger.snapshot(this.markets, now);
+    const costCap = Math.min(E.floorDailyCostUsd ?? 0.5, (E.floorDailyCostPct ?? 0.01) * Math.max(0, snap.equity));
+    let estCost = st.estCost, buys = st.buysToday, open = st.open, placed = 0;
+    const budget = E.floorUsd ?? 1.5, fee = (c) => this.feeFnFor(c, S);
+    const pool = this.activityCands.filter((c) => c.activity).sort((a, b) => this.activityScore(b) - this.activityScore(a));
+    for (const c of pool) {
+      if (placed >= 2 || buys >= due || open >= (E.floorMaxOpen ?? 6)) break;
+      if (!this.confirmed(c)) continue;
+      if ((this.recent.get(c.ticker) || 0) > now - 120_000) continue;
+      if (this.ledger.positions.has(`${c.ticker}|yes`) || this.ledger.positions.has(`${c.ticker}|no`)) continue;
+      if ((perCat[c.category] || 0) >= maxCat || events.has(c.event)) continue;
+      if (this.niche[c.family]?.status === 'blocked' || this.realismFor(c.family).paused) continue;
+      const f = fee(c);
+      let count = Math.max(1, Math.floor(budget / (c.price + c.fee1)));
+      while (count > 1 && count * c.price + f(count) > budget + 1e-9) count--;
+      const cost = count * c.price + f(count);
+      if (cost > snap.cash + 1e-9) continue;
+      const book = c.side === 'yes' ? c.askSize : c.bidSize;
+      if (isNum(book) && book < count) continue;
+      const est = Math.max(0, c.price + c.fee1 - c.pSide) * count;
+      if (estCost + est > costCap + 1e-9) continue; // the day's cost cap: a cheaper candidate further down the list may still fit
+      const r = await this.executor.submit({ ...c, count, stake: cost }, { activity: true, gatePass: true, minEv: -(E.floorMaxCost ?? 0.05) - 0.01, capUsd: Math.max(budget, cost) });
+      this.recent.set(c.ticker, now);
+      if (r.ok && r.count > 0) { placed++; buys++; open++; estCost += est; perCat[c.category] = (perCat[c.category] || 0) + 1; events.add(c.event); this.noteTaken(c); }
     }
     return placed;
   }

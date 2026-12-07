@@ -59,6 +59,13 @@ export const DEFAULTS = {
     // estimated edge after fees is no worse than starterMinEdge (a cent or so of expected cost each) so that real results start arriving within
     // hours instead of never. They stop by themselves once the record exists. starterBets: 0 switches them off.
     probeZ: 0.5, probeMinTable: 150, starterBets: 30, starterMinEdge: -0.01,
+    // Activity floor (v6.4): on real Kalshi, crossing the spread and paying the fee costs about 2–3¢ a contract on a liquid market, so a market that merely
+    // matches its price can never meet the starter bar (≥ -1¢) and the bot sat idle for days. The floor keeps the bot trading: it spreads `floorPerDay`
+    // small bets (≤ floorUsd each) across the UTC day, only on markets the models can price, with a win chance above minWinProb, a tight spread
+    // (≤ floorMaxSpread) and an estimated cost no worse than floorMaxCost per contract. HARD CAP: the estimated expected cost of the day's floor bets
+    // never exceeds min(floorDailyCostUsd, floorDailyCostPct × equity). It is the price of staying active, not a source of profit — switch it off
+    // (floor: false) to trade only when a real edge exists. Bets are tagged 'activity' everywhere.
+    floor: true, floorPerDay: 4, floorMaxOpen: 6, floorUsd: 1.5, floorMaxCost: 0.05, floorMaxSpread: 0.03, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01,
   },
 
   // Realised-edge feedback (see js/realism.js). The bot compares what its settled trades actually earned with what the model

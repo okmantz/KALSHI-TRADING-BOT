@@ -20,7 +20,9 @@ const newKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 },
 test('mirror crypto: round trip with the account key; a different key cannot open it; tampering is detected', async () => {
   const k1 = await newKey(), k2 = await newKey();
   const box = await seal(k1, { equity: 61.5, open: [{ t: 'NYC high 70-71°F' }] });
-  assert.ok(!box.includes('61.5') && !box.includes('NYC'), 'ciphertext only');
+  // compare the DECODED bytes: the text form is base64 + a '.' separator, where a short plaintext like "NYC" or "61.5" can appear by chance (about 1 run in thousands)
+  const raw = box.split('.').map((x) => Buffer.from(x.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('latin1')).join('');
+  assert.ok(!raw.includes('61.5') && !raw.includes('NYC') && !raw.includes('equity'), 'ciphertext only');
   assert.deepEqual(await unseal(k1, box), { equity: 61.5, open: [{ t: 'NYC high 70-71°F' }] });
   await assert.rejects(unseal(k2, box));
   const [iv, ct] = box.split('.');

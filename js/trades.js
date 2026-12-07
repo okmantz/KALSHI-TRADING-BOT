@@ -39,7 +39,7 @@ export function flattenTrade(r) {
     market: r.title || r.ticker, ticker: r.ticker, side: r.side, contracts: r.qty, entry_price: r.entry === null ? '' : r4(r.entry), exit_price: isNum(r.exit) ? r4(r.exit) : '',
     cost_usd: r4(r.cost), proceeds_usd: isNum(r.proceeds) ? r4(r.proceeds) : '', fees_usd: r4(r.fees), pnl_usd: isNum(r.pnl) ? r4(r.pnl) : '',
     roi_pct: isNum(r.roi) ? r4(r.roi * 100) : '', unrealised_if_sold_now_usd: isNum(r.unrealBid) ? r4(r.unrealBid) : '', unrealised_at_model_fair_usd: isNum(r.unrealFair) ? r4(r.unrealFair) : '',
-    how_it_ended: r.how, market_result: r.result ? String(r.result).toUpperCase() : '', bet_type: r.tag === 'explore' ? 'small exploration bet (the bot is finding out)' : r.tag === 'learning' ? 'learning bet (strategy still proving itself)' : r.tag === 'manual' ? 'manual' : 'bot', model_win_chance_pct: isNum(w.modelWinProb) ? r4(w.modelWinProb * 100) : '', market_mid_pct: isNum(w.marketMid) ? r4(w.marketMid * 100) : '',
+    how_it_ended: r.how, market_result: r.result ? String(r.result).toUpperCase() : '', bet_type: r.tag === 'activity' ? 'small activity bet (keeps the bot trading; capped cost)' : r.tag === 'explore' ? 'small exploration bet (the bot is finding out)' : r.tag === 'learning' ? 'learning bet (strategy still proving itself)' : r.tag === 'manual' ? 'manual' : 'bot', model_win_chance_pct: isNum(w.modelWinProb) ? r4(w.modelWinProb * 100) : '', market_mid_pct: isNum(w.marketMid) ? r4(w.marketMid * 100) : '',
     edge_cents: isNum(w.edgePoint) ? r4(w.edgePoint * 100) : '', safe_edge_cents: isNum(w.edgeSafe) ? r4(w.edgeSafe * 100) : '',
     why: w.text || '', data_json: w.features ? JSON.stringify(w.features) : '',
   };
@@ -53,8 +53,8 @@ export function tradeBreakdown(rows) {
     for (const r of closed) { const k = keyFn(r); const o = m.get(k) || { key: k, label: labelFn(k), n: 0, wins: 0, cost: 0, pnl: 0 }; o.n++; o.wins += r.pnl > 0 ? 1 : 0; o.cost += r.cost || 0; o.pnl += r.pnl || 0; m.set(k, o); }
     return [...m.values()].map((o) => ({ ...o, winRate: o.n ? o.wins / o.n : NaN, roi: o.cost ? o.pnl / o.cost : NaN })).sort((a, b) => b.pnl - a.pnl);
   };
-  const kind = (r) => (r.tag === 'explore' ? 'explore' : r.tag === 'learning' ? 'learning' : r.tag === 'manual' ? 'manual' : 'bot');
-  const KIND = { explore: 'Small exploration bets', learning: 'Learning bets', manual: 'Placed by you', bot: 'Full-size bot bets' };
+  const kind = (r) => (r.tag === 'activity' ? 'activity' : r.tag === 'explore' ? 'explore' : r.tag === 'learning' ? 'learning' : r.tag === 'manual' ? 'manual' : 'bot');
+  const KIND = { activity: 'Small activity bets', explore: 'Small exploration bets', learning: 'Learning bets', manual: 'Placed by you', bot: 'Full-size bot bets' };
   return { byKind: group(kind, (k) => KIND[k] || k), byFamily: group((r) => r.family || 'other', (k) => k), byCategory: group((r) => r.category || 'Other', (k) => k) };
 }
 

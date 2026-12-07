@@ -60,7 +60,7 @@ export function openTrade(A, r) {
   const w = r.why || {};
   const res = r.status === 'won' ? pill('Won', 'pos') : r.status === 'lost' ? pill('Lost', 'neg') : r.status === 'open' ? pill('Open', 'acc') : pill('Pending');
   modal(r.title || r.ticker, h('div', { class: 'stack' },
-    h('div', { class: 'rowx wrap' }, famPill(r.family), res, pill(r.how), pill(r.mode === 'live' ? 'Real money' : 'Simulated', r.mode === 'live' ? 'warn' : ''), r.tag === 'explore' ? pill('Small exploration bet', 'vio') : r.tag === 'learning' ? pill('Learning bet', 'vio') : r.tag === 'manual' ? pill('Placed by you') : null),
+    h('div', { class: 'rowx wrap' }, famPill(r.family), res, pill(r.how), pill(r.mode === 'live' ? 'Real money' : 'Simulated', r.mode === 'live' ? 'warn' : ''), r.tag === 'activity' ? pill('Small activity bet', 'vio') : r.tag === 'explore' ? pill('Small exploration bet', 'vio') : r.tag === 'learning' ? pill('Learning bet', 'vio') : r.tag === 'manual' ? pill('Placed by you') : null),
     h('div', { class: 'kv' },
       h('span', null, 'Bet'), h('b', null, `${String(r.side).toUpperCase()} · ${r.qty} contracts @ ${c1(r.entry)}`),
       h('span', null, 'Bet size (cost incl. fees)'), h('b', null, fmtUsd(r.cost)),
@@ -80,7 +80,7 @@ export function openTrade(A, r) {
 function tradeCard(A, r) {
   const amt = isNum(r.pnl) ? h('span', { class: 'amt ' + cls(r.pnl) }, money(r.pnl)) : h('span', { class: 'amt ' + cls(r.unrealFair ?? r.unrealBid) }, isNum(r.unrealFair ?? r.unrealBid) ? money(r.unrealFair ?? r.unrealBid) : '…');
   return h('button', { class: 'tradecard', type: 'button', onClick: () => openTrade(A, r) },
-    h('div', null, h('div', { class: 'ttl' }, r.title || r.ticker), h('div', { class: 'sub' }, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)} · ${fmtUsd(r.cost)} · ${r.status === 'open' ? 'open' : r.status}${r.result ? ` (${String(r.result).toUpperCase()})` : ''}${r.tag === 'explore' ? ' · exploration bet' : r.tag === 'learning' ? ' · learning bet' : ''}`)), amt);
+    h('div', null, h('div', { class: 'ttl' }, r.title || r.ticker), h('div', { class: 'sub' }, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)} · ${fmtUsd(r.cost)} · ${r.status === 'open' ? 'open' : r.status}${r.result ? ` (${String(r.result).toUpperCase()})` : ''}${r.tag === 'activity' ? ' · activity bet' : r.tag === 'explore' ? ' · exploration bet' : r.tag === 'learning' ? ' · learning bet' : ''}`)), amt);
 }
 
 // ------------------------------------------------------------------ Home
@@ -200,7 +200,7 @@ function allTrades(A) {
     { k: 'when', label: 'When', v: (r) => r.closedAt || r.openedAt, r: (r) => new Date(r.closedAt || r.openedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) },
     { k: 'title', label: 'Market', wide: true, r: (r) => h('div', null, h('div', { class: 't1' }, r.title || r.ticker), h('div', { class: 't2' }, r.ticker)) },
     { k: 'family', label: 'Strategy', r: (r) => famPill(r.family) },
-    { k: 'bet', label: 'Bet', r: (r) => h('div', null, h('div', null, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)}`), h('div', { class: 't2' }, `${fmtUsd(r.cost)} staked${r.tag === 'explore' ? ' · exploration bet' : r.tag === 'learning' ? ' · learning bet' : ''}`)) },
+    { k: 'bet', label: 'Bet', r: (r) => h('div', null, h('div', null, `${String(r.side).toUpperCase()} ×${r.qty} @ ${c1(r.entry)}`), h('div', { class: 't2' }, `${fmtUsd(r.cost)} staked${r.tag === 'activity' ? ' · activity bet' : r.tag === 'explore' ? ' · exploration bet' : r.tag === 'learning' ? ' · learning bet' : ''}`)) },
     { k: 'status', label: 'Result', r: (r) => h('div', null, r.status === 'won' ? pill('Won', 'pos') : r.status === 'lost' ? pill('Lost', 'neg') : r.status === 'open' ? pill('Open', 'acc') : pill('Pending'), r.result || (r.how && r.how !== 'open') ? h('div', { class: 't2' }, r.result ? `settled ${String(r.result).toUpperCase()}` : r.how) : null) },
     { k: 'pnl', label: 'P&L', align: 'r', v: (r) => r.pnl ?? r.unrealFair ?? 0, r: (r) => (isNum(r.pnl) ? h('b', { class: cls(r.pnl) }, money(r.pnl)) : h('span', { class: 'muted' }, isNum(r.unrealFair) ? money(r.unrealFair) + ' (est.)' : '—')) },
   ], rows, { empty: 'No trades match. They appear here as soon as the bot places one.', onRow: (r) => openTrade(A, r), limit: 300, defaultSort: { k: 'when', dir: 'desc' } }));

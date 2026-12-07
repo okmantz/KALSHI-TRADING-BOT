@@ -173,6 +173,8 @@ Every market is only traded if its rules text matches what the model measures (f
 
 > **Tip:** In Live mode a strategy that has not yet passed the statistical gate keeps a **proving ground** (simulated trades at real prices that build its track record) **and** may place small real **learning bets** — each one capped at a few dollars, a few at a time (Settings → **Learning**). Full-size real bets start once it passes. To bet full size right away instead, choose **Trade now** when you arm (Settings → Learning → "Prove strategies before full-size bets"). Arming is saved to your account and restored automatically after a refresh or app restart.
 
+> **Tip:** **Activity floor (v6.4).** When no market clears the edge bar the bot would otherwise sit idle. The floor spreads a few small bets across each UTC day (default 4, about $1.50 each) on liquid favorites with a tight spread. Each costs a little on average (the half-spread plus Kalshi's fee), so the day's **estimated** cost is capped (default: the smaller of $0.50 and 1% of your balance) and the bets are tagged "activity". They exist to keep the bot trading, **not** to make money; switch them off in Settings → Learning to trade only on a real edge.
+
 ## How the bot learns (and how fast)
 
 Think of each strategy as a new player trying out for a team. It has to **show** it is better than the market before it gets real playing time.
