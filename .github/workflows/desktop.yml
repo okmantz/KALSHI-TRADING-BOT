@@ -90,11 +90,13 @@ jobs:
   release:
     name: publish the Desktop app release
     needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !cancelled()
+    # only when the apps were really built: after a failed test job the build is skipped, and publishing would just add a second red X.
+    # (An experimental platform that fails does not count against `build` thanks to continue-on-error.)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !cancelled() && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         with: { path: dl, pattern: 'Kalshi-Quant-App-*', merge-multiple: true }
       - name: Publish (replaces the previous desktop build)
         env:
