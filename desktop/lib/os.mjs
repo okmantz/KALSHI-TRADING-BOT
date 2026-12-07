@@ -64,10 +64,13 @@ export function trySpawn(cmd, args, { spawnImpl = spawn, waitMs = 1200, ...o } =
   });
 }
 
-/** every way to open a web address on this computer, best first */
+/**
+ * every way to open a web address on this computer, best first.
+ * KQE_APP_BROWSER=none skips the installed Chrome / Edge app window (they are found by their full path, so hiding PATH does not hide them).
+ */
 export function openers(url, { chromebook = isChromebookLinux(), fsExists = existsSync, env = process.env } = {}) {
   const list = [];
-  const b = chromebook ? null : browsers().find((p) => { try { return fsExists(p); } catch { return false; } });
+  const b = chromebook || env.KQE_APP_BROWSER === 'none' ? null : browsers().find((p) => { try { return fsExists(p); } catch { return false; } });
   if (b) list.push([b, [`--app=${url}`, '--new-window']]); // own window, no address bar
   if (OS === 'win32') { list.push(['cmd', ['/c', 'start', '""', url]]); list.push(['explorer.exe', [url]]); return list; }
   if (OS === 'darwin') { list.push(['open', [url]]); return list; }

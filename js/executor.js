@@ -86,6 +86,8 @@ export class Executor {
     const client = this.getClient();
     let count = cand.count;
     if (!(count > 0)) return this._fail('size is zero');
+    // a resting order is not a position yet, so no size limit sees it: never stack a second one on the same market
+    if (s.exec.style === 'maker' && (live ? [...this.liveResting.values()] : this.ledger.resting).some((o) => o.ticker === cand.ticker)) return this._fail('an order is already waiting on this market');
     let ob = null;
     try { ob = await client.orderbook(cand.ticker, 25); } catch (e) { if (live) return this._fail('could not read order book: ' + e.message); }
 
@@ -102,7 +104,8 @@ export class Executor {
     // exploration bets are judged with the looser probe margin they were chosen with (cand.lcbProbe); activity-floor bets by their point estimate
     // (win chance − price − fee, a bounded cost by design); everything else with the full confidence bound
     const evNow = (activity && Number.isFinite(cand.pSide) ? cand.pSide : explore && Number.isFinite(cand.lcbProbe) ? cand.lcbProbe : cand.lcb) - (avg + fee / count);
-    if (small && minEv !== null) { if (evNow < minEv - 0.005) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow }); }
+    // exploration allows half a cent of price movement; an activity bet's allowed expected loss is the owner's setting, with nothing on top
+    if (small && minEv !== null) { if (evNow < minEv - (activity ? 1e-9 : 0.005)) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow }); }
     else { const bar = explore ? (s.edge.exploreMinEdge ?? 0.01) : s.edge.minEdge; if (evNow < bar * 0.75) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow }); }
     const cap = small ? (capUsd ?? (activity ? s.edge.floorUsd : s.edge.exploreUsd) ?? 1.5) : (s.risk.probationMaxUsd ?? 2);
     if ((live && probation || small) && count * avg + fee > cap + 1e-9) {

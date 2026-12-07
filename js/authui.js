@@ -75,7 +75,8 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
           restore,
           mode === 'in' ? h('button', { type: 'button', class: 'linkbtn', onClick: () => { viaSync = !viaSync; paint(); } }, viaSync ? 'Use this device only' : 'New device? Sign in from your sync server') : null),
         h('p', { class: 'authfine' }, icon('lock', 14), 'Encrypted on this device with AES-256. A forgotten password cannot be recovered — you would simply create a new Kalshi key.')));
-      setTimeout(() => (email.value ? pw : email).focus(), 60);
+      // put the cursor in the first field, but never pull it away from a field already being filled in (typing or autofill)
+      setTimeout(() => { if (!form.contains(document.activeElement)) (email.value ? pw : email).focus(); }, 60);
     }
     paint();
     document.body.append(root);

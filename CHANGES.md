@@ -1,3 +1,17 @@
+# v6.6.1
+
+**Fixes the failing Desktop app build, a sign-up form glitch and two order-safety gaps. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds.**
+
+Build
+- The Desktop app build failed in `tests/engine13.mjs`: the "no browser" test still found the Chrome installed on GitHub's runner, so the result depended on how fast Chrome gave up. The test now switches that lookup off (`KQE_APP_BROWSER=none`) and waits for the result instead of a fixed 2.5 s.
+
+App
+- Sign-up screen: the cursor could jump to another box while a field was being filled, ending in "The two passwords do not match".
+
+Money
+- Resting (maker) orders: a second order is no longer placed on a market where one is still waiting.
+- Activity bets: the pre-order check allowed up to 0.5c of expected loss per contract above your setting. It no longer does. Expect slightly fewer activity bets.
+
 # v6.6.0
 
 **Fixes that stop the bot losing money for no reason, a desktop build that no longer fails twice, and sturdier connections. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds.**

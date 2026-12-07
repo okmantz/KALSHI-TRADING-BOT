@@ -52,6 +52,13 @@ test('no browser at all: every opener is tried, the result says what to do, noth
   if (os.platform() === 'linux') for (const c of ['xdg-open', 'gio', 'sensible-browser', 'firefox']) assert.ok(calls.some(([b]) => b === c), c);
 });
 
+test('KQE_APP_BROWSER=none leaves out the installed Chrome / Edge, so the no-browser test does not depend on the computer', () => {
+  const found = { chromebook: false, fsExists: () => true };
+  const isAppWindow = ([, args]) => String(args[0]).startsWith('--app=');
+  assert.ok(openers('http://localhost:8787/', { ...found, env: {} }).some(isAppWindow));
+  assert.ok(!openers('http://localhost:8787/', { ...found, env: { KQE_APP_BROWSER: 'none' } }).some(isAppWindow));
+});
+
 test('falls through to the first opener that works (a launcher that fails is skipped)', async () => {
   if (os.platform() !== 'linux') return;
   const calls = [];
@@ -131,14 +138,15 @@ test('start problem: shown as a page with numbered fixes (and logged), because a
 test('the program from source: starts with NO browser command available, stays up, logs, serves the app', async () => {
   if (os.platform() === 'win32') return;
   const data = tmp(); const port = 19000 + Math.floor(Math.random() * 400) * 2;
-  const p = spawn(process.execPath, [new URL('../desktop/server.mjs', import.meta.url).pathname, '--data', data, '--port', String(port)], { env: { HOME: data, PATH: '/kqe-nonexistent', XDG_CONFIG_HOME: data }, stdio: 'ignore' });
+  const p = spawn(process.execPath, [new URL('../desktop/server.mjs', import.meta.url).pathname, '--data', data, '--port', String(port)], { env: { HOME: data, PATH: '/kqe-nonexistent', XDG_CONFIG_HOME: data, KQE_APP_BROWSER: 'none' }, stdio: 'ignore' });
   try {
     let ok = false;
     for (let i = 0; i < 40 && !ok && p.exitCode === null; i++) { await new Promise((r) => setTimeout(r, 250)); try { ok = (await (await fetch(`http://127.0.0.1:${port}/health`)).json()).ok; } catch { /* not yet */ } }
     assert.ok(ok, 'answers /health');
-    await new Promise((r) => setTimeout(r, 2500)); // the openers have run (and failed) by now
+    const readLog = () => { try { return fs.readFileSync(path.join(data, 'kalshi-quant.log'), 'utf8'); } catch { return ''; } };
+    for (const end = Date.now() + 20_000; Date.now() < end && p.exitCode === null && !/Could not open a browser|Opened http/.test(readLog()); ) await new Promise((r) => setTimeout(r, 50)); // until every opener has had its turn
     assert.equal(p.exitCode, null, 'still running after every way to open a browser failed');
-    const log = fs.readFileSync(path.join(data, 'kalshi-quant.log'), 'utf8');
+    const log = readLog();
     assert.match(log, /--- start:/);
     assert.match(log, /is running on/);
     assert.match(log, /Could not open a browser by itself .*Open http:\/\/localhost:\d+\//);
