@@ -4,6 +4,7 @@
 // and the order is under the absolute dollar cap. Everything else is paper.
 
 import { walkBook, parseFill, CID_PREFIX } from './kalshi.js';
+import { normalizeMarket } from './kalshi.js';
 import { feeDollars } from './fees.js';
 import { rescaleArb } from './arb.js';
 import { num, isNum, sleep } from './util.js';
@@ -107,7 +108,7 @@ export class Executor {
     }
     const notional = count * avg + fee;
     if (live && notional > s.risk.maxOrderUsd + 1e-9) return this._fail(`order $${notional.toFixed(2)} exceeds absolute cap $${s.risk.maxOrderUsd}`);
-    const meta = { tag: activity ? 'activity' : explore ? 'explore' : probation ? 'learning' : manual ? 'manual' : undefined, event: cand.event, category: cand.category, family: cand.family, cluster: cand.cluster, title: cand.title, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons, c0: isNum(cand.price) ? cand.price + (cand.fee1 || 0) : undefined, q0: cand.q, sub0: cand.sub, why: buildWhy(cand, { avg, fee, count }) };
+    const meta = { tag: activity ? 'activity' : explore ? 'explore' : probation ? 'learning' : manual ? 'manual' : undefined, event: cand.event, category: cand.category, family: cand.family, cluster: cand.cluster, title: cand.title, yesSub: cand.yesSub, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons, c0: isNum(cand.price) ? cand.price + (cand.fee1 || 0) : undefined, q0: cand.q, sub0: cand.sub, why: buildWhy(cand, { avg, fee, count }) };
 
     if (!live) {
       if (style === 'maker') {
@@ -321,7 +322,7 @@ export class Executor {
         if (settling.has(key) || m?.result === 'yes' || m?.result === 'no') { out.settling.push(key); continue; }
         L.positions.set(key, {
           ticker: p.ticker, side: p.side, count: p.count, cost: p.exposure, fees: p.fees, openedAt: this.now(), event: m?.event || p.ticker.split('-').slice(0, 2).join('-'), category: m?.cls?.category || 'Other',
-          family: m?.cls?.family || 'other', title: m?.title || p.ticker, closeMs: m?.closeMs ?? null, mode: 'live', adopted: true,
+          family: m?.cls?.family || 'other', title: m?.title || p.ticker, yesSub: m?.yesSub || '', closeMs: m?.closeMs ?? null, mode: 'live', adopted: true, tag: 'outside',
           why: { headline: 'Found on your Kalshi account', text: 'This position was already on your account (opened by hand or by an earlier run). The bot holds it to settlement and counts it in risk limits.', features: {}, family: 'other' },
         });
         out.adopted.push(key);
@@ -333,8 +334,19 @@ export class Executor {
     }
     for (const [key, mine] of [...L.positions]) {
       if (seen.has(key)) continue;
-      const m = markets.get(mine.ticker);
+      let m = markets.get(mine.ticker);
       if (m && (m.result === 'yes' || m.result === 'no')) continue; // settlement bookkeeping handles it
+      // Kalshi no longer lists it. Ask what happened before forgetting it: a market that settled while the app was closed must be booked as a
+      // finished trade (otherwise the win or loss silently vanishes from the history); one that is closed but not yet decided is kept.
+      let fresh = null, asked = true;
+      try {
+        fresh = (await c.marketsByTickers([mine.ticker]))[0] || null;
+        if (!fresh && c.historicalMarket) fresh = await c.historicalMarket(mine.ticker).catch(() => null);
+      } catch { asked = false; }
+      if (!asked) continue; // could not find out right now — try again at the next sync
+      if (fresh) m = normalizeMarket(fresh);
+      if (m && (m.result === 'yes' || m.result === 'no')) { L.settle(mine.ticker, m.result, this.now()); out.settledLate = [...(out.settledLate || []), key]; continue; }
+      if (fresh && m && m.closeMs && m.closeMs <= this.now()) continue; // closed, result not published yet
       L.positions.delete(key); out.dropped.push(key);
     }
     L.cash = cash;

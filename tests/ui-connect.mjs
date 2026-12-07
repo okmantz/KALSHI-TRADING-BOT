@@ -31,6 +31,7 @@ async function scenario(name, { native = false, signed = 'blocked' }) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-S918U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36' });
   if (native) await ctx.addInitScript(() => { window.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android' }; });
   const page = await ctx.newPage();
+  await page.addInitScript(() => { try { localStorage.setItem('kqe.tour.off', '1'); } catch { /* no storage */ } }); // the guided tour is exercised in ui-smoke
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
   await page.route('**/*', async (route) => {
     const req = route.request(), url = req.url();

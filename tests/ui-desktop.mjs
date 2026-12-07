@@ -41,6 +41,7 @@ const EMAIL = 'owen@example.com', PW = 'Corr3ct-horse-battery!';
 async function device(label, url, ctxOpts) {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, ...ctxOpts });
   const page = await ctx.newPage();
+  await page.addInitScript(() => { try { localStorage.setItem('kqe.tour.off', '1'); } catch { /* no storage */ } }); // the guided tour is exercised in ui-smoke
   page.on('pageerror', (e) => errors.push(`${label}: ${e.message}`));
   // only this computer's program may be reached (weather / exchanges / GitHub are not part of this test)
   await page.route('**/*', (r) => (r.request().url().startsWith(url) ? r.continue() : r.abort()));

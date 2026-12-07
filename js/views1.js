@@ -1,4 +1,5 @@
 // views1.js — Dashboard, Scanner, Portfolio, Execution.
+import { fold } from './uikit.js';
 import { h, card, kpi, pill, btn, note, table, cls, signed, money, lineChart, bars, modal, toast, download, toCsv } from './ui.js';
 import { fmtUsd, fmtPct, fmtDur, isNum, fmtNum } from './util.js';
 import { FAMILIES } from './analytics.js';
@@ -11,7 +12,7 @@ const famPill = (f) => pill(f, FAM_TONE[f] || '');
 
 // ------------------------------------------------------------------ Dashboard
 export function dashboard(A) {
-  const root = h('div');
+  const root = h('div', { class: 'stack' });
   const render = () => {
     const e = A.engine, st = e.getState(), L = e.ledger, snap = st.snap, s = e.s;
     const closedPnl = L.stats().pnl;
@@ -57,9 +58,9 @@ export function dashboard(A) {
 const F = { family: 'all', status: 'actionable', q: '' };
 
 export function scanner(A) {
-  const root = h('div');
-  const region = h('div');
-  const arbRegion = h('div');
+  const root = h('div', { class: 'stack' });
+  const region = h('div', { class: 'stack' });
+  const arbRegion = h('div', { class: 'stack' });
   const bar = h('div', { class: 'bar-row' },
     h('label', { class: 'f' }, 'Model', h('select', { onChange: (e) => { F.family = e.target.value; render(); } }, ['all', 'weather', 'rain', 'crypto', 'finance', 'sports', 'calibration'].map((v) => h('option', { value: v, selected: F.family === v }, v)))),
     h('label', { class: 'f' }, 'Show', h('select', { onChange: (e) => { F.status = e.target.value; render(); } }, [['actionable', 'ready + watch'], ['ready', 'ready only'], ['all', 'everything priced']].map(([v, l]) => h('option', { value: v, selected: F.status === v }, l)))),
@@ -121,7 +122,7 @@ export function scanner(A) {
 
 // ------------------------------------------------------------------ Portfolio
 export function portfolio(A) {
-  const root = h('div');
+  const root = h('div', { class: 'stack' });
   const render = () => {
     const e = A.engine, L = e.ledger, snap = L.snapshot(e.markets);
     const pos = [...L.positions.values()].map((p) => {
@@ -166,9 +167,9 @@ export function portfolio(A) {
 
 // ------------------------------------------------------------------ Execution
 export function execution(A) {
-  const root = h('div');
-  const status = h('div');
-  const orders = h('div');
+  const root = h('div', { class: 'stack' });
+  const status = h('div', { class: 'stack' });
+  const orders = h('div', { class: 'stack' });
   const e = A.engine;
     const renderStatus = () => {
     const s = e.s, st = e.getState(), snap = st.snap, r = s.risk;
@@ -179,7 +180,7 @@ export function execution(A) {
     const live = s.mode === 'live';
     status.replaceChildren(
       h('div', { class: 'grid g2' },
-        card('Mode & live arming', h('div', null,
+        card('Mode & live arming', h('div', { class: 'stack' },
           h('div', { class: 'bar-row' },
             h('label', { class: 'f' }, 'Trading mode', h('select', { onChange: (ev) => { A.setMode(ev.target.value); } }, ['paper', 'live'].map((v) => h('option', { value: v, selected: s.mode === v }, v === 'paper' ? 'Paper (simulated fills)' : 'Live (real orders)')))),
             h('label', { class: 'f' }, 'Environment', h('select', { onChange: (ev) => { s.env = ev.target.value; A.save(); e.applySettings(); renderStatus(); } }, [['prod', 'Production'], ['demo', 'Demo (fake money)'], ['prod_legacy', 'Production (legacy host)'], ['demo_legacy', 'Demo (legacy host)']].map(([v, l]) => h('option', { value: v, selected: s.env === v }, l)))),
@@ -189,27 +190,25 @@ export function execution(A) {
             s.liveArmed ? h('div', { class: 'bar-row' }, pill('ARMED', 'neg'), btn('Test connection', () => A.reconnect(), { kind: 'sm', ico: 'refresh' }), btn('Disarm', () => { A.disarmNow ? A.disarmNow() : e.disarm(); renderStatus(); }, { kind: 'good' }))
               : h('div', { class: 'bar-row' }, btn('Arm live trading', () => openGoLive(A), { kind: 'primary', ico: 'bolt' }), btn('Test connection', () => A.reconnect(), { kind: 'sm', ico: 'refresh' })))),
         ),
-        card('Circuit breakers', h('div', null,
+        card('Safety limits', h('div', { class: 'stack' },
           st.kill.on ? note(`KILL SWITCH TRIPPED: ${st.kill.reason}`, 'bad') : st.dayHalt.on ? note('Day halt: ' + st.dayHalt.reason, 'warn') : note('All breakers clear.', 'good'),
           h('div', { class: 'bars' }, meter('Daily loss', dayLoss, r.dailyLossPct), meter('Drawdown', dd, r.maxDrawdownPct), meter('Exposure', exp, r.maxTotalPct)),
-          h('div', { class: 'bar-row', style: { marginTop: '12px' } }, btn('Trip kill switch', async () => { await e.killSwitch('manual'); A.top(); renderStatus(); }, { kind: 'danger' }), btn('Reset kill switch', async () => { await e.resetKill(); renderStatus(); }, { disabled: !st.kill.on })))),
+          h('div', { class: 'rowx wrap' }, btn('Trip kill switch', async () => { await e.killSwitch('manual'); A.top(); renderStatus(); }, { kind: 'danger' }), btn('Reset kill switch', async () => { await e.resetKill(); renderStatus(); }, { disabled: !st.kill.on })))),
       ),
-      h('div', { class: 'grid g2', style: { marginTop: '14px' } },
-        card('Statistical gate (live eligibility)', table('gate', [
-          { k: 'family', label: 'Model', r: (g) => famPill(g.family) },
-          { k: 'ev', label: 'Events', align: 'r', r: (g) => g.score.events },
-          { k: 'sk', label: 'Brier skill', align: 'r', r: (g) => (isNum(g.score.skill) ? fmtPct(g.score.skill) : '—') },
-          { k: 't', label: 't', align: 'r', r: (g) => fmtNum(g.score.t) },
-          { k: 'pt', label: 'Paper ROI', align: 'r', r: (g) => `${g.paper.n} · ${fmtPct(g.paper.roi)}` },
-          { k: 'pass', label: 'Gate', r: (g) => h('div', null, pill(g.pass ? 'PASS' : 'blocked', g.pass ? 'pos' : 'warn'), g.pass ? null : h('div', { class: 't2' }, g.reasons[0])) },
-        ], FAMILIES.map((f) => st.gates[f]).filter(Boolean))),
-        card('Manual ticket', h('div', null, note('Manual orders bypass the model gate (not the kill switch, size caps, or live arming).'), manualTicket(A)))),
+      card('Manual order', h('div', { class: 'stack' }, note('Manual orders skip the accuracy check. The kill switch, size caps and live arming still apply.'), manualTicket(A))),
+      fold(A, 'ctl-gate', 'Which strategies may bet full size', table('gate', [
+        { k: 'family', label: 'Strategy', r: (g) => famPill(g.family) },
+        { k: 'pass', label: 'Allowed?', r: (g) => pill(g.pass ? 'yes' : 'not yet', g.pass ? 'pos' : 'warn') },
+        { k: 'why', label: 'Why not', r: (g) => h('small', { class: 'muted' }, g.pass ? '' : g.reasons[0] || '') },
+        { k: 'ev', label: 'Events', align: 'r', r: (g) => g.score.events },
+        { k: 'sk', label: 'Skill', align: 'r', r: (g) => (isNum(g.score.skill) ? fmtPct(g.score.skill) : '—') },
+      ], FAMILIES.map((f) => st.gates[f]).filter(Boolean)), { sub: 'A strategy has to beat the market price first' }),
     );
   };
   const renderOrders = () => {
     const rows = [...e.executor.orderLog].reverse().map((o) => ({ ts: o.ts, ticker: o.body.ticker, side: o.body.side, count: o.body.count, status: o.status, filled: o.fill.count, id: o.id }));
     const fills = [...e.ledger.fills].reverse().slice(0, 100);
-    orders.replaceChildren(h('div', { class: 'grid g2' },
+    orders.replaceChildren(fold(A, 'ctl-fills', 'Fills and exchange order log', h('div', { class: 'stack' },
       card('Fills', table('fills', [
         { k: 'ts', label: 'Time', r: (f) => new Date(f.ts).toLocaleTimeString() }, { k: 'type', label: '', r: (f) => pill(f.type, f.type === 'buy' ? 'pos' : 'neg') },
         { k: 'ticker', label: 'Market', r: (f) => h('span', { class: 'mono' }, f.ticker) }, { k: 'side', label: 'Side', r: (f) => f.side.toUpperCase() },
@@ -218,7 +217,7 @@ export function execution(A) {
       card('Exchange order log (live)', table('olog', [
         { k: 'ts', label: 'Time', r: (o) => new Date(o.ts).toLocaleTimeString() }, { k: 'ticker', label: 'Market', r: (o) => h('span', { class: 'mono' }, o.ticker) }, { k: 'side', label: 'Side' },
         { k: 'count', label: 'Qty', align: 'r' }, { k: 'filled', label: 'Filled', align: 'r' }, { k: 'status', label: 'Status' },
-      ], rows, { empty: 'No live orders sent this session.' }))));
+      ], rows, { empty: 'No live orders sent this session.' }))), { sub: 'The raw record of every order' }));
   };
   root.append(status, orders);
   renderStatus(); renderOrders();

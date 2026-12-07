@@ -279,7 +279,7 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
   function rawMarket(mk, ev, t) {
     const q = quote(mk, ev, t);
     const o = {
-      ticker: mk.ticker, event_ticker: ev.ticker, series_ticker: ev.series, title: mk.title, subtitle: '', yes_sub_title: mk.yes_sub_title || '', no_sub_title: mk.no_sub_title || '',
+      ticker: mk.ticker, event_ticker: ev.ticker, series_ticker: ev.series, title: mk.title, subtitle: '', yes_sub_title: mk.yes_sub_title || (!String(ev.series).startsWith('KXHIGH') ? '' : mk.strike_type === 'between' ? `${mk.floor_strike}° to ${mk.cap_strike}°` : mk.strike_type === 'greater' ? `${mk.floor_strike + 1}° or above` : mk.strike_type === 'less' ? `${mk.cap_strike - 1}° or below` : ''), no_sub_title: mk.no_sub_title || '',
       status: q.settled ? 'finalized' : 'active', market_type: 'binary', open_time: new Date(ev.open).toISOString(), close_time: new Date(ev.close).toISOString(),
       strike_type: mk.strike_type === 'structured' ? undefined : mk.strike_type, floor_strike: mk.floor_strike ?? undefined, cap_strike: mk.cap_strike ?? undefined,
       result: q.res, expiration_value: q.settled ? mk.expiration_value ?? '' : '', rules_primary: mk.rules || 'SIMULATED market — demo data.',
@@ -562,6 +562,11 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
         return [200, { markets: out, cursor: '' }];
       }
       if (q.status === 'settled' && q.series_ticker) return [200, { markets: histMarkets(q.series_ticker).map(rawHist), cursor: '' }];
+      if (q.status === 'settled') { // the whole exchange, by settlement time (what the deep scan lists)
+        const lo = (+q.min_settled_ts || 0) * 1000, hi = q.max_settled_ts ? +q.max_settled_ts * 1000 : Infinity;
+        const all = HIST_SERIES.flatMap((sr) => histMarkets(sr).map(rawHist)).filter((x) => { const ts = Date.parse(x.close_time); return ts >= lo && ts <= hi; });
+        return [200, { markets: all.slice(0, +q.limit || 1000), cursor: '' }];
+      }
       // GET /markets?series_ticker=X&status=open — every open market of one series (what the scanner uses to reach the model-backed series by name)
       if (q.series_ticker && q.status === 'open') {
         const list = [];
@@ -572,6 +577,19 @@ export function createDemoWorld({ now = () => Date.now(), seed = 'kqe-demo-1' } 
       const list = [];
       for (const ev of activeEvents(t, from, to)) for (const mk of ev.markets) list.push(rawMarket(mk, ev, t));
       return [200, { markets: list, cursor: '' }];
+    }
+    if (method === 'GET' && p === '/markets/candlesticks') {
+      const markets = String(q.market_tickers || '').split(',').slice(0, 100).map((tk) => {
+        let h = hist.byTicker.get(tk);
+        if (!h) { histMarkets(tk.split('-')[0]); h = hist.byTicker.get(tk); }
+        return { market_ticker: tk, candlesticks: h ? histCandles(h, +q.start_ts, +q.end_ts) : [] };
+      });
+      return [200, { markets }];
+    }
+    if (method === 'GET' && (m = /^\/events\/([^/]+)$/.exec(p))) {
+      const tk = decodeURIComponent(m[1]);
+      for (const ev of activeEvents(t, t - 7 * DAY, t + 14 * 24 * HOUR)) if (ev.markets.some((mk) => mk.ticker.startsWith(tk + '-'))) return [200, { event: { event_ticker: tk, title: ev.markets[0].title || ev.title || tk, sub_title: ev.subTitle || '' } }];
+      return [200, { event: { event_ticker: tk, title: tk + ' (demo event)', sub_title: '' } }];
     }
     if (method === 'GET' && (m = /^\/series\/([^/]+)\/markets\/([^/]+)\/candlesticks$/.exec(p))) {
       const h = hist.byTicker.get(decodeURIComponent(m[2])) || (histMarkets(decodeURIComponent(m[1])), hist.byTicker.get(decodeURIComponent(m[2])));

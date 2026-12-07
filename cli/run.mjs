@@ -63,6 +63,8 @@ const wantLive = s.mode === 'live';
 if (wantLive && !E.KALSHI_ENV) { console.error('Live mode needs KALSHI_ENV set on purpose: demo (practice money) or prod (real money). The default is not assumed for you.'); process.exit(2); }
 s.liveArmed = false; // armed below, only after the account has been read successfully
 
+if (runMinutes && runMinutes < 25) s.learn.deepMaxMarkets = Math.min(s.learn.deepMaxMarkets ?? 12000, 2500); // a short scheduled run must be able to finish its scan
+
 const store = await openStore({ file: stateFile });
 const engine = new Engine({ settings: s, store });
 await engine.init();

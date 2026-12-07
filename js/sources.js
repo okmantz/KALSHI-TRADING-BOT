@@ -40,7 +40,17 @@ export const DETERMINISTIC_ALIASES = {
   ncep_hrrr_conus: ['gfs_hrrr', 'hrrr_conus'],
 };
 /** short, stable names for the per-city bias tracker and the explanation text */
-export const DETERMINISTIC_LABEL = { ncep_nbm_conus: 'NBM', ncep_hrrr_conus: 'HRRR' };
+export const DETERMINISTIC_LABEL = { ncep_nbm_conus: 'NBM', ncep_hrrr_conus: 'HRRR', gem_seamless: 'GEM', ukmo_seamless: 'UKMO' };
+
+/**
+ * How this device can reach Yahoo Finance (it sends no CORS headers, so an ordinary web page cannot call it):
+ * 'relay' = through the desktop program, 'direct' = Android app / 24/7 runner, 'blocked' = the website.
+ */
+export function yahooRoute(g = globalThis) {
+  if (g.KQE_DESKTOP) return 'relay';
+  if (typeof g.window === 'undefined' || g.Capacitor?.isNativePlatform?.()) return 'direct';
+  return 'blocked';
+}
 
 const isBadName = (e) => /HTTP (400|404|422)\b/.test(String(e?.message || e));
 
@@ -374,7 +384,13 @@ export class Sources {
   // ---------- stock indices / commodities (free Yahoo Finance chart endpoint; no browser CORS → runner only) ----------
   /** { price, ts, bars:[{t,c}] } for a symbol such as ^GSPC, ^VIX, CL=F */
   async yahooChart(sym, interval = '5m', range = '5d') {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=${interval}&range=${range}&includePrePost=false`;
+    const route = yahooRoute();
+    if (route === 'blocked') {
+      this.health.yahoo = { ok: false, na: true, ts: this.now(), err: 'Web browsers cannot call Yahoo. It works in the desktop app, the Android app and the 24/7 runner.' };
+      throw new Error('Yahoo Finance is not reachable from a web page');
+    }
+    const base = route === 'relay' ? `${globalThis.location?.origin || ''}/data/yahoo` : 'https://query1.finance.yahoo.com';
+    const url = `${base}/v8/finance/chart/${encodeURIComponent(sym)}?interval=${interval}&range=${range}&includePrePost=false`;
     const headers = typeof window === 'undefined' ? { 'User-Agent': 'Mozilla/5.0 (compatible; kalshi-quant-engine)' } : undefined;
     const j = await this.json('yahoo', url, interval === '1d' ? 30 * 60_000 : 60_000, { headers });
     const r = j?.chart?.result?.[0];

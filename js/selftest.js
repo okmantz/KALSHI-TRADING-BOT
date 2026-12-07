@@ -24,6 +24,7 @@ function makeRig(seed, tweak) {
   const now = () => clock.t;
   const world = createDemoWorld({ now, seed });
   const s = demoSettings(DEFAULTS);
+  s.learn.deepScan = false; // the self-test checks the trading path, not the multi-minute history study
   s.risk.dailyLossPct = 0.9; s.risk.maxDrawdownPct = 0.9; // so a losing streak cannot stop the coverage run (breakers are tested separately)
   tweak?.(s);
   const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: world.fetchImpl, now, demo: true });

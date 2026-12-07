@@ -246,12 +246,18 @@ A browser tab only trades while it is open and the computer is awake. For true 2
 
 ## Reading the screens
 
-- **Home** — your balance, today's result, best opportunities, safety gate and data-feed health.
+- **Home** — total profit and loss, account value, what the bot is doing right now, how much it trades, your latest bets and the next ones in line.
 - **Markets** — everything the bot has priced, with the reason it is or is not tradeable.
-- **Trades** — open positions, history, and the ARM / kill-switch controls. Tap any trade to see why it was taken.
-- **Strategies** — each bot's accuracy against the market, the Edge Map, the Strategy Lab and backtests.
-- **Sources** — where every number comes from, with links you can open, and whether each feed is working right now.
+- **Trades** — every bet, grouped by day. Tap one to see the event (who played whom), what you bet, the price and fees, how it ended and why it was placed. Also the order journal and the safety controls.
+- **Bots** — your strategies, Performance, Model accuracy, the Edge Map, the Strategy Lab, Backtest and Self-test.
+- **Learning** — the history study, what the bot has noticed about prices, the scorecard and the data sources.
 - **Settings** — account, Kalshi connection, style, risk, scanning, execution, backup.
+
+A **60-second tour** runs the first time you open the app. Replay it from the Guide.
+
+**Pace** (Home) sets how many bets a day the bot aims for: Calm 2, Steady 4, Busy 10, Max 20. The extra bets that fill the pace are small and are expected to lose a little to the spread and fees, so a faster pace costs more. It is not a profit setting.
+
+**History study.** After the first successful Kalshi connection (or once the bot is running) it reads recently settled markets and their prices before closing, then repeats weekly. It takes a few minutes.
 
 ## Troubleshooting
 

@@ -52,6 +52,16 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   check(true, 'account created, onboarding shown');
   await page.screenshot({ path: `${shots}/${label}-0-welcome.png` });
   await page.click('.choice.rec'); // Try the demo
+  // ---- the guided tour appears once, walks 8 steps with Next, and stays gone
+  await page.waitForSelector('.tour .tourbox', { timeout: 20000 });
+  let steps = 0;
+  while (await page.isVisible('.tour .tournext')) {
+    await page.waitForTimeout(450);
+    if (steps === 0 || steps === 3) await page.screenshot({ path: `${shots}/${label}-tour-${steps + 1}.png` });
+    await page.click('.tour .tournext'); steps++;
+    if (steps > 20) break;
+  }
+  check(steps === 8 && !(await page.isVisible('.tour')), `guided tour: ${steps} steps, then it closes`);
   await page.waitForSelector('.shell', { timeout: 20000 });
   await page.waitForFunction(() => window.KQE.engine.scan.lastFull > 0, null, { timeout: 20000 });
   check(await page.evaluate(() => window.KQE.mode === 'demo' && window.KQE.engine.running), 'demo started from onboarding');
@@ -75,6 +85,45 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   await page.evaluate(() => { location.hash = 'research'; }); await page.waitForTimeout(300);
   await page.click('.tabs button:has-text("Learning")'); await page.waitForTimeout(300);
   check((await page.textContent('main')).includes('What the bot is doing'), 'Research → Learning leads with the status card');
+  // ---- no two boxes may touch, on any strategies / trades tab
+  const touching = () => page.evaluate(() => {
+    const boxes = [...document.querySelectorAll('main .card, main .fold, main .kpi, main .verdict, main .tradecard, main .strat')].filter((x) => x.getClientRects().length && !x.closest('details:not([open]) > .fbody'));
+    const bad = [];
+    for (let a = 0; a < boxes.length; a++) for (let b = a + 1; b < boxes.length; b++) {
+      const A = boxes[a], B = boxes[b];
+      if (A.contains(B) || B.contains(A)) continue;
+      const r = A.getBoundingClientRect(), q = B.getBoundingClientRect();
+      const gx = Math.max(q.left - r.right, r.left - q.right), gy = Math.max(q.top - r.bottom, r.top - q.bottom);
+      if (gx < 6 && gy < 6) bad.push(`${A.className} ~ ${B.className}`);
+    }
+    return bad.slice(0, 3);
+  });
+  for (const [hash, tabs] of [['home', ['']], ['strategies', ['My strategies', 'Edge Map', 'Performance', 'Model accuracy', 'Strategy Lab', 'Backtest', 'Self-test']], ['trades', ['All trades', 'Order journal', 'Live & risk controls']], ['research', ['Learning', 'Scorecard', 'Data sources']]]) {
+    await page.evaluate((x) => { location.hash = x; }, hash); await page.waitForTimeout(350);
+    for (const t of tabs) {
+      if (t) { await page.click(`.tabs button:has-text("${t}")`); await page.waitForTimeout(350); }
+      const bad = await touching();
+      check(!bad.length, `${hash}${t ? ' / ' + t : ''}: boxes are spaced apart ${bad.length ? JSON.stringify(bad) : ''}`);
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      check(over <= 2, `${hash}${t ? ' / ' + t : ''}: no horizontal overflow (${over}px)`);
+      const main = await page.textContent('main');
+      check(!/\[object Object\]|undefined|NaN/.test(main), `${hash}${t ? ' / ' + t : ''}: no broken values on screen ${(main.match(/.{20}(\[object Object\]|undefined|NaN).{10}/) || [''])[0]}`);
+      await page.screenshot({ path: `${shots}/${label}-tab-${hash}-${(t || 'main').replace(/\W+/g, '')}.png`, fullPage: true });
+    }
+  }
+  // ---- a trade opens and says what it was
+  await page.waitForFunction(() => window.KQE.engine.trades().length > 0, null, { timeout: 60000 }).catch(() => {});
+  if (await page.evaluate(() => window.KQE.engine.trades().length > 0)) {
+    await page.evaluate(() => { location.hash = 'trades'; }); await page.waitForTimeout(300);
+    await page.click('.tabs button:has-text("All trades")'); await page.waitForTimeout(300);
+    await page.screenshot({ path: `${shots}/${label}-trades-list.png` });
+    await page.click('main .tradecard.rich >> nth=0');
+    await page.waitForSelector('.tradesheet', { timeout: 5000 }); await page.waitForTimeout(700);
+    const sheet = await page.textContent('.modal');
+    check(/Your bet/.test(sheet) && /The event/.test(sheet) && !/Loading the details/.test(sheet), 'trade sheet shows the event and the bet');
+    await page.screenshot({ path: `${shots}/${label}-trade-sheet.png` });
+    await page.click('.modal footer button:has-text("Close")');
+  } else check(false, 'demo placed at least one trade to inspect');
   // ---- new screens
   await page.evaluate(() => { location.hash = 'strategies'; }); await page.waitForTimeout(300);
   await page.click('.tabs button:has-text("Edge Map")');

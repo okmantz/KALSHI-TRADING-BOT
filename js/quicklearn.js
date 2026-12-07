@@ -337,7 +337,7 @@ export async function quickLearn(eng, { days, maxSeries = 28, maxMarkets = 520, 
     const old = stored.filter((r) => !seen.has(`${r.ticker}|${r.h}`) && !(r.live && seenT.has(r.ticker))).map((r) => ({ m: { ticker: r.ticker, event: r.event, series: r.series, closeMs: r.closeTs * 1000 }, cls: { category: r.category }, h: r.h, snapMs: r.closeTs * 1000 - r.h * 3600_000, bid: r.bid, ask: r.ask, result: r.result, approx: !!r.approx }));
     const all = [...old, ...snaps];
     const { rows: oos, table } = baselineWalkForward(all);
-    for (const r of oos) pushRow(r.sn, 'calibration', r.sn.cls.category, { pRaw: r.r.p, se: r.r.se, features: { kind: 'table', n: r.r.n, shift: +r.r.shift.toFixed(4) } });
+    for (const r of oos.slice(-12000)) pushRow(r.sn, 'calibration', r.sn.cls.category, { pRaw: r.r.p, se: r.r.se, features: { kind: 'table', n: r.r.n, shift: +r.r.shift.toFixed(4) } });
     const sc = scoreFamily(add.filter((r) => r.family === 'calibration'));
     table.val = { ts: eng.now(), n: table.n, events: sc.events, skill: Number.isFinite(sc.skill) ? sc.skill : null, t: sc.t, ok: sc.events >= (s.gate?.minEvents ?? 30) && sc.skill > 0 && sc.t >= (s.gate?.minT ?? 1.65) };
     await eng.setPriceTable(table);

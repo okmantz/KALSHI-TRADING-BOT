@@ -4,7 +4,7 @@ import { passwordStrength, validEmail } from './accounts.js';
 import { createSync } from './sync.js';
 import { isNativeApp } from './platform.js';
 
-const SYNC_KEY = 'kqe.syncurl', REMEMBER_KEY = 'kqe.remember';
+const SYNC_KEY = 'kqe.syncurl', REMEMBER_KEY = 'kqe.remember', LAST_EMAIL = 'kqe.lastEmail'; // kept only in this browser: a new device starts empty
 const lsGet = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 
@@ -33,6 +33,7 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
         [...meter.children].forEach((b, i) => { b.className = pw.value && i < st.score ? 's' + st.score : ''; });
         mlabel.textContent = pw.value ? `${st.label}${st.hints.length ? ' — ' + st.hints.join(' · ') : ''}` : '';
       });
+      if (mode === 'in') email.value = lsGet(LAST_EMAIL);
       const submit = h('button', { class: 'btn primary lg', type: 'submit' }, mode === 'up' ? 'Create account' : 'Sign in');
       const form = h('form', { class: 'authform', onSubmit: async (ev) => {
         ev.preventDefault(); err.textContent = '';
@@ -47,6 +48,7 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
           }
           lsSet(REMEMBER_KEY, remember ? '1' : '0');
           const session = mode === 'up' ? await accounts.create(email.value, pw.value, { adoptLegacy: hasLegacy, remember }) : await accounts.signIn(email.value, pw.value, { remember });
+          lsSet(LAST_EMAIL, remember ? email.value.trim().toLowerCase() : '');
           finish({ session, fresh: mode === 'up' });
         } catch (e) { err.textContent = e.message || String(e); submit.disabled = false; submit.classList.remove('busy'); }
       } },
@@ -73,7 +75,7 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
           restore,
           mode === 'in' ? h('button', { type: 'button', class: 'linkbtn', onClick: () => { viaSync = !viaSync; paint(); } }, viaSync ? 'Use this device only' : 'New device? Sign in from your sync server') : null),
         h('p', { class: 'authfine' }, icon('lock', 14), 'Encrypted on this device with AES-256. A forgotten password cannot be recovered — you would simply create a new Kalshi key.')));
-      setTimeout(() => email.focus(), 60);
+      setTimeout(() => (email.value ? pw : email).focus(), 60);
     }
     paint();
     document.body.append(root);

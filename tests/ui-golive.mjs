@@ -52,6 +52,7 @@ await ctx.route('**/*', async (route) => {
   return route.abort(); // weather / exchanges are not part of this test
 });
 const page = await ctx.newPage();
+await page.addInitScript(() => { try { localStorage.setItem('kqe.tour.off', '1'); } catch { /* no storage */ } }); // the guided tour is exercised in ui-smoke
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('dialog', (d) => d.accept()); // "Reset every slider…?" confirm
 const state = () => page.evaluate(() => { const A = window.KQE; return { mode: A.mode, armed: !!A.real.s.liveArmed, signer: !!A.real.signer, auto: !!A.real.s.autoTrade, running: !!A.engine.running, gate: A.real.s.edge.requireGate, conn: A.conn?.state, bal: A.conn?.balance }; });

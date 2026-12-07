@@ -12,8 +12,8 @@ export function sourcesFor(c) {
   switch (c.family) {
     case 'weather':
       out.push(
-        { key: 'open-meteo-ensemble', role: 'Forecast', name: `Open-Meteo ensembles${f.src ? ` (${String(f.src).replace(/\(\d+\)/g, '').split('+').filter((x) => !['NWS', 'NBM', 'HRRR'].includes(x)).join(', ')})` : ''}`, url: 'https://open-meteo.com/en/docs/ensemble-api', detail: 'Dozens of GFS / ECMWF / ICON model runs for the same day; their spread is the forecast uncertainty.', used: true },
-        { key: 'open-meteo-hires', role: 'Forecast', name: 'NOAA National Blend of Models + HRRR (high-resolution US systems)', url: 'https://open-meteo.com/en/docs/gfs-api', detail: 'NBM is the calibrated blend NWS forecasters start from; HRRR is a 3 km model refreshed every hour (best for same-day highs/lows). Each one\'s bias in this city is learned from settled days.', used: /NBM|HRRR/.test(String(f.src || '')) },
+        { key: 'open-meteo-ensemble', role: 'Forecast', name: `Open-Meteo ensembles${f.src ? ` (${String(f.src).replace(/\(\d+\)/g, '').split('+').filter((x) => !['NWS', 'NBM', 'HRRR', 'GEM', 'UKMO'].includes(x)).join(', ')})` : ''}`, url: 'https://open-meteo.com/en/docs/ensemble-api', detail: 'Dozens of GFS / ECMWF / ICON model runs for the same day; their spread is the forecast uncertainty.', used: true },
+        { key: 'open-meteo-hires', role: 'Forecast', name: 'NOAA NBM + HRRR, Canada GEM, UK Met Office (single high-resolution runs)', url: 'https://open-meteo.com/en/docs/gfs-api', detail: 'NBM is the calibrated blend NWS forecasters start from; HRRR is a 3 km model refreshed every hour (best for same-day highs/lows). Each one\'s bias in this city is learned from settled days.', used: /NBM|HRRR|GEM|UKMO/.test(String(f.src || '')) },
         { key: 'nws', role: 'Forecast', name: 'National Weather Service hourly forecast', url: f.lat ? `https://forecast.weather.gov/MapClick.php?lat=${f.lat}&lon=${f.lon}` : 'https://forecast.weather.gov', detail: 'The official US forecast, blended with the ensembles.', used: /NWS/.test(f.src || '') },
         { key: 'nws-obs', role: 'Live observation', name: `NWS station ${f.station || ''} observations`, url: f.station ? `https://www.weather.gov/wrh/timeseries?site=${f.station}` : 'https://www.weather.gov', detail: 'Temperatures already recorded today at the settlement station lock in part of the answer.', used: f.obs !== null && f.obs !== undefined },
         { key: 'nws-climate', role: 'Settlement source', name: 'NWS Daily Climate Report', url: 'https://www.weather.gov/wrh/climate', detail: `Kalshi settles on this report. Station check: ${f.stationCheck === 'match' ? "the market's rules name this station" : f.stationCheck === 'mismatch' ? 'the rules name a DIFFERENT station — not traded' : 'rules do not name a station; city on the verified list'}.`, used: true },
@@ -31,7 +31,7 @@ export function sourcesFor(c) {
       );
       break;
     case 'finance':
-      out.push({ key: 'yahoo', role: 'Live level & implied volatility', name: 'Yahoo Finance chart data (index/commodity + its VIX-type volatility index)', url: `https://finance.yahoo.com/quote/${encodeURIComponent(f.asset === 'SPX' ? '^GSPC' : f.asset === 'NDX' ? '^NDX' : f.asset === 'DJI' ? '^DJI' : f.asset === 'WTI' ? 'CL=F' : 'GC=F')}`, detail: 'Latest level, 5-minute bars for realised volatility, and the options market\'s own volatility index. Works in the 24/7 runner (browsers cannot call it).', used: true });
+      out.push({ key: 'yahoo', role: 'Live level & implied volatility', name: 'Yahoo Finance chart data (index/commodity + its VIX-type volatility index)', url: `https://finance.yahoo.com/quote/${encodeURIComponent(f.asset === 'SPX' ? '^GSPC' : f.asset === 'NDX' ? '^NDX' : f.asset === 'DJI' ? '^DJI' : f.asset === 'WTI' ? 'CL=F' : 'GC=F')}`, detail: 'Latest level, 5-minute bars for realised volatility, and the options market\'s own volatility index. Works in the desktop app, Android app and 24/7 runner (web pages cannot call it).', used: true });
       break;
     case 'sports':
       out.push(
@@ -55,17 +55,27 @@ export function withHealth(list, health = {}) {
 
 /** the full catalogue for the Data page: every feed the bot can use, what it is for, and its link */
 export const FEEDS = [
+  { key: 'kalshi', name: 'Kalshi API', feeds: 'Everything', url: 'https://docs.kalshi.com', cost: 'Free', detail: 'Markets, order books, rules, your balance and orders.' },
   { key: 'open-meteo-ensemble', name: 'Open-Meteo ensembles', feeds: 'Weather · Rain', url: 'https://open-meteo.com/en/docs/ensemble-api', cost: 'Free', detail: 'GFS, ECMWF IFS and ICON ensemble members — the same model runs professional forecasters use.' },
   { key: 'open-meteo-prev', name: 'Open-Meteo previous runs', feeds: 'Weather calibration', url: 'https://open-meteo.com/en/docs/previous-runs-api', cost: 'Free', detail: 'What the forecast said yesterday vs what happened — used to measure each city\'s forecast bias and error.' },
-  { key: 'open-meteo-hires', name: 'NOAA NBM + HRRR (via Open-Meteo)', feeds: 'Weather', url: 'https://open-meteo.com/en/docs/gfs-api', cost: 'Free', detail: 'National Blend of Models and the 3 km HRRR, both updated hourly — two more independent votes on each day\'s high/low, each with its own learned per-city bias.' },
+  { key: 'open-meteo-hires', name: 'NBM · HRRR · GEM · UK Met Office', feeds: 'Weather', url: 'https://open-meteo.com/en/docs/gfs-api', cost: 'Free', detail: 'NOAA\'s National Blend of Models and 3 km HRRR, Environment Canada\'s GEM and the UK Met Office model — four more independent votes on each day\'s high/low, each with its own learned per-city bias.' },
   { key: 'nws', name: 'NWS hourly forecast', feeds: 'Weather', url: 'https://www.weather.gov/documentation/services-web-api', cost: 'Free', detail: 'The official US National Weather Service forecast.' },
   { key: 'nws-obs', name: 'NWS station observations', feeds: 'Weather', url: 'https://www.weather.gov/documentation/services-web-api', cost: 'Free', detail: 'Live readings at the exact station Kalshi settles on.' },
   { key: 'coinbase', name: 'Coinbase Exchange', feeds: 'Crypto', url: 'https://docs.cdp.coinbase.com/exchange/introduction/welcome', cost: 'Free', detail: 'Spot price and candles.' },
   { key: 'kraken', name: 'Kraken', feeds: 'Crypto', url: 'https://docs.kraken.com/api/', cost: 'Free', detail: 'Second core venue of the price consensus (and fallback if Coinbase is unreachable).' },
   { key: 'bitstamp', name: 'Bitstamp · Gemini · Crypto.com · Bullish', feeds: 'Crypto', url: 'https://www.cfbenchmarks.com/data/indices/BRTI', cost: 'Free', detail: 'With Coinbase and Kraken: six of the seven exchanges in the CME CF Real Time Index that Kalshi settles crypto on. Median of all that answer; a venue >0.5% off is out-voted.' },
   { key: 'deribit', name: 'Deribit DVOL', feeds: 'Crypto', url: 'https://www.deribit.com/statistics/BTC/volatility-index', cost: 'Free', detail: 'Implied volatility from the BTC / ETH options market.' },
-  { key: 'yahoo', name: 'Yahoo Finance charts', feeds: 'Indices & commodities (runner only)', url: 'https://finance.yahoo.com', cost: 'Free', detail: 'S&P 500 / Nasdaq / Dow / oil / gold levels and the VIX-type volatility indices. Browsers cannot call it, so this feed works in the 24/7 runner.' },
+  { key: 'yahoo', name: 'Yahoo Finance charts', feeds: 'Indices & commodities', url: 'https://finance.yahoo.com', cost: 'Free', detail: 'S&P 500 / Nasdaq / Dow / oil / gold levels and the VIX-type volatility indices. Web pages cannot call it: it works in the desktop app, the Android app and the 24/7 runner.' },
   { key: 'espn', name: 'ESPN scoreboard', feeds: 'Sports', url: 'https://www.espn.com', cost: 'Free', detail: 'Live scores, clocks and a pre-game line.' },
   { key: 'odds-api', name: 'The Odds API', feeds: 'Sports (optional)', url: 'https://the-odds-api.com', cost: 'Free tier, your own key', detail: 'Consensus of many sportsbooks, margin removed — the best free pre-game probability.' },
-  { key: 'kalshi', name: 'Kalshi API', feeds: 'Everything', url: 'https://docs.kalshi.com', cost: 'Free', detail: 'Markets, order books, rules, your balance and orders.' },
+  { key: 'espn-history', name: 'ESPN team history', feeds: 'Sports', url: 'https://www.espn.com', cost: 'Free', detail: 'Recent results used to rate each team.', onDemand: true },
+  { key: 'espn-injuries', name: 'ESPN injury report', feeds: 'Sports', url: 'https://www.espn.com', cost: 'Free', detail: 'Who is out or doubtful.', onDemand: true },
+  { key: 'espn-tennis', name: 'ESPN tennis', feeds: 'Sports · tennis', url: 'https://www.espn.com/tennis', cost: 'Free', detail: 'Live tennis scores.', onDemand: true },
+  { key: 'pandascore', name: 'PandaScore', feeds: 'Esports (optional key)', url: 'https://pandascore.co', cost: 'Free tier, your own key', detail: 'Esports schedules and results.', onDemand: true, needsKey: 'pandascoreKey' },
+  { key: 'polymarket', name: 'Polymarket', feeds: 'Politics · Economics · Culture · World', url: 'https://polymarket.com', cost: 'Free', detail: 'A second market\'s price on the same question, used only when the wording matches closely.' },
+  { key: 'votehub', name: 'VoteHub polls', feeds: 'Politics', url: 'https://votehub.com', cost: 'Free', detail: 'Approval and election polls.' },
+  { key: 'federal-register', name: 'Federal Register', feeds: 'Politics', url: 'https://www.federalregister.gov', cost: 'Free', detail: 'Official record of executive orders and other presidential documents.' },
+  { key: 'govtrack', name: 'GovTrack', feeds: 'Politics', url: 'https://www.govtrack.us', cost: 'Free', detail: 'Where each bill stands.' },
+  { key: 'gdelt', name: 'GDELT news search', feeds: 'News guard', url: 'https://www.gdeltproject.org', cost: 'Free', detail: 'Breaking-news bursts that make the bot stand aside.' },
+  { key: 'rss', name: 'News feeds (RSS)', feeds: 'News guard', url: 'https://www.federalreserve.gov/feeds/feeds.htm', cost: 'Free', detail: 'Official and newswire headlines.', onDemand: true },
 ];

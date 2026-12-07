@@ -10,7 +10,7 @@ const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ?
 const minutes = +arg('minutes', 120), seed = arg('seed', 'kqe-cli-demo');
 let t = Date.parse('2026-06-10T12:00:00Z');
 const world = createDemoWorld({ now: () => t, seed });
-const s = demoSettings(DEFAULTS); s.autoTrade = true;
+const s = demoSettings(DEFAULTS); s.autoTrade = true; s.learn.deepScan = false;
 const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: world.fetchImpl, now: () => t, demo: true });
 await eng.init(); eng.running = true;
 let i = 0;

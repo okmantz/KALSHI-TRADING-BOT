@@ -27,10 +27,26 @@ export function sourceList(c, health = {}) {
 // ------------------------------------------------------------------ Sources page
 export function sourcesPage(A) {
   const root = h('div', { class: 'stack' });
+  let busy = false;
+  const checkAll = async (force) => {
+    if (busy || !A.engine.probeSources) return;
+    busy = true; render();
+    try { await A.engine.probeSources({ force }); } catch (err) { console.warn('probe', err); }
+    busy = false; if (root.isConnected) render();
+  };
   const render = () => {
     const e = A.engine, st = e.getState(), health = st.health || {}, s = e.s;
     const live = FEEDS.map((f) => ({ ...f, h: health[f.key] }));
-    const okN = live.filter((f) => f.h?.ok).length, badN = live.filter((f) => f.h && !f.h.ok).length;
+    const okN = live.filter((f) => f.h?.ok).length, badN = live.filter((f) => f.h && !f.h.ok && !f.h.na).length;
+    const dot = (x) => (x?.ok ? 'ok' : x && !x.na ? 'bad' : 'na');
+    const stat = (f) => {
+      if (f.h?.ok) return `Working · last answer ${ago(f.h.ts)}${isNum(f.h.ms) ? ` · ${f.h.ms} ms` : ''}`;
+      if (f.h?.na) return `Not available here: ${String(f.h.err).slice(0, 120)}`;
+      if (f.h) return `Failing: ${String(f.h.err).slice(0, 120)}`;
+      if (f.needsKey) return 'Optional: needs your own free key';
+      if (f.onDemand) return 'Used only when a market needs it';
+      return busy ? 'Checking now…' : 'Not checked yet';
+    };
     const top = e.cands.filter((c) => c.status !== 'no-edge').slice(0, 6);
     const odds = h('input', { type: 'text', value: s.sports.oddsApiKey || '', placeholder: 'Paste a free key from the-odds-api.com (optional)', autocomplete: 'off', spellcheck: 'false', onChange: (ev) => { s.sports.oddsApiKey = ev.target.value.trim(); A.save(); e.applySettings(); toast(s.sports.oddsApiKey ? 'Odds key saved — sports now use sportsbook consensus' : 'Odds key removed'); } });
     root.replaceChildren(
@@ -40,10 +56,10 @@ export function sourcesPage(A) {
         h('p', { class: 'muted' }, 'The bot never invents a number. Each prediction is built from the public feeds below — open any link to check the raw data yourself. Tap a market anywhere in the app to see exactly which feeds shaped its price.'),
         h('div', { class: 'kpis' }, kpi('Feeds working', String(okN), `of ${FEEDS.length} catalogued`, okN ? 'pos' : ''), kpi('Feeds failing', String(badN), badN ? 'will be skipped' : 'none', badN ? 'neg' : ''), kpi('Markets priced', String(e.cands.length), `${e.cands.filter((c) => c.status === 'ready').length} ready`))), { cls: 'hero' }),
       card('Live feeds', h('div', { class: 'feedgrid' }, live.map((f) => h('a', { class: 'feed', href: f.url, target: '_blank', rel: 'noopener' },
-        h('div', { class: 'rowx' }, h('span', { class: 'sdot ' + (f.h ? (f.h.ok ? 'ok' : 'bad') : 'na') }), h('b', null, f.name), h('span', { class: 'sp' }), pill(f.cost, f.cost === 'Free' ? '' : 'acc')),
+        h('div', { class: 'rowx' }, h('span', { class: 'sdot ' + dot(f.h) }), h('b', null, f.name), h('span', { class: 'sp' }), pill(f.cost, f.cost === 'Free' ? '' : 'acc')),
         h('small', { class: 'muted' }, f.feeds), h('p', null, f.detail),
-        h('div', { class: 'feedstat' }, f.h ? (f.h.ok ? `Last success ${ago(f.h.ts)} · ${f.h.ms} ms` : `Failing: ${String(f.h.err).slice(0, 90)}`) : 'Not called yet — start the engine'))))),
-        { sub: 'Green = answered recently · red = failing (the bot skips markets it cannot price) · grey = not used yet.' }),
+        h('div', { class: 'feedstat' }, stat(f))))),
+        { sub: 'Green = answering · red = failing (the bot skips markets it cannot price) · grey = not needed or not available on this device.', actions: btn(busy ? 'Checking…' : 'Check all now', () => checkAll(true), { kind: 'sm', ico: 'refresh', disabled: busy }) }),
       card('Sharper sports lines (optional)', h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'With a free The Odds API key the bot averages many sportsbooks (bookmaker margin removed) as the pre-game probability. Without it, sports use ESPN scores and the market price only.'), odds)),
       card('Right now: the best-supported predictions', top.length ? h('div', { class: 'stack' }, top.map((c) => h('details', { class: 'help predsrc' }, h('summary', null, h('b', null, c.title || c.ticker), h('span', { class: 'sp' }), pill(c.family), pill(`${(c.pSide * 100).toFixed(0)}% ${c.side.toUpperCase()}`, c.status === 'ready' ? 'pos' : '')), h('div', { class: 'inner' }, sourceList(c, health))))) : h('p', { class: 'muted' }, e.running ? 'Scanning… predictions appear here.' : 'Press Start to price markets.')),
       card('How each number is made', h('div', { class: 'stack' }, [
@@ -52,9 +68,10 @@ export function sourcesPage(A) {
         ['Crypto', 'Spot price from Coinbase (Kraken as backup) plus realised volatility from recent candles, blended with the options market\'s expected volatility (Deribit DVOL), with fat-tailed returns.'],
         ['Sports', 'Live score, period and clock from ESPN converted to a win probability; pre-game, the average of sportsbook prices with the margin removed when an Odds API key is set.'],
         ['All of them', 'Then shrunk toward the market price, reduced by a safety margin, and trusted only as far as the model has beaten the market on settled results.'],
-      ].map(([t, x]) => h('div', { class: 'howrow' }, h('b', null, t), h('p', null, x)))));
+      ].map(([t, x]) => h('div', { class: 'howrow' }, h('b', null, t), h('p', null, x))))));
   };
   render();
+  setTimeout(() => checkAll(false), 50);
   return { el: root, update: render };
 }
 
@@ -157,6 +174,7 @@ export function guidePage(A) {
         h('span', { class: 'eyebrow' }, 'Guide'),
         h('h1', null, 'How Kalshi Quant works'),
         h('p', null, 'Four steps. No jargon. Tap any topic below to read more.'),
+        h('div', null, btn('Take the 60-second tour', () => A.tour?.(), { kind: 'primary', ico: 'play' })),
         h('ol', { class: 'gpath' }, GUIDE_STEPS.map(([ic, t, x], i) => h('li', null, h('span', { class: 'n' }, String(i + 1)), h('span', { class: 'ic' }, icon(ic, 22)), h('b', null, t), h('small', null, x))))),
       h('div', { class: 'note warn' }, icon('warn', 18), h('div', null, 'Trading can lose money. The bot never promises a profit — it shows you its real track record so you can decide.')),
       ...GUIDE_GROUPS.map(([g, ids]) => h('section', { class: 'ggroup' }, h('h2', null, g), h('div', { class: 'gtopics' }, ids.filter((id) => byId[id]).map(topicCard)))),

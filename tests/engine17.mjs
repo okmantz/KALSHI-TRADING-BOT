@@ -150,6 +150,7 @@ test('every market the bot priced and that then settles teaches the market-calib
 test('a light Quick Learn top-up runs between full replays', async () => {
   const w = fakeKalshi({ n: 100, lifeMin: 50 });
   const { eng, tick } = await engineOn(w);
+  eng.s.learn.deepScan = false; // the weekly deep scan has its own tests (engine21)
   await eng.runQuickLearn({ force: true });
   assert.equal(eng.quick.last.light, false);
   tick(25 * MIN);

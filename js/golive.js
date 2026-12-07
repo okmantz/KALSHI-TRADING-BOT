@@ -87,6 +87,7 @@ export function installGoLive(A) {
         const b = await withTimeout(real.client.balance(), 12000, 'Kalshi balance');
         const cash = Number(b.balance_dollars ?? (b.balance || 0) / 100);
         A.conn = { state: 'ok', at: Date.now(), balance: cash, text: '' };
+        setTimeout(() => { if (real.deepDue?.()) real.runDeepScan(); }, 1500); // first connection: study Kalshi's settled history (public data, a few minutes)
       } catch (e) {
         A.conn = { ...explainConn(e, publicOk), at: Date.now(), balance: null };
         if (!quiet) toast(A.conn.text, 'bad', e);

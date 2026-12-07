@@ -2,7 +2,7 @@
 // Everything that can change risk lives here so the UI, engine, CLI and tests all share it.
 
 /** bump when a default changes in a way saved settings must follow (see migrateSettings) */
-export const SETTINGS_VERSION = 5;
+export const SETTINGS_VERSION = 6;
 
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
@@ -94,6 +94,8 @@ export const DEFAULTS = {
     quickLearn: true, quickDays: 21, quickEveryHours: 2, lightEveryMin: 20, // a light top-up (the last two days, markets not yet known) runs between the full replays
     // Auto-tune: re-pick the minimum edge and the confidence margin from settled results — only when the held-out half agrees.
     autoTune: true,
+    // Deep scan (deepscan.js): on first start, then weekly, read thousands of settled markets and their pre-close prices, and train on all of it.
+    deepScan: true, deepDays: 45, deepMaxMarkets: 12000, deepEveryDays: 7,
   },
 
   gate: {
@@ -146,7 +148,7 @@ export const DEFAULTS = {
   alerts: { webhookUrl: '' }, // Discord / Slack / ntfy.sh / JSON webhook for trade + safety alerts
   weather: {
     ensembleModels: ['gfs025', 'ecmwf_ifs025', 'icon_seamless_eps', 'ecmwf_aifs025'],
-    deterministicModels: ['ncep_nbm_conus', 'ncep_hrrr_conus'], // NOAA National Blend of Models + HRRR (US high-resolution; each bias-tracked per city). [] = off
+    deterministicModels: ['ncep_nbm_conus', 'ncep_hrrr_conus', 'gem_seamless', 'ukmo_seamless'], // NOAA NBM + HRRR, Environment Canada GEM, UK Met Office (each bias-tracked per city). [] = off
     sigmaByLeadDays: [1.0, 2.0, 2.8, 3.5, 4.2],
     cal: {}, // per-city { bias, sigma } produced by the weather backtest
     allowUnverifiedStations: false,
@@ -199,6 +201,32 @@ export function detectPreset(s) {
   return 'custom';
 }
 
+
+// ------------------------------------------------------------------ Trade pace
+/**
+ * How often the bot trades when no clear edge exists. Only the small "activity" and "learning" bets are affected: bets with a real edge are
+ * placed at every pace, and every safety limit (daily loss stop, drawdown kill switch, per-order cap) is unchanged. A faster pace costs more,
+ * because activity bets are expected to lose about the spread plus fee — `floorDailyCostUsd` / `floorDailyCostPct` cap that estimate per day.
+ */
+export const PACES = {
+  calm: { label: 'Calm', perDay: 2, blurb: 'About 2 small bets a day when nothing stands out.', edge: { floor: true, floorPerDay: 2, floorMaxOpen: 4, floorDailyCostUsd: 0.25, floorDailyCostPct: 0.005, explore: true, exploreMaxOpen: 5, exploreDailyUsd: 6 }, exec: { maxPerCycle: 2 } },
+  steady: { label: 'Steady', perDay: 4, blurb: 'About 4 a day. The default.', edge: { floor: true, floorPerDay: 4, floorMaxOpen: 6, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01, explore: true, exploreMaxOpen: 8, exploreDailyUsd: 10 }, exec: { maxPerCycle: 3 } },
+  busy: { label: 'Busy', perDay: 10, blurb: 'About 10 a day. Learns faster and costs more.', edge: { floor: true, floorPerDay: 10, floorMaxOpen: 10, floorDailyCostUsd: 1.25, floorDailyCostPct: 0.025, explore: true, exploreMaxOpen: 12, exploreDailyUsd: 15 }, exec: { maxPerCycle: 4 } },
+  max: { label: 'Max', perDay: 20, blurb: 'Up to about 20 a day. The most expensive way to stay busy.', edge: { floor: true, floorPerDay: 20, floorMaxOpen: 16, floorDailyCostUsd: 2.5, floorDailyCostPct: 0.05, explore: true, exploreMaxOpen: 16, exploreDailyUsd: 20 }, exec: { maxPerCycle: 5 } },
+};
+export function applyPace(s, name) {
+  const p = PACES[name];
+  if (!p) return s;
+  Object.assign(s.edge, p.edge); Object.assign(s.exec, p.exec);
+  s.pace = name;
+  return s;
+}
+/** which pace do the current numbers match? → name or 'custom' ('off' when activity bets are switched off) */
+export function detectPace(s) {
+  if (s.edge?.floor === false) return 'off';
+  for (const [k, p] of Object.entries(PACES)) if (['floorPerDay', 'floorDailyCostUsd', 'floorDailyCostPct'].every((f) => Math.abs((s.edge?.[f] ?? NaN) - p.edge[f]) < 1e-9)) return k;
+  return 'custom';
+}
 
 // ------------------------------------------------------------------ Small-account Turbo
 /**
@@ -290,6 +318,10 @@ export function migrateSettings(s, fromVersion) {
   if (v < 5) { // v5 (bot v6.3): model-backed series are fetched by name; the general sweep reads 6 pages (was 4)
     if (s.scan && s.scan.maxPages === 4) s.scan.maxPages = 6;
     if (s.scan && s.scan.prioritySeries === undefined) s.scan.prioritySeries = true;
+  }
+  if (v < 6) { // v6 (bot v6.5): two more independent forecast systems (Canada GEM, UK Met Office); only an untouched list is upgraded
+    const d = s.weather?.deterministicModels;
+    if (Array.isArray(d) && d.length === 2 && d.includes('ncep_nbm_conus') && d.includes('ncep_hrrr_conus')) s.weather.deterministicModels = [...DEFAULTS.weather.deterministicModels];
   }
   s.version = SETTINGS_VERSION;
   return s;

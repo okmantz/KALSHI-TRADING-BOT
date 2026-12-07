@@ -97,7 +97,7 @@ test('weather: HRRR is NOT used for a day its horizon does not fully cover (a tr
 });
 
 test('weather: deterministic systems are on by default and survive an old saved settings file', () => {
-  assert.deepEqual(DEFAULTS.weather.deterministicModels, ['ncep_nbm_conus', 'ncep_hrrr_conus']);
+  assert.deepEqual(DEFAULTS.weather.deterministicModels, ['ncep_nbm_conus', 'ncep_hrrr_conus', 'gem_seamless', 'ukmo_seamless']);
   const store = new Map([['kqe.settings', JSON.stringify({ weather: { ensembleModels: ['gfs025'] } })]]);
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
   try {
@@ -219,7 +219,7 @@ test('demo world: diagnostics include NBM, HRRR and the six-venue crypto consens
   const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: world.fetchImpl, now: () => t });
   const d = await eng.diagnostics();
   const by = (re) => d.filter((x) => re.test(x.name));
-  assert.equal(by(/high-res/).length, 2);
+  assert.equal(by(/high-res/).length, 4); // NBM, HRRR, GEM, UK Met Office
   for (const x of d) if (x.ok === false) assert.fail(`${x.name}: ${x.detail}`);
   const cs = by(/Crypto spot/)[0];
   assert.ok(/6 venue/.test(cs.detail), cs.detail);

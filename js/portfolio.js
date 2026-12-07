@@ -6,6 +6,9 @@ let _id = 0;
 const uid = (p) => `${p}${Date.now().toString(36)}${(_id++).toString(36)}`;
 const dayKey = (ts) => new Date(ts).toISOString().slice(0, 10);
 
+/** a position the bot did not open (found on the Kalshi account: placed by hand, or by another program) */
+export const isOutside = (r) => r?.tag === 'outside' || r?.why?.headline === 'Found on your Kalshi account';
+
 export class Ledger {
   constructor({ bankroll = 1000, mode = 'paper' } = {}) {
     this.mode = mode;
@@ -34,7 +37,7 @@ export class Ledger {
     const key = `${ticker}|${side}`;
     const p = this.positions.get(key) || { ticker, side, count: 0, cost: 0, fees: 0, openedAt: ts, ...meta };
     p.count += count; p.cost += cost; p.fees += fee;
-    Object.assign(p, { event: meta.event ?? p.event, category: meta.category ?? p.category, family: meta.family ?? p.family, title: meta.title ?? p.title, closeMs: meta.closeMs ?? p.closeMs, p0: p.p0 ?? meta.p0, ev0: p.ev0 ?? meta.ev0, c0: p.c0 ?? meta.c0, q0: p.q0 ?? meta.q0, sub0: p.sub0 ?? meta.sub0, why: p.why ?? meta.why, basket: p.basket ?? meta.basket, cluster: p.cluster ?? meta.cluster, tag: p.tag ?? meta.tag, mode: this.mode });
+    Object.assign(p, { event: meta.event ?? p.event, category: meta.category ?? p.category, family: meta.family ?? p.family, title: meta.title ?? p.title, closeMs: meta.closeMs ?? p.closeMs, p0: p.p0 ?? meta.p0, ev0: p.ev0 ?? meta.ev0, c0: p.c0 ?? meta.c0, q0: p.q0 ?? meta.q0, sub0: p.sub0 ?? meta.sub0, why: p.why ?? meta.why, basket: p.basket ?? meta.basket, cluster: p.cluster ?? meta.cluster, tag: p.tag ?? meta.tag, yesSub: p.yesSub ?? meta.yesSub, mode: this.mode });
     this.positions.set(key, p);
     const f = { id: uid('f'), ts, type: 'buy', ticker, side, count, price, fee, family: p.family, category: p.category };
     this.fills.push(f);
@@ -45,7 +48,7 @@ export class Ledger {
     const frac = count / p.count;
     const costPart = p.cost * frac;
     const pnl = proceeds - fee - costPart;
-    const rec = { id: uid('c'), ticker: p.ticker, side: p.side, count, cost: costPart, proceeds, fee, pnl, roi: costPart > 0 ? pnl / costPart : 0, reason, openedAt: p.openedAt, closedAt: ts, family: p.family, category: p.category, event: p.event, p0: p.p0, ev0: p.ev0, c0: p.c0, q0: p.q0, sub0: p.sub0, title: p.title, mode: this.mode, why: p.why, basket: p.basket, tag: p.tag, closeMs: p.closeMs, avgIn: p.count > 0 ? p.cost / p.count : 0 };
+    const rec = { id: uid('c'), entryFee: (p.fees || 0) * frac, ticker: p.ticker, side: p.side, count, cost: costPart, proceeds, fee, pnl, roi: costPart > 0 ? pnl / costPart : 0, reason, openedAt: p.openedAt, closedAt: ts, family: p.family, category: p.category, event: p.event, p0: p.p0, ev0: p.ev0, c0: p.c0, q0: p.q0, sub0: p.sub0, title: p.title, yesSub: p.yesSub, eventTitle: p.eventTitle, mode: this.mode, why: p.why, basket: p.basket, tag: p.tag, closeMs: p.closeMs, avgIn: p.count > 0 ? p.cost / p.count : 0 };
     this.closed.push(rec);
     p.count -= count; p.cost -= costPart; p.fees *= 1 - frac;
     if (p.count <= 1e-9) this.positions.delete(`${p.ticker}|${p.side}`);
@@ -136,7 +139,7 @@ export class Ledger {
       if (!r.basket) { out.push(r); continue; }
       if (open.has(r.basket)) continue;
       let b = bk.get(r.basket);
-      if (!b) { b = { ...r, id: r.basket, legs: 0, count: 0, cost: 0, proceeds: 0, fee: 0, pnl: 0, side: 'basket' }; bk.set(r.basket, b); out.push(b); }
+      if (!b) { b = { ...r, id: r.basket, legs: 0, count: 0, cost: 0, proceeds: 0, fee: 0, pnl: 0, side: 'basket', entryFee: undefined }; bk.set(r.basket, b); out.push(b); }
       b.legs++; b.count += r.count; b.cost += r.cost; b.proceeds += r.proceeds; b.fee += r.fee; b.pnl += r.pnl;
       b.closedAt = Math.max(b.closedAt, r.closedAt); b.openedAt = Math.min(b.openedAt, r.openedAt);
     }
@@ -144,8 +147,12 @@ export class Ledger {
     return out.sort((a, b) => a.closedAt - b.closedAt);
   }
 
+  /** finished trades the bot (or you, through the app) placed — what the bot learns from and is judged on */
+  botTrades() { return this.closedTrades().filter((r) => !isOutside(r)); }
+
+  /** the bot's record. Bets placed outside the app are never counted (they still move the account balance). */
   stats(filter = () => true) {
-    const rows = this.closedTrades().filter(filter);
+    const rows = this.botTrades().filter(filter);
     const n = rows.length;
     const pnl = rows.reduce((s, r) => s + r.pnl, 0);
     const cost = rows.reduce((s, r) => s + r.cost, 0);

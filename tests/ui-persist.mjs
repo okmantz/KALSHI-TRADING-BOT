@@ -16,6 +16,7 @@ let b;
 try { b = await chromium.launch({ ...(chromePath ? { executablePath: chromePath } : {}), args: ['--no-sandbox'] }); }
 catch (e) { console.log('ui-persist: no browser available — skipped (' + String(e.message).split('\n')[0] + ')'); srv.kill(); process.exit(0); }
 const ctx = await b.newContext({ viewport: { width: 390, height: 844 } });
+await ctx.addInitScript(() => { try { localStorage.setItem('kqe.tour.off', '1'); } catch { /* no storage */ } }); // the guided tour is exercised in ui-smoke
 let ok = true; const chk = (c, m) => { console.log(c ? '  ✓' : '  ✗', m); if (!c) ok = false; };
 const errs = [];
 const open = async () => { const p = await ctx.newPage(); p.on('pageerror', (e) => errs.push(e.message)); await p.route('**/*', (r) => (r.request().url().startsWith(`http://127.0.0.1:${PORT}`) ? r.continue() : r.abort())); await p.goto(`http://127.0.0.1:${PORT}/`); return p; };

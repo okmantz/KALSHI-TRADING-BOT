@@ -16,6 +16,7 @@ import { h, pill, btn, icon, toast, toggle, modal } from './ui.js';
 import { fmtUsd, fmtDur } from './util.js';
 import { isNativeApp, platformLabel } from './platform.js';
 import { homePage, marketsPage, tradesPage, openCand, startStopBtn } from './pages.js';
+import { maybeTour, startTour } from './tour.js';
 import { strategiesPage, settingsPage, openCoach } from './pages2.js';
 import { download, toCsv } from './ui.js';
 import { flattenTrade } from './trades.js';
@@ -23,7 +24,7 @@ import { isDesktopHost, desktopSyncUrl } from './desktop.js';
 import { linkAccountsToDesktop } from './desktoplink.js';
 import { installFixIt, pageError, bootError } from './fixui.js';
 
-const VERSION = '6.4.0';
+const VERSION = '6.5.0';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Bots', strategiesPage], ['research', 'chart', 'Learning', researchPage], ['settings', 'settings', 'Settings', settingsPage],
@@ -85,7 +86,7 @@ async function boot() {
   const A = {
     real, s, store, tab: {}, mode: 'paper', engine: real, accounts, account: session, guest, ns, notifier, version: VERSION,
     save: () => { if (A.engine === real) saveSettings(s, ns); else if (A.engine === demo) saveDemo(); },
-    nav: (id) => { if ((location.hash || '#home').slice(1).split('/')[0] === id) route(); else location.hash = id; }, top: () => renderTop(), focus: null,
+    tour: () => startTour(A), nav: (id) => { if ((location.hash || '#home').slice(1).split('/')[0] === id) route(); else location.hash = id; }, top: () => renderTop(), focus: null,
     coach: (q) => openCoach(A, typeof q === 'string' ? q : ''),
     coachDo: (g) => coachDo(g),
     start: () => { A.engine.start(); lsSet(A.mode === 'demo' ? kAutoDemo : kAuto, '1'); renderTop(); route(); },
@@ -219,8 +220,9 @@ async function boot() {
 
   const wKey = LS.welcomed + '.' + (ns || 'main');
   if (!lsGet(wKey)) welcome();
+  else setTimeout(() => { if (!document.querySelector('.modalback, .modal, .wiz')) maybeTour(A); }, 900);
   function welcome() {
-    const done = async (m) => { lsSet(wKey, '1'); wel.remove(); await A.setMode(m === 'connect' || m === 'live' ? 'paper' : m); if (m === 'demo') { A.engine.s.autoTrade = true; A.start(); } if (m === 'connect') { if (guest) { A.focus = { section: 'account' }; A.nav('settings'); toast('Create an account first — it keeps your Kalshi key encrypted.', 'warn'); } else openWizard(A); } else if (m !== 'demo') A.nav('home'); };
+    const done = async (m) => { lsSet(wKey, '1'); wel.remove(); await A.setMode(m === 'connect' || m === 'live' ? 'paper' : m); if (m === 'demo') { A.engine.s.autoTrade = true; A.start(); } A.nav('home'); maybeTour(A, { onDone: () => { if (m !== 'connect') return A.nav('home'); if (guest) { A.focus = { section: 'account' }; A.nav('settings'); toast('Create an account first — it keeps your Kalshi key encrypted.', 'warn'); } else openWizard(A); } }); };
     const choice = (ic, title, text, go, rec) => h('button', { class: 'choice' + (rec ? ' rec' : ''), type: 'button', onClick: () => done(go) }, h('span', { class: 'ic' }, icon(ic, 24)), h('b', null, title), h('p', null, text), h('span', { class: 'go' }, rec ? 'Recommended' : 'Choose', icon('arrow', 18)));
     const wel = h('div', { class: 'welcome' }, h('div', { class: 'inner' },
       h('div', { class: 'rowx' }, h('span', { class: 'logo', html: logoSvg }), h('b', null, 'Kalshi Quant Engine')),

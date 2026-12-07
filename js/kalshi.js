@@ -26,7 +26,7 @@ export class KalshiError extends Error {
 export const CID_PREFIX = 'kqe-';
 
 export class KalshiClient {
-  constructor({ env = 'prod', proxy = '', signer = null, fetchImpl = null, rps = 8, orderApi = 'auto', timeoutMs = null } = {}) {
+  constructor({ env = 'prod', proxy = '', signer = null, fetchImpl = null, rps = 8, orderApi = 'auto', timeoutMs = null, stats = null } = {}) {
     this.timeoutMs = timeoutMs; // null = 20 s for reads, 15 s for writes
     this.env = env;
     this.orderApi = orderApi; // 'auto' (V2, fall back to legacy only if V2 does not exist) | 'v2' | 'legacy'
@@ -36,7 +36,7 @@ export class KalshiClient {
     this.fetch = fetchImpl || ((...a) => globalThis.fetch(...a));
     this.minGap = 1000 / rps;
     this._next = 0;
-    this.stats = { requests: 0, errors: 0, last: null, lastError: null };
+    this.stats = stats || { requests: 0, errors: 0, last: null, lastError: null, lastOk: null, lastFail: null, ms: null };
   }
   get isDemo() { return this.env.startsWith('demo'); }
   get base() { return ENVS[this.env] || ENVS.prod; }
@@ -62,6 +62,7 @@ export class KalshiClient {
       await this._throttle();
       if (auth) Object.assign(headers, await this.signer.sign(method, this.basePath + path)); // signed per attempt: Kalshi rejects a timestamp more than ~30 s old
       this.stats.requests++;
+      const t0 = Date.now();
       let res, text;
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
@@ -71,6 +72,7 @@ export class KalshiClient {
       } catch (e) {
         this.stats.errors++;
         this.stats.lastError = String(e);
+        this.stats.lastFail = Date.now();
         const why = e?.name === 'AbortError' ? `no answer after ${timeoutMs / 1000}s` : String(e);
         throw new KalshiError(
           `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' && globalThis.KQE_DESKTOP && this.proxy ? ' Could not reach the Kalshi Quant desktop program — make sure it is still running on your computer (and, on a phone, that you are on the same Wi-Fi or Tailscale is on).' : typeof window !== 'undefined' && !globalThis.Capacitor?.isNativePlatform?.() ? (auth && !this.proxy ? ' Web browsers are not allowed to send signed requests to Kalshi — use the desktop app or the Android app (no setup), or a relay (Settings → Connection).' : ' Check your internet connection.') : ' Check this device\'s internet connection and that outbound HTTPS is allowed.'} (${why})`,
@@ -94,8 +96,10 @@ export class KalshiClient {
         this.stats.errors++;
         const detail = json?.error?.message || json?.message || text.slice(0, 200);
         this.stats.lastError = `${res.status} ${detail}`;
+        if (res.status !== 404) this.stats.lastFail = Date.now();
         throw new KalshiError(`Kalshi ${method} ${path} → ${res.status}: ${detail}`, res.status, json || text);
       }
+      this.stats.lastOk = Date.now(); this.stats.ms = this.stats.lastOk - t0;
       return json;
     }
   }
@@ -162,6 +166,12 @@ export class KalshiClient {
   candlesticks({ series, ticker, startTs, endTs, period = 60, historical = false }) {
     const path = historical ? `/historical/markets/${encodeURIComponent(ticker)}/candlesticks` : `/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(ticker)}/candlesticks`;
     return this.get(path, { start_ts: startTs, end_ts: endTs, period_interval: period }).then((r) => r.candlesticks || []);
+  }
+
+  /** candles for up to 100 markets in ONE request (GET /markets/candlesticks; at most 10,000 candles in the answer) → Map ticker → candles */
+  batchCandlesticks({ tickers, startTs, endTs, period = 60 }) {
+    return this.get('/markets/candlesticks', { market_tickers: tickers.join(','), start_ts: startTs, end_ts: endTs, period_interval: period })
+      .then((r) => new Map((r.markets || []).map((m) => [m.market_ticker || m.ticker, m.candlesticks || []])));
   }
 
   // ----- exchange state (public) -----

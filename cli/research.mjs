@@ -13,7 +13,7 @@ if (demo) {
   const { createDemoWorld, demoSettings } = await import('../js/demo.js');
   let t = Date.parse('2026-06-10T12:00:00Z');
   const world = createDemoWorld({ now: () => t, seed: 'kqe-research' });
-  const s = demoSettings(DEFAULTS); s.autoTrade = true;
+  const s = demoSettings(DEFAULTS); s.autoTrade = true; s.learn.deepScan = false;
   eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: world.fetchImpl, now: () => t, demo: true });
   await eng.init(); eng.running = true;
   for (let i = 0; i < 90; i++) { t += 120_000; await (i % 3 === 0 ? eng.scanFull() : eng.scanHot()); }

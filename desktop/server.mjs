@@ -207,6 +207,19 @@ export function createDesktopServer(opts = {}) {
     return json(res, 404, { error: 'not found' });
   }
 
+  /** read-only pass-through to Yahoo's public chart data (a web page cannot call Yahoo itself). Only the chart path and its three options. */
+  async function yahooRelay(req, res, path, query) {
+    if (req.method !== 'GET' || !/^\/v8\/finance\/chart\/[A-Za-z0-9%^=.\-]{1,24}$/.test(path)) return json(res, 404, { error: 'not found' });
+    const q = new URLSearchParams();
+    for (const k of ['interval', 'range', 'includePrePost']) { const v = query.get(k); if (v && /^[a-z0-9]{1,8}$/i.test(v)) q.set(k, v); }
+    try {
+      const up = await fetch(`https://query1.finance.yahoo.com${path}?${q}`, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; kalshi-quant-engine)', accept: 'application/json' }, signal: AbortSignal.timeout(12_000) });
+      const body = await up.text();
+      res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
+      return res.end(body);
+    } catch (e) { return json(res, 502, { error: 'could not reach Yahoo Finance: ' + (e.message || e) }); }
+  }
+
   async function handler(req, res) {
     const url = new URL(req.url, 'http://x');
     const path = url.pathname;
@@ -219,6 +232,7 @@ export function createDesktopServer(opts = {}) {
         res.writeHead(302, { location: `https://${host}:${httpsPort}${req.url}` }); return res.end();
       }
       if (path === '/health') return json(res, 200, { app: APP_ID, ok: true, version });
+      if (path.startsWith('/data/yahoo/')) { if (!hostOk(req)) return json(res, 403, { error: 'unknown host' }); return await yahooRelay(req, res, path.slice('/data/yahoo'.length), url.searchParams); }
       if (path === '/kalshi/health') return json(res, 200, { relay: 'kalshi', ok: true, desktop: true });
       if (path.startsWith('/kalshi/')) return await viaWorker(relay, {}, req, res, path.slice('/kalshi'.length) + url.search);
       if (path.startsWith('/sync/')) { if (!hostOk(req)) return json(res, 403, { error: 'unknown host' }); return await viaWorker(syncWorker, syncEnv, req, res, path.slice('/sync'.length) + url.search); }

@@ -1,3 +1,28 @@
+# v6.5.0
+
+**Redesigned screens, a 60-second guided tour, trade details that say what the bet was, a historical study on first connection, an adjustable trading pace and fixes to the data-source page. Nothing here makes the bot profitable, and the build environment cannot reach Kalshi.**
+
+Fixed
+- Kalshi API showed "Not called yet" while live: the app's Kalshi calls were never recorded in feed health. All clients now share one request record.
+- Yahoo Finance showed "Failing: Failed to fetch" on the website: browsers block that site. It now shows grey "not available here"; the desktop app relays it and the Android app calls it directly.
+- Data sources page printed "[object Object]" and silently dropped its last three cards (including the Odds API key box).
+- Your own bets placed outside the app were counted in the bot's win rate. They are now labelled and left out.
+- Positions that Kalshi no longer listed were dropped without a result. They are now looked up and settled.
+- Market cards could read "closes in closed".
+
+New
+- Home: total profit/loss and account at the top, one status card, Pace (Calm / Steady / Busy / Max) and risk style.
+- Trades grouped by day; each opens with the event, the bet, price, fees, result and reason.
+- Model accuracy: one verdict per strategy and "said X%, happened Y%". Learning, Backtest, Performance and risk controls rewritten to match.
+- Guided tour (replay from the Guide). Sign-in remembers your email on this device only.
+- History study (js/deepscan.js): settled markets and their pre-close prices, on first connection and weekly.
+- More corroboration: GEM and UK Met Office forecast models added to weather; "Check all now" calls every data source.
+
+Tests
+- tests/engine21.mjs (new); ui-smoke now walks the tour, checks that no boxes touch on any tab and opens a trade.
+
+Not verified: no live Kalshi, Yahoo or Open-Meteo access from the build environment. No profit is promised or implied.
+
 # v6.4.0
 
 **The bot no longer sits idle on real markets: an activity floor places a few small, cost-capped bets a day. Nothing here makes the bot profitable, and the build environment still cannot reach Kalshi.**

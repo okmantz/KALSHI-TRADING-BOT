@@ -17,6 +17,9 @@ import { predictSnow } from './models/snow.js';
 import { predictPolitics } from './models/politics.js';
 import { predictEvents, EVENT_FAMILIES } from './models/events.js';
 import { quickLearn, tuneEntry } from './quicklearn.js';
+import { deepScan } from './deepscan.js';
+import { probeSources, kalshiHealth } from './probe.js';
+import { isOutside } from './portfolio.js';
 import { CalibrationBook } from './calibrator.js';
 import { ForecastTracker } from './models/wxplus.js';
 import { VolBook } from './models/volplus.js';
@@ -69,6 +72,7 @@ export class Engine {
     this._lastCalib = 0;
     this.lastQuote = new Map(); // ticker → { q, ts }: the latest mid we saw (becomes the closing line when the market settles)
     this.opp = new Map(); // ticker → { f: family, ts, taken }: every qualifying opportunity and whether we took it (Opportunity Capture)
+    this.kalshiStats = null; // shared by every client this engine creates, so "last successful call" survives a settings change
     this.client = this._makeClient();
     this.ledgers = { paper: new Ledger({ bankroll: settings.paperBankroll, mode: 'paper' }), live: new Ledger({ bankroll: 0, mode: 'live' }) };
     this._eq = settings.paperBankroll || 0; // current equity of the active book — drives small-account Turbo (config.js effectiveSettings)
@@ -124,6 +128,7 @@ export class Engine {
     this.funnel = {}; // per family, last full scan: how many markets were seen / priced / logged / tradeable, and why the rest were not
     this.tune = null; // last auto-tune result
     this._chk = new Map(); // ticker → last time the resolver asked Kalshi about it (round-robin, so unsettled markets cannot block the queue)
+    this.deep = { running: false, last: null, progress: null }; // historical deep scan (deepscan.js)
     this._evCache = new Map(); // ticker → { t, r }: event-family predictions (cross-venue searches) are reused for 10 minutes
   }
 
@@ -159,7 +164,7 @@ export class Engine {
   }
 
   _makeClient() { return new KalshiClient({ env: this.s.env, proxy: this.isDemo || isNativeApp() ? '' : desktopRelayUrl() || this.s.proxy, // the Android app calls Kalshi directly; the desktop app relays through itself; a relay is only for the website
-      signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8, orderApi: this.s.exec?.orderApi || 'auto' }); }
+      signer: this.signer, fetchImpl: this.fetchImpl, rps: this.isDemo ? 1000 : 8, orderApi: this.s.exec?.orderApi || 'auto', stats: this.kalshiStats || (this.kalshiStats = { requests: 0, errors: 0, last: null, lastError: null, lastOk: null, lastFail: null, ms: null }) }); }
 
   async init() {
     const st = this.store;
@@ -192,6 +197,7 @@ export class Engine {
     this._trimPreds(true);
     for (const r of this.preds) if (r.src !== 'backfill') this.lastLogged.set(r.ticker, r.ts);
     this.quick.last = (await st.get('kv', 'quickLearn')) || null;
+    this.deep.last = (await st.get('kv', 'deepScan')) || null;
     this.tune = (await st.get('kv', 'autoTune')) || null;
     this.refreshGates();
     this.refreshLearn();
@@ -648,6 +654,91 @@ export class Engine {
     finally { this.quick.running = false; this.quick.progress = null; this.emit('update'); }
   }
 
+  /** is the big historical scan due? Never done on this account, or older than `deepEveryDays` (a failed or empty one is retried after 30 minutes). */
+  deepDue() {
+    const L = this.s.learn || {};
+    if (L.deepScan === false || L.quickLearn === false || this.deep.running || this.quick.running) return false;
+    const last = this.deep.last;
+    if (!last) return true;
+    return this.now() - last.ts > (last.error || !last.snapshots ? 30 * 60_000 : (L.deepEveryDays ?? 7) * 86_400_000);
+  }
+
+  /**
+   * The historical deep scan (deepscan.js): thousands of settled Kalshi markets with their pre-close prices, then a full Quick Learn that trains the
+   * price table and tests price-pattern rules out of sample on all of it. Safe to call any time; never throws.
+   */
+  async runDeepScan() {
+    if (this.deep.running || this.quick.running) return null;
+    this.deep.running = true; this.deep.progress = { frac: 0.01, text: 'Starting the historical scan…' }; this.emit('update');
+    this.logMsg('info', 'Deep scan: reading Kalshi\'s settled markets and their price history (a few minutes)…');
+    const prog = (frac, text) => { this.deep.progress = { frac, text }; this.emit('update'); };
+    try {
+      const L = this.s.learn || {};
+      const sum = await deepScan(this, { days: L.deepDays ?? 45, maxMarkets: this.isDemo ? 1500 : L.deepMaxMarkets ?? 12000, onProgress: (p) => prog(0.8 * p.frac, p.text) });
+      prog(0.82, 'Training the models on everything read…');
+      const q = await this.runQuickLearn({ force: true });
+      sum.rules = q?.rules ?? 0;
+      sum.beatsMarket = !!this.priceTable?.val?.ok;
+      sum.trainedOn = this.priceTable?.n ?? 0;
+      sum.durMs = this.now() - sum.ts;
+      this.deep.last = sum;
+      await this.store.put('kv', 'deepScan', sum);
+      this.logMsg('info', `Deep scan done: ${sum.listed.toLocaleString('en-US')} settled markets listed, ${sum.read.toLocaleString('en-US')} read, ${sum.snapshots.toLocaleString('en-US')} price points; price model trained on ${sum.trainedOn.toLocaleString('en-US')}.`);
+      return sum;
+    } catch (e) {
+      this.deep.last = { ts: this.now(), error: String(e.message || e), snapshots: 0 };
+      await this.store.put('kv', 'deepScan', this.deep.last)?.catch?.(() => {});
+      this.logMsg('warn', 'Deep scan failed: ' + (e.message || e) + ' — it retries on its own.');
+      return null;
+    } finally { this.deep.running = false; this.deep.progress = null; this.emit('update'); }
+  }
+
+  /** call every data source once so the Data sources page shows what really works from this device */
+  probeSources(opts) { return probeSources(this, opts); }
+
+  /**
+   * Fill in names for positions the app did not open (and any older record that only has a ticker), and fetch the event title
+   * ("Dallas at Seattle") for every trade so the detail sheet can say who played whom.
+   */
+  async enrichTrades(limit = 40) {
+    const rows = [...this.ledgers.live.positions.values(), ...this.ledgers.live.closed, ...this.ledgers.paper.positions.values(), ...this.ledgers.paper.closed];
+    const need = rows.filter((r) => !r.title || r.title === r.ticker || r.eventTitle === undefined);
+    const tickers = [...new Set(need.map((r) => r.ticker))].slice(0, limit);
+    let n = 0;
+    for (const tk of tickers) {
+      const ctx = await this.tradeContext(tk).catch(() => null);
+      if (!ctx?.market) continue;
+      const m = ctx.market, cls = classify(m, this.seriesMeta.get(m.series));
+      for (const r of rows) {
+        if (r.ticker !== tk) continue;
+        if (!r.title || r.title === r.ticker) { r.title = m.title || r.title; r.category = cls.category; r.family = cls.family; r.closeMs = r.closeMs ?? m.closeMs; r.event = m.event || r.event; }
+        if (!r.yesSub) r.yesSub = m.yesSub || '';
+        r.eventTitle = ctx.eventTitle || '';
+        n++;
+      }
+    }
+    if (n) { await this.persist(true); this.emit('update'); }
+    return n;
+  }
+
+  /** everything Kalshi says about one market and the event it belongs to (cached for a minute) */
+  async tradeContext(ticker) {
+    this._ctx = this._ctx || new Map();
+    const hit = this._ctx.get(ticker);
+    if (hit && this.now() - hit.t < 60_000) return hit.v;
+    let raw = null;
+    try { raw = (await this.client.marketsByTickers([ticker]))[0] || null; } catch { /* try the archive */ }
+    if (!raw) raw = await this.client.historicalMarket(ticker).catch(() => null);
+    if (!raw) return { market: this.markets.get(ticker) || null, eventTitle: '', eventSub: '' };
+    const market = normalizeMarket(raw);
+    let eventTitle = '', eventSub = '';
+    if (market.event) { try { const r = await this.client.event(market.event); eventTitle = r?.event?.title || ''; eventSub = r?.event?.sub_title || ''; } catch { /* title only */ } }
+    const v = { market, eventTitle, eventSub };
+    this._ctx.set(ticker, { t: this.now(), v });
+    if (this._ctx.size > 500) this._ctx.delete(this._ctx.keys().next().value);
+    return v;
+  }
+
   /** re-pick minEdge / zConf from all scored predictions; applied only if the later (held-out) part of the history agrees */
   autoTune() {
     const done = this.preds.filter((r) => r.result === 0 || r.result === 1);
@@ -787,7 +878,7 @@ export class Engine {
   }
 
   /** every settled own trade, live or paper: how many the bot has to learn from (starter bets switch themselves off once there are enough) */
-  settledOwnTrades() { return this.ledger.closedTrades().length; }
+  settledOwnTrades() { return this.ledger.botTrades().length; }
 
   /**
    * Small bets that exist to find out. Two kinds, both tiny (edge.exploreUsd), few at a time (exploreMaxOpen), capped per day (exploreDailyUsd):
@@ -858,11 +949,12 @@ export class Engine {
     const baskets = new Set(); // the legs of one arbitrage basket are ONE trade
     const once = (p) => { if (!p.basket) return true; if (baskets.has(p.basket)) return false; baskets.add(p.basket); return true; };
     for (const p of ledger.positions.values()) {
+      if (isOutside(p)) continue; // your own bets are not the bot being active
       if (day(p.openedAt) === today && once(p)) buysToday++;
       if (p.tag === 'activity') { open++; if (day(p.openedAt) === today) { estCost += est(p); spent += p.cost; } }
     }
     for (const c of ledger.closed) {
-      if (day(c.openedAt) !== today) continue;
+      if (day(c.openedAt) !== today || isOutside(c)) continue;
       if (once(c)) buysToday++;
       if (c.tag === 'activity') { estCost += est(c); spent += c.cost; }
     }
@@ -992,17 +1084,18 @@ export class Engine {
     const snap = this.ledger.snapshot(this.markets, t);
     this.ledger.recordEquity(snap.equity, t);
     this.noteMilestones(snap.equity);
-    this.risk.noteTrades(this.ledger.closedTrades(), t);
+    this.risk.noteTrades(this.ledger.botTrades(), t);
     if (this.s.mode === 'live') this.shadowRisk.noteTrades(this.ledgers.paper.closedTrades(), t);
     this.risk.checkSystem(snap);
     if (this.risk.kill.on) {
       if (this.s.autoTrade && this.s.mode === 'live') await this.executor.cancelAllLive().catch(() => {});
       this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill);
     }
-    if (this.s.mode === 'live' && this.s.liveArmed && this.signer && t - this._lastReconcile > 5 * 60_000) { this._lastReconcile = t; await this.executor.reconcileLive().catch((e) => this.logMsg('warn', 'account sync: ' + e.message)); }
+    if (this.s.mode === 'live' && this.s.liveArmed && this.signer && t - this._lastReconcile > 5 * 60_000) { this._lastReconcile = t; await this.executor.reconcileLive().catch((e) => this.logMsg('warn', 'account sync: ' + e.message)); await this.enrichTrades().catch(() => {}); }
     if (t - this._lastResolve > 3 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
     const L = this.s.learn || {};
-    if (L.quickLearn !== false && !this.quick.running) {
+    if (this.running && this.deepDue()) this.runDeepScan(); // first run (and weekly): read thousands of settled markets, then train on them — in the background
+    else if (L.quickLearn !== false && !this.quick.running && !this.deep.running) {
       // first run right away; then every `quickEveryHours`; a run that scored nothing is retried after 15 minutes (a connection that was down, a feed that was busy)
       const last = this.quick.last, empty = last && !last.error && !Object.keys(last.backfill || {}).length && !(last.stages?.alreadyKnown > 0);
       if (last && !last.light && !last.error && !this.quick.lastFullTs) this.quick.lastFullTs = last.ts || 0;
@@ -1176,7 +1269,7 @@ export class Engine {
   refreshRealism() {
     const cfg = this.s.realism || {}, t = this.now();
     if (cfg.enabled === false) { this.realism = {}; this._sysEv = 1; return; }
-    const rows = [...this.ledgers.live.closedTrades(), ...this.ledgers.paper.closedTrades()];
+    const rows = [...this.ledgers.live.botTrades(), ...this.ledgers.paper.botTrades()];
     const since = Object.fromEntries(Object.entries(this.famPause).map(([f, p]) => [f, p.since || 0]));
     this.realism = realismByFamily(rows, cfg, since);
     let changed = false;
@@ -1280,6 +1373,7 @@ export class Engine {
       this.executor.ledger = this.ledger;
     }
     this.s.liveArmed = true;
+    this.enrichTrades().catch(() => {});
     this.logMsg('warn', `LIVE TRADING ARMED on ${this.s.env} — balance $${b.cash.toFixed(2)}${b.adopted.length ? `, ${b.adopted.length} existing position(s) adopted` : ''}`);
     this.emit('update');
     return b;
@@ -1316,6 +1410,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: this.sources.health, client: this.client.stats, running: this.running };
+    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running };
   }
 }
