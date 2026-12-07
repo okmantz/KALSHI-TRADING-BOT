@@ -1,6 +1,7 @@
 // tests/engine20.mjs — v6.4: the activity floor. On real Kalshi a market that merely matches its price costs ~2–3¢ a contract to trade (half spread + fee),
 // which no starter bet (≥ -1¢) accepted, so the bot could sit idle for days. The floor places a few small, capped-cost bets a day on liquid favorites.
-// Offline: the simulated exchange (js/demo.js) on a virtual clock. Nothing here says the floor makes money — it is the price of staying active.
+// Offline: the simulated exchange (js/demo.js) on a virtual clock. Since v6.6 the default allows no expected loss; these tests exercise the opt-in
+// allowance (floorMaxCost 0.05). Nothing here says the floor makes money.
 import assert from 'node:assert/strict';
 import { Engine } from '../js/engine.js';
 import { MemStore } from '../js/store.js';
@@ -21,6 +22,7 @@ const mk = async (mutate, startMs = DAY0) => {
   const s = demoSettings(DEFAULTS); s.autoTrade = true;
   s.edge.explore = false; s.edge.starterBets = 0; s.edge.minEdge = 0.95; s.learn.autoTune = false; s.models.arbitrage = false; // no market clears a 95¢ edge → nothing is "ready", nothing explores
   s.edge.floorDailyCostUsd = 5; s.edge.floorDailyCostPct = 1;
+  s.edge.floorMaxCost = 0.05; // the owner who chooses to pay to stay busy; the shipped default (0) is tested in engine22
   if (mutate) mutate(s);
   const eng = new Engine({ settings: s, store: new MemStore(), fetchImpl: w.fetchImpl, now: () => t, demo: true });
   await eng.init();
@@ -48,7 +50,7 @@ test('defaults: the floor is on, small, and its cost is capped relative to the a
   assert.equal(E.floor, true);
   assert.ok(E.floorPerDay >= 3 && E.floorPerDay <= 6, 'a few trades a day');
   assert.ok(E.floorUsd <= 2, 'small bets');
-  assert.ok(E.floorMaxCost <= 0.05, 'a bounded cost per contract');
+  assert.equal(E.floorMaxCost, 0, 'by default nothing the bot expects to lose');
   // a $25 account may lose at most ~1% of its value (≈ 25¢) a day, in expectation, to the floor
   assert.ok(Math.min(E.floorDailyCostUsd, E.floorDailyCostPct * 25) <= 0.25 + 1e-9);
 });

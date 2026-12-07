@@ -173,7 +173,7 @@ Every market is only traded if its rules text matches what the model measures (f
 
 > **Tip:** In Live mode a strategy that has not yet passed the statistical gate keeps a **proving ground** (simulated trades at real prices that build its track record) **and** may place small real **learning bets** — each one capped at a few dollars, a few at a time (Settings → **Learning**). Full-size real bets start once it passes. To bet full size right away instead, choose **Trade now** when you arm (Settings → Learning → "Prove strategies before full-size bets"). Arming is saved to your account and restored automatically after a refresh or app restart.
 
-> **Tip:** **Activity floor (v6.4).** When no market clears the edge bar the bot would otherwise sit idle. The floor spreads a few small bets across each UTC day (default 4, about $1.50 each) on liquid favorites with a tight spread. Each costs a little on average (the half-spread plus Kalshi's fee), so the day's **estimated** cost is capped (default: the smaller of $0.50 and 1% of your balance) and the bets are tagged "activity". They exist to keep the bot trading, **not** to make money; switch them off in Settings → Learning to trade only on a real edge.
+> **Tip:** **Activity floor.** When no market clears the full-size edge bar, the floor looks for a few small bets across each UTC day (default up to 4, about $1.50 each) on liquid favorites with a tight spread, tagged "activity". Since v6.6 it only takes bets the bot's own estimate **does not expect to lose** after Kalshi's fee, so some days it places fewer, or none. If you would rather pay to stay busy, raise Settings → "Allowed expected loss per contract"; the day's estimated cost stays capped (default: the smaller of $0.50 and 1% of your balance). Activity and exploration bets never double up on an event you already hold and never pass your exposure limits.
 
 ## How the bot learns (and how fast)
 
@@ -255,7 +255,7 @@ A browser tab only trades while it is open and the computer is awake. For true 2
 
 A **60-second tour** runs the first time you open the app. Replay it from the Guide.
 
-**Pace** (Home) sets how many bets a day the bot aims for: Calm 2, Steady 4, Busy 10, Max 20. The extra bets that fill the pace are small and are expected to lose a little to the spread and fees, so a faster pace costs more. It is not a profit setting.
+**Pace** (Home) sets the most small bets a day the bot may add when nothing stands out: Calm 2, Steady 4, Busy 10, Max 20. It is a ceiling, not a promise, and it is not a profit setting.
 
 **History study.** After the first successful Kalshi connection (or once the bot is running) it reads recently settled markets and their prices before closing, then repeats weekly. It takes a few minutes.
 

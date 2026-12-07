@@ -35,6 +35,17 @@ export function rescaleArb(arb, maxSpend = Infinity, units = arb.n) {
   return null;
 }
 
+/**
+ * Two threshold markets are only nested ("over 6.5" implies "over 3.5") when they ask about the SAME thing. One Kalshi event often holds several
+ * subjects — both teams' point spreads, one ladder per player, per candidate, per company — and pairing across them is not arbitrage: both legs can
+ * lose. The subject is the ticker without its strike digits PLUS the market's wording with every number blanked; both must match.
+ */
+export function ladderKey(m) {
+  const stem = String(m.ticker || '').replace(/[\d.]+$/, '');
+  const words = `${m.title || ''}|${m.subtitle || ''}|${m.yesSub || ''}`.toLowerCase().replace(/[\d][\d,.]*/g, '#').replace(/\s+/g, ' ').trim();
+  return `${stem}|${words}|${m.closeMs ?? ''}`;
+}
+
 export function findArbs(markets, getFeeMeta, { maxUnits = 50, minProfit = 0.05 } = {}) {
   const byEvent = new Map();
   for (const m of markets) { if (!byEvent.has(m.event)) byEvent.set(m.event, []); byEvent.get(m.event).push(m); }
@@ -56,12 +67,14 @@ export function findArbs(markets, getFeeMeta, { maxUnits = 50, minProfit = 0.05 
     const ups = ms.filter((m) => (m.strikeType === 'greater' || m.strikeType === 'greater_or_equal') && m.floor !== null).sort((a, b) => a.floor - b.floor);
     for (let i = 0; i < ups.length; i++) for (let j = i + 1; j < ups.length; j++) {
       const lo = ups[i], hi = ups[j];
+      if (ladderKey(lo) !== ladderKey(hi)) continue;
       if (lo.floor === hi.floor || !isNum(hi.bid) || !isNum(lo.ask) || hi.bid <= lo.ask) continue;
       push('ladder', event, [leg(lo, 'yes'), leg(hi, 'no')], 1, `YES ${lo.floor}+ costs less than the ${hi.floor}+ bid — the higher threshold cannot be likelier`);
     }
     const dns = ms.filter((m) => (m.strikeType === 'less' || m.strikeType === 'less_or_equal') && m.cap !== null).sort((a, b) => a.cap - b.cap);
     for (let i = 0; i < dns.length; i++) for (let j = i + 1; j < dns.length; j++) {
       const lo = dns[i], hi = dns[j];
+      if (ladderKey(lo) !== ladderKey(hi)) continue;
       if (lo.cap === hi.cap || !isNum(lo.bid) || !isNum(hi.ask) || lo.bid <= hi.ask) continue;
       push('ladder', event, [leg(hi, 'yes'), leg(lo, 'no')], 1, `YES <${hi.cap} costs less than the <${lo.cap} bid — the lower threshold cannot be likelier`);
     }

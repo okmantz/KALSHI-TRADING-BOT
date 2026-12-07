@@ -39,6 +39,19 @@ export function snowProbability(totals, [lo, hi], hoursAhead, { draws = 24, seed
   return { p, n: totals.length, se: Math.max(0.07, Math.sqrt((p * (1 - p)) / Math.max(6, Math.min(totals.length, 40) / 2)) + 0.02) };
 }
 
+/** snowfall is reported to 0.1": turn Kalshi's strike wording into bounds on the (continuous) true total, half a tenth either side */
+export function snowRange(strikeType, [lo, hi]) {
+  const H = 0.05;
+  switch (strikeType) {
+    case 'greater': return [lo + H, hi];
+    case 'greater_or_equal': return [lo - H, hi];
+    case 'less': return [lo, hi - H];
+    case 'less_or_equal': return [lo, hi + H];
+    case 'between': return [lo - H, hi + H];
+    default: return [lo, hi];
+  }
+}
+
 export async function predictSnow(m, cls, ctx) {
   if (cls.snowKind !== 'daily') return null;
   const city = findSnowCity(m);
@@ -72,7 +85,7 @@ export async function predictSnow(m, cls, ctx) {
   if (!ens) return null;
   const [w0] = climateDayWindow(date, city.tz);
   const hoursAhead = Math.max(0, (w0 + 12 * 3_600_000 - now) / 3_600_000);
-  const r = snowProbability(ens.totals, range, hoursAhead, { seed: hashSeed(`${m.ticker}|${Math.floor(now / 3_600_000)}`) });
+  const r = snowProbability(ens.totals, snowRange(m.strikeType, range), hoursAhead, { seed: hashSeed(`${m.ticker}|${Math.floor(now / 3_600_000)}`) });
   const rules = `${m.rules} ${m.title} ${m.subtitle}`.toLowerCase();
   const defined = /snow/.test(rules) && /inch/.test(rules);
   const wet = ens.totals.filter((x) => x > 0.05).length;

@@ -158,7 +158,7 @@ test('a light Quick Learn top-up runs between full replays', async () => {
   const calls = []; const orig = eng.runQuickLearn.bind(eng);
   eng.runQuickLearn = (o) => { calls.push(o || {}); return orig(o); };
   await eng.housekeeping();
-  await new Promise((r) => setTimeout(r, 400));
+  for (const end = Date.now() + 10_000; Date.now() < end && !calls.some((c) => c.light); ) await new Promise((r) => setTimeout(r, 25));
   eng.running = false;
   assert.ok(calls.some((c) => c.light), 'after 25 minutes a light top-up starts, not another full replay: ' + JSON.stringify(calls));
 });

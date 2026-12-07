@@ -66,8 +66,9 @@ test('a trade is saved within a moment, not at the next 20-second save (a refres
   await e.persist(true); // the periodic save just ran, so the 20 s throttle is closed
   e.ledger.buy({ ticker: 'KXFAST-1', side: 'no', count: 2, price: 0.3, fee: 0.03, meta: {} });
   e.logMsg('trade', 'PAPER BUY NO 2 KXFAST-1');
-  await new Promise((r) => setTimeout(r, 400));
-  assert.ok(JSON.stringify(await store.get('kv', 'ledger:paper')).includes('KXFAST-1'));
+  const saved = async () => JSON.stringify(await store.get('kv', 'ledger:paper')).includes('KXFAST-1');
+  for (const end = Date.now() + 5_000; Date.now() < end && !(await saved()); ) await new Promise((r) => setTimeout(r, 25)); // well inside the 20 s throttle
+  assert.ok(await saved());
 });
 test('real engine still saves both books', async () => {
   const store = new MemStore();

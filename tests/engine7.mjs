@@ -103,7 +103,8 @@ test('ensemble: a server error or an outage is NOT a wrong name — it throws at
   assert.equal(src.health['open-meteo-ensemble'].ok, false);
   const seen2 = [];
   await assert.rejects(new Sources({ fetchImpl: async (u) => { seen2.push(u); throw new TypeError('fetch failed'); } }).ensemble(1, 2, 'UTC', 'gfs025'), /fetch failed/);
-  assert.equal(seen2.length, 1);
+  assert.equal(seen2.length, 2, 'a dropped connection gets one fresh attempt');
+  assert.equal(new Set(seen2).size, 1, '…under the same name: no alias is tried');
   assert.ok(Object.values(ENSEMBLE_ALIASES).every((a) => Array.isArray(a)));
 });
 test('ensemble: when every name is rejected the failure is reported (health goes red), not hidden', async () => {

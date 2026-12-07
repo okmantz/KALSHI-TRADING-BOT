@@ -15,7 +15,7 @@
 //   GDELT DOC API + RSS                        (news flow: information velocity, event detection, source reliability)
 // Every call goes through Sources.json() so we get caching, timeouts and a health table for the UI.
 
-import { num, ymd, lstDate } from './util.js';
+import { num, ymd, lstDate, sleep } from './util.js';
 
 /**
  * Open-Meteo has renamed some ensemble model identifiers over time, and a wrong identifier is an HTTP 400 for that model only — the other
@@ -72,12 +72,22 @@ export class Sources {
     if (hit && hit.p) return hit.p; // de-dupe in-flight
     const p = (async () => {
       const t0 = this.now();
-      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const to = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+      // one fresh attempt when the connection itself was dropped. A timeout, any HTTP status or a rate limit is an answer and is reported at once.
+      const once = async () => {
+        const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const to = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+        try {
+          const res = await this.fetch(url, { headers: { Accept: 'application/json', ...(headers || {}) }, signal: ctl?.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return await res.json();
+        } finally { if (to) clearTimeout(to); }
+      };
       try {
-        const res = await this.fetch(url, { headers: { Accept: 'application/json', ...(headers || {}) }, signal: ctl?.signal });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const v = await res.json();
+        const v = await once().catch(async (e) => {
+          if (!(e instanceof TypeError)) throw e;
+          await sleep(300);
+          return once();
+        });
         this.cache.set(url, { t: this.now(), v });
         this.health[name] = { ok: true, ms: this.now() - t0, ts: this.now() };
         return v;
@@ -85,7 +95,7 @@ export class Sources {
         this.cache.delete(url);
         if (!quiet) this.health[name] = { ok: false, err: String(e?.message || e), ts: this.now() };
         throw e;
-      } finally { if (to) clearTimeout(to); }
+      }
     })();
     this.cache.set(url, { t: 0, p });
     p.catch(() => {});

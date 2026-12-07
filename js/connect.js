@@ -67,7 +67,7 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
     // 2 ─ paste
     () => {
       const keyId = h('input', { value: st.keyId, placeholder: 'Key ID — looks like a1b2c3d4-…', autocomplete: 'off', spellcheck: 'false', onInput: (e) => { st.keyId = e.target.value.trim(); check(); } });
-      const pem = h('textarea', { rows: 6, placeholder: '-----BEGIN RSA PRIVATE KEY-----\n…\n-----END RSA PRIVATE KEY-----', spellcheck: 'false', onInput: (e) => { st.pem = e.target.value; check(); } });
+      const pem = h('textarea', { rows: 6, placeholder: '-----BEGIN PRIVATE KEY-----\n…\n-----END PRIVATE KEY-----\n(Ed25519 and RSA keys both work)', spellcheck: 'false', onInput: (e) => { st.pem = e.target.value; check(); } });
       pem.value = st.pem;
       const msg = h('div', { class: 'hint' });
       const go = btn('Save key & continue', async () => {

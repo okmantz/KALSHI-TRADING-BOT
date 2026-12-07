@@ -2,7 +2,7 @@
 // Everything that can change risk lives here so the UI, engine, CLI and tests all share it.
 
 /** bump when a default changes in a way saved settings must follow (see migrateSettings) */
-export const SETTINGS_VERSION = 6;
+export const SETTINGS_VERSION = 7;
 
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
@@ -53,19 +53,19 @@ export const DEFAULTS = {
     // Exploration: a bet that clears every rule EXCEPT the full edge bar, but still has a positive conservative edge after fees (≥ exploreMinEdge), may be
     // placed as a tiny bet (≤ exploreUsd) so the bot gathers real fills and settled results fast instead of waiting for a perfect setup. Hard budget:
     // exploreMaxOpen at a time and exploreDailyUsd a day; a strategy whose exploration bets lose clearly is dropped from exploring (see Engine.exploreBets).
-    explore: true, exploreMinEdge: 0.01, exploreUsd: 1.5, exploreMaxOpen: 8, exploreDailyUsd: 10,
+    explore: true, exploreMinEdge: 0.01, exploreUsd: 1.5, exploreMaxOpen: 8, exploreDailyUsd: 10, exploreDailyPct: 0.15,
     // Probe z: exploration bets are judged with a LOOSER confidence margin than full-size bets (0.5 standard errors instead of zConf), because
     // they are tiny and exist to find out. Starter bets: until the bot has this many SETTLED trades of its own, it may place a few tiny bets whose
     // estimated edge after fees is no worse than starterMinEdge (a cent or so of expected cost each) so that real results start arriving within
     // hours instead of never. They stop by themselves once the record exists. starterBets: 0 switches them off.
-    probeZ: 0.5, probeMinTable: 150, starterBets: 30, starterMinEdge: -0.01,
+    probeZ: 0.5, probeMinTable: 150, starterBets: 30, starterMinEdge: 0,
     // Activity floor (v6.4): on real Kalshi, crossing the spread and paying the fee costs about 2–3¢ a contract on a liquid market, so a market that merely
     // matches its price can never meet the starter bar (≥ -1¢) and the bot sat idle for days. The floor keeps the bot trading: it spreads `floorPerDay`
     // small bets (≤ floorUsd each) across the UTC day, only on markets the models can price, with a win chance above minWinProb, a tight spread
     // (≤ floorMaxSpread) and an estimated cost no worse than floorMaxCost per contract. HARD CAP: the estimated expected cost of the day's floor bets
     // never exceeds min(floorDailyCostUsd, floorDailyCostPct × equity). It is the price of staying active, not a source of profit — switch it off
     // (floor: false) to trade only when a real edge exists. Bets are tagged 'activity' everywhere.
-    floor: true, floorPerDay: 4, floorMaxOpen: 6, floorUsd: 1.5, floorMaxCost: 0.05, floorMaxSpread: 0.03, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01,
+    floor: true, floorPerDay: 4, floorMaxOpen: 6, floorUsd: 1.5, floorMaxCost: 0, floorMaxSpread: 0.03, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01,
   },
 
   // Realised-edge feedback (see js/realism.js). The bot compares what its settled trades actually earned with what the model
@@ -205,14 +205,15 @@ export function detectPreset(s) {
 // ------------------------------------------------------------------ Trade pace
 /**
  * How often the bot trades when no clear edge exists. Only the small "activity" and "learning" bets are affected: bets with a real edge are
- * placed at every pace, and every safety limit (daily loss stop, drawdown kill switch, per-order cap) is unchanged. A faster pace costs more,
- * because activity bets are expected to lose about the spread plus fee — `floorDailyCostUsd` / `floorDailyCostPct` cap that estimate per day.
+ * placed at every pace, and every safety limit (daily loss stop, drawdown kill switch, per-order cap) is unchanged. By default activity bets
+ * must not be expected to lose (`floorMaxCost` 0), so a pace is a ceiling, not a promise. If the owner allows a cost, `floorDailyCostUsd` /
+ * `floorDailyCostPct` cap the day's estimate.
  */
 export const PACES = {
-  calm: { label: 'Calm', perDay: 2, blurb: 'About 2 small bets a day when nothing stands out.', edge: { floor: true, floorPerDay: 2, floorMaxOpen: 4, floorDailyCostUsd: 0.25, floorDailyCostPct: 0.005, explore: true, exploreMaxOpen: 5, exploreDailyUsd: 6 }, exec: { maxPerCycle: 2 } },
-  steady: { label: 'Steady', perDay: 4, blurb: 'About 4 a day. The default.', edge: { floor: true, floorPerDay: 4, floorMaxOpen: 6, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01, explore: true, exploreMaxOpen: 8, exploreDailyUsd: 10 }, exec: { maxPerCycle: 3 } },
-  busy: { label: 'Busy', perDay: 10, blurb: 'About 10 a day. Learns faster and costs more.', edge: { floor: true, floorPerDay: 10, floorMaxOpen: 10, floorDailyCostUsd: 1.25, floorDailyCostPct: 0.025, explore: true, exploreMaxOpen: 12, exploreDailyUsd: 15 }, exec: { maxPerCycle: 4 } },
-  max: { label: 'Max', perDay: 20, blurb: 'Up to about 20 a day. The most expensive way to stay busy.', edge: { floor: true, floorPerDay: 20, floorMaxOpen: 16, floorDailyCostUsd: 2.5, floorDailyCostPct: 0.05, explore: true, exploreMaxOpen: 16, exploreDailyUsd: 20 }, exec: { maxPerCycle: 5 } },
+  calm: { label: 'Calm', perDay: 2, blurb: 'Up to about 2 small bets a day when nothing stands out.', edge: { floor: true, floorPerDay: 2, floorMaxOpen: 4, floorDailyCostUsd: 0.25, floorDailyCostPct: 0.005, explore: true, exploreMaxOpen: 5, exploreDailyUsd: 6 }, exec: { maxPerCycle: 2 } },
+  steady: { label: 'Steady', perDay: 4, blurb: 'Up to about 4 a day. The default.', edge: { floor: true, floorPerDay: 4, floorMaxOpen: 6, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01, explore: true, exploreMaxOpen: 8, exploreDailyUsd: 10 }, exec: { maxPerCycle: 3 } },
+  busy: { label: 'Busy', perDay: 10, blurb: 'Up to about 10 a day. Learns faster, with more money at work.', edge: { floor: true, floorPerDay: 10, floorMaxOpen: 10, floorDailyCostUsd: 1.25, floorDailyCostPct: 0.025, explore: true, exploreMaxOpen: 12, exploreDailyUsd: 15 }, exec: { maxPerCycle: 4 } },
+  max: { label: 'Max', perDay: 20, blurb: 'Up to about 20 a day. The most money at work in small bets.', edge: { floor: true, floorPerDay: 20, floorMaxOpen: 16, floorDailyCostUsd: 2.5, floorDailyCostPct: 0.05, explore: true, exploreMaxOpen: 16, exploreDailyUsd: 20 }, exec: { maxPerCycle: 5 } },
 };
 export function applyPace(s, name) {
   const p = PACES[name];
@@ -322,6 +323,10 @@ export function migrateSettings(s, fromVersion) {
   if (v < 6) { // v6 (bot v6.5): two more independent forecast systems (Canada GEM, UK Met Office); only an untouched list is upgraded
     const d = s.weather?.deterministicModels;
     if (Array.isArray(d) && d.length === 2 && d.includes('ncep_nbm_conus') && d.includes('ncep_hrrr_conus')) s.weather.deterministicModels = [...DEFAULTS.weather.deterministicModels];
+  }
+  if (v < 7) { // v7 (bot v6.6): no bet the bot expects to lose; only the old shipped values are changed, a number you picked yourself stays
+    if (s.edge && s.edge.floorMaxCost === 0.05) s.edge.floorMaxCost = 0;
+    if (s.edge && s.edge.starterMinEdge === -0.01) s.edge.starterMinEdge = 0;
   }
   s.version = SETTINGS_VERSION;
   return s;

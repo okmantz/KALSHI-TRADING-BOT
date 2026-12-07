@@ -203,6 +203,14 @@ test('info + phone page: Wi-Fi and Tailscale addresses, QR codes, fixes for fire
 });
 
 // ---------------------------------------------------------------------------------------------------- same account on the phone
+/** wait for the debounced (400 ms) copy to the program to actually land, however slow the machine is */
+async function mirrored(acc, since) {
+  for (const end = Date.now() + 20_000; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) {
+    const st = acc.desktopSync.status;
+    if (st.state === 'synced' && st.at >= since + 300) return;
+  }
+  assert.fail('the account was not copied to the program: ' + JSON.stringify(acc.desktopSync.status));
+}
 test('phone signs in with the same email + password: account and Kalshi key come over from the computer, encrypted', async () => {
   const { s, base } = await server();
   try {
@@ -211,8 +219,9 @@ test('phone signs in with the same email + password: account and Kalshi key come
     const pc = linkAccountsToDesktop(createAccounts({ storage: pcStore, session: memStorage(), iter }), { url, storage: pcStore, iter });
     const phone = linkAccountsToDesktop(createAccounts({ storage: phoneStore, session: memStorage(), iter }), { url, storage: phoneStore, iter });
     const sess = await pc.create('Owen@Example.com', 'Correct-Horse-9', { remember: true });
+    const t1 = Date.now();
     await pc.writeVault(sess, { keyId: 'key-abc', pem: PEM });
-    await new Promise((r) => setTimeout(r, 700)); // the mirror is debounced
+    await mirrored(pc, t1); // the mirror is debounced
     // the program holds ciphertext only
     const stored = JSON.stringify(s._kv._dump());
     assert.ok(!stored.includes('key-abc') && !stored.includes('BEGIN PRIVATE KEY') && !stored.includes('Correct-Horse-9'));
@@ -223,8 +232,9 @@ test('phone signs in with the same email + password: account and Kalshi key come
     // wrong password on the phone: refused, nothing imported for a new email
     await assert.rejects(phone.signIn('owen@example.com', 'wrong-password-1'), /incorrect/);
     // key changed on the phone → the computer gets it on its next restore
+    const t2 = Date.now();
     await phone.writeVault(ps, { keyId: 'key-NEW', pem: PEM });
-    await new Promise((r) => setTimeout(r, 700));
+    await mirrored(phone, t2);
     const again = await pc.restore();
     assert.equal((await pc.readVault(again)).keyId, 'key-NEW');
     // creating the same email on the phone with ANOTHER password is refused with the fix in the message
@@ -245,7 +255,8 @@ test('password change on one device: the program copy follows, the other device 
     const pc = linkAccountsToDesktop(createAccounts({ storage: a, session: memStorage(), iter }), { url, storage: a, iter });
     const ph = linkAccountsToDesktop(createAccounts({ storage: b, session: memStorage(), iter }), { url, storage: b, iter });
     const s1 = await pc.create('a@b.co', 'First-Password-1');
-    await pc.writeVault(s1, { keyId: 'k1', pem: 'x' }); await new Promise((r) => setTimeout(r, 600));
+    const t1 = Date.now();
+    await pc.writeVault(s1, { keyId: 'k1', pem: 'x' }); await mirrored(pc, t1);
     await pc.changePassword(s1, 'First-Password-1', 'Second-Password-2');
     const p = await ph.signIn('a@b.co', 'Second-Password-2');
     assert.equal((await ph.readVault(p)).keyId, 'k1');

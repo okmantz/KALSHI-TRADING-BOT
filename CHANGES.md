@@ -1,3 +1,26 @@
+# v6.6.0
+
+**Fixes that stop the bot losing money for no reason, a desktop build that no longer fails twice, and sturdier connections. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds.**
+
+Money
+- Arbitrage: one event can hold ladders for different subjects (both teams' spreads, several players). They were paired as "risk-free" when both legs could lose. Only the same subject is paired now.
+- Live arbitrage legs are no longer priced 1c above the price the profit was calculated at.
+- The bot could sell positions you placed yourself, and could sell on a research-only or hours-old estimate. It does neither now.
+- Weather: a whole-degree-C station reading was treated as an exact F value, giving 0% to outcomes that could still happen.
+- Rain: a "last hour" total reported just after midnight no longer decides the new day.
+- Snow: "more than 2 inches" now means 2.1 or more (totals are reported in tenths).
+- Live sports: extra uncertainty for the scoreboard running behind the game.
+- Activity and starter bets no longer include bets the bot expects to lose (saved settings are updated; change it in Settings, "Allowed expected loss per contract"). Expect fewer trades.
+- Small bets no longer double up on an event you hold or pass the position/exposure limits; the exploration budget shrinks with a small account.
+
+Connections
+- A dropped read (Kalshi or a data feed) is retried. Orders and cancels are never re-sent.
+- Private keys pasted with literal \n now load; a clear message if the browser cannot use Ed25519.
+
+Build
+- The release job runs only if the apps were built. download-artifact v7.
+- Timing-based test waits now poll. A failed test file is retried once alone, and the failing test is shown on the GitHub run page.
+
 # v6.5.0
 
 **Redesigned screens, a 60-second guided tour, trade details that say what the bet was, a historical study on first connection, an adjustable trading pace and fixes to the data-source page. Nothing here makes the bot profitable, and the build environment cannot reach Kalshi.**

@@ -78,6 +78,19 @@ export function findCity(m) {
   return null;
 }
 
+/**
+ * The station's official high/low is in whole °F, but most readings in the NWS feed (the 5-minute ones) arrive as WHOLE °C, converted from a °F value
+ * that was rounded to get there: 21 °C may have been 69 °F or 70 °F. Locking in "the high is already at least 70" from such a reading writes off an
+ * outcome that can still happen. Returns the whole °F values a reading can stand for → [lowest, highest]. Readings with tenths are precise.
+ */
+export function obsBoundsF(tempF) {
+  const c = (tempF - 32) / 1.8;
+  if (Math.abs(c - Math.round(c)) > 0.02) return [Math.round(tempF), Math.round(tempF)];
+  const fits = [];
+  for (let f = Math.floor(tempF) - 2; f <= Math.ceil(tempF) + 2; f++) if (Math.round((f - 32) / 1.8) === Math.round(c)) fits.push(f);
+  return fits.length ? [fits[0], fits[fits.length - 1]] : [Math.round(tempF), Math.round(tempF)];
+}
+
 const dayDiff = (a, b) => Math.round((Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 86400000);
 /** wall-clock hour string 'YYYY-MM-DDTHH:00' for `ms` in `tz` — comparable with Open-Meteo's local time strings */
 const localHourStr = (ms, tz) => { const d = ymd(new Date(ms), tz); const h = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hour12: false }).format(new Date(ms)); return `${d}T${String(parseInt(h, 10) % 24).padStart(2, '0')}:00`; };
@@ -164,7 +177,8 @@ export async function gatherForecast(city, date, dir, ctx) {
     try {
       const obs = (await ctx.sources.nwsObservations(city.station, city.tz)).filter((o) => (o.lst ?? o.date) === date && isNum(o.tempF));
       if (obs.length) {
-        obsInt = Math.round(obs.map((o) => o.tempF).reduce((a, b) => ext(a, b)));
+        // only what is CERTAIN is locked in: a high is at least the lowest value each reading can stand for, a low at most the highest
+        obsInt = obs.map((o) => obsBoundsF(o.tempF)[dir === 'high' ? 0 : 1]).reduce((a, b) => ext(a, b));
         obsLatest = obs.reduce((a, b) => (b.ts > a.ts ? b : a));
       }
     } catch { /* obs optional */ }

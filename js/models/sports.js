@@ -155,6 +155,18 @@ async function consensusFor(g, cls, ctx) {
   return evs.find((e) => hit(g.home, e.home) && hit(g.away, e.away)) || null;
 }
 
+/**
+ * A public scoreboard runs behind the real game, and the people on the other side of the trade may be watching it live. The extra uncertainty is
+ * how much the win chance would move on one score we have not seen yet, times how likely such a score is inside the delay (about half a minute).
+ */
+export const FEED_LAG = { NBA: [3, 0.6], WNBA: [3, 0.55], NCAAMB: [3, 0.5], NCAAB: [3, 0.5], NFL: [7, 0.06], NCAAF: [7, 0.07], NHL: [1, 0.05], MLB: [1, 0.06] };
+export function feedLagSe(league, mm, kindOfMarket = 'winner', floor = 0, sgn = 1) {
+  const [pts, chance] = FEED_LAG[league] || [0, 0];
+  if (!pts) return 0;
+  const pAt = (d) => (kindOfMarket === 'spread' ? 1 - normCdf((Math.floor(floor) + 0.5 - sgn * (mm.mu + d)) / mm.s) : 1 - normCdf((0 - (mm.mu + d)) / mm.s));
+  return (Math.sqrt(chance) * Math.abs(pAt(pts) - pAt(-pts))) / 2;
+}
+
 export async function predictSports(m, cls, ctx) {
   if (cls.league === 'ATP' || cls.league === 'WTA') return predictTennis(m, cls, ctx);
   if (cls.league === 'ESPORTS') return predictEsports(m, cls, ctx);
@@ -221,6 +233,7 @@ export async function predictSports(m, cls, ctx) {
     se += 0.01;
   } else p = side === 'home' ? pHome : 1 - pHome;
 
+  if (g.state === 'in' && !final) se = Math.hypot(se, feedLagSe(cls.league, mm, cls.market, m.floor, side === 'home' ? 1 : -1));
   const preNoOdds = g.state === 'pre' && mm.priorSrc === 'home-adv';
   if (preNoOdds) se = Math.max(se, 0.07);
   if (mm.priorSrc === 'consensus' && g.state === 'pre') se = Math.min(se, 0.035); // book consensus is well calibrated before the game starts

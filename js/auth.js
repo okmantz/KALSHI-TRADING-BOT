@@ -39,7 +39,7 @@ export function pkcs1ToPkcs8(pkcs1) {
 }
 
 export function parsePem(pem) {
-  const text = String(pem || '').trim();
+  const text = String(pem || '').replace(/\\r/g, '').replace(/\\n/g, '\n').trim(); // a key pasted from a secrets box or .env often carries literal \n
   const m = text.match(/-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/);
   if (!m) throw new Error('Not a PEM block (expected -----BEGIN ... PRIVATE KEY-----)');
   const label = m[1];
@@ -63,8 +63,12 @@ export async function importPrivateKey(pem) {
   }
   if (label === 'PRIVATE KEY') {
     if (hasEd25519Oid(der)) {
-      const key = await s.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign']);
-      return { kind: 'ed25519', key };
+      try {
+        const key = await s.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign']);
+        return { kind: 'ed25519', key };
+      } catch (e) {
+        throw new Error(`This browser cannot use an Ed25519 key — update it (or Android System WebView), or create an RSA key on Kalshi instead. (${e?.name || e})`);
+      }
     }
     const key = await s.importKey('pkcs8', der, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['sign']);
     return { kind: 'rsa-pss', key };

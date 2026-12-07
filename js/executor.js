@@ -9,6 +9,10 @@ import { feeDollars } from './fees.js';
 import { rescaleArb } from './arb.js';
 import { num, isNum, sleep } from './util.js';
 import { buildWhy } from './explain.js';
+import { isOutside } from './portfolio.js';
+
+/** an estimate older than this is too old to justify selling a position */
+const STALE_EXIT_MS = 15 * 60_000;
 
 const uuid = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `kqe-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
@@ -433,7 +437,7 @@ export class Executor {
     const order = [...arb.legs].sort((x, y) => (x.size ?? 0) - (y.size ?? 0));
     for (const l of order) {
       try {
-        const { f } = await this._placeLive({ ticker: l.ticker, side: l.side, action: 'buy', count: arb.n, price: Math.min(0.99, l.price + 0.01), tif: 'ioc', ranges: markets.get(l.ticker)?.priceRanges, intended: l.price, feeCtx: { role: 'taker', ...(l.feeMeta || {}) } });
+        const { f } = await this._placeLive({ ticker: l.ticker, side: l.side, action: 'buy', count: arb.n, price: l.price, tif: 'ioc', ranges: markets.get(l.ticker)?.priceRanges, intended: l.price, feeCtx: { role: 'taker', ...(l.feeMeta || {}) } });
         this._deployAdd(f.cost + f.fees);
         if (f.count > 0) this.ledger.buy({ ticker: l.ticker, side: l.side, count: f.count, price: f.cost / f.count, fee: f.fees, meta: meta(l) });
         if (f.count < arb.n) { this.log('error', `ARB leg ${l.ticker} filled ${f.count}/${arb.n} — basket is now PARTIAL, review positions`); return { ok: false, reason: 'partial basket', done }; }
@@ -499,6 +503,9 @@ export class Executor {
       const m = marketsByTicker.get(p.ticker), pr = predByTicker.get(p.ticker);
       if (!m || !pr) continue;
       if (p.basket) continue; // never break up a hedged basket — its legs only make sense together
+      if (p.adopted || isOutside(p)) continue; // a bet you placed yourself is yours: held to settlement, never sold by the bot
+      if (pr.tradeable === false) continue; // a research-only estimate may not buy, so it may not sell either
+      if (isNum(pr.ts) && this.now() - pr.ts > STALE_EXIT_MS) continue; // an estimate from long ago is not a reason to sell now
       if (this.now() - (p.openedAt || 0) < (s.exec.minHoldSec ?? 0) * 1000) continue; // let a fresh position breathe — quote jitter is not information
       const exitPx = p.side === 'yes' ? m.bid : isNum(m.ask) ? 1 - m.ask : null;
       if (!isNum(exitPx) || exitPx <= 0.02) continue;

@@ -75,7 +75,9 @@ function paceCard(A, render) {
       segmented([['safe', 'Safe'], ['balanced', 'Balanced'], ['active', 'Active']], preset === 'custom' ? '' : preset, (v) => { applyPreset(s, v); toast(`${PRESETS[v].label}: ${PRESETS[v].blurb}`); save(); }, { full: true }),
       h('p', { class: 'hint' }, preset === 'custom' ? 'Custom limits in use (set in Settings).' : PRESETS[preset].blurb)),
     toggle(s.edge.floor !== false, (v) => { s.edge.floor = v; save(); }, 'Keep trading when nothing stands out'),
-    s.edge.floor === false ? null : note(`Those fill-in bets are small (about ${fmtUsd(s.edge.floorUsd ?? 1.5)} each) and are expected to lose a little, roughly the spread plus Kalshi's fee. Today's expected cost is capped at ${fmtUsd(cap)}. They keep the bot active and learning; they are not how it makes money.`)), { cls: 'pacecard' });
+    s.edge.floor === false ? null : note((s.edge.floorMaxCost ?? 0) > 0
+      ? `Those fill-in bets are small (about ${fmtUsd(s.edge.floorUsd ?? 1.5)} each) and you allow them to be expected to lose up to ${Math.round(s.edge.floorMaxCost * 100)}¢ a contract. Today's expected cost is capped at ${fmtUsd(cap)}. Set that allowance to 0 in Settings to stop paying to stay busy.`
+      : `Those fill-in bets are small (about ${fmtUsd(s.edge.floorUsd ?? 1.5)} each) and are only placed when the bot's own estimate does not expect them to lose after fees, so some days will have fewer than the target. An estimate is not a promise of profit.`)), { cls: 'pacecard' });
 }
 
 export function homePage(A) {

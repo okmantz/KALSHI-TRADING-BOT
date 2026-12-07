@@ -1,6 +1,6 @@
 {
   "name": "kalshi-quant-engine",
-  "version": "6.5.0",
+  "version": "6.6.0",
   "description": "Kalshi prediction-market trading engine: dashboard (static site + desktop app for Windows/macOS/Linux with phone access) + 24/7 headless runner + built-in simulated exchange",
   "type": "module",
   "engines": {
@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "node tests/all.mjs",
-    "test:serial": "node tests/run.mjs && node tests/engine2.mjs && node tests/engine3.mjs && node tests/engine4.mjs && node tests/engine5.mjs && node tests/engine6.mjs && node tests/engine7.mjs && node tests/engine8.mjs && node tests/engine9.mjs && node tests/engine10.mjs && node tests/engine11.mjs && node tests/engine12.mjs && node tests/engine13.mjs && node tests/engine14.mjs && node tests/engine15.mjs && node tests/engine16.mjs && node tests/engine17.mjs && node tests/engine18.mjs && node tests/engine19.mjs && node tests/engine20.mjs && node tests/engine21.mjs",
+    "test:serial": "node tests/run.mjs && node tests/engine2.mjs && node tests/engine3.mjs && node tests/engine4.mjs && node tests/engine5.mjs && node tests/engine6.mjs && node tests/engine7.mjs && node tests/engine8.mjs && node tests/engine9.mjs && node tests/engine10.mjs && node tests/engine11.mjs && node tests/engine12.mjs && node tests/engine13.mjs && node tests/engine14.mjs && node tests/engine15.mjs && node tests/engine16.mjs && node tests/engine17.mjs && node tests/engine18.mjs && node tests/engine19.mjs && node tests/engine20.mjs && node tests/engine21.mjs && node tests/engine22.mjs",
     "selftest": "node cli/selftest.mjs",
     "check": "node scripts/check.mjs",
     "research": "node cli/research.mjs",

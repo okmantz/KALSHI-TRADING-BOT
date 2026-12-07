@@ -56,7 +56,7 @@ export class KalshiClient {
     const headers = { Accept: 'application/json' };
     if (body) headers['Content-Type'] = 'application/json';
     if (auth && !this.signer) throw new KalshiError('Not signed in: add an API key ID and private key in Settings', 401);
-    let attempt = 0;
+    let attempt = 0, netTries = 0;
     const timeoutMs = this.timeoutMs ?? (method === 'GET' ? 20_000 : 15_000); // a hung connection must never freeze the bot; a timed-out WRITE is an "unknown outcome" (see KalshiError)
     while (true) {
       await this._throttle();
@@ -73,6 +73,9 @@ export class KalshiClient {
         this.stats.errors++;
         this.stats.lastError = String(e);
         this.stats.lastFail = Date.now();
+        // A READ that was dropped on the way (flaky Wi-Fi, a reset connection) is asked again: twice for a dropped connection, once for a timeout.
+        // Writes are never re-sent — a lost answer does not mean a lost order.
+        if (method === 'GET' && retries > 0 && netTries < (e?.name === 'AbortError' ? 1 : 2)) { netTries++; await sleep(250 * netTries * netTries); continue; }
         const why = e?.name === 'AbortError' ? `no answer after ${timeoutMs / 1000}s` : String(e);
         throw new KalshiError(
           `Network failure calling ${new URL(url).host}.${typeof window !== 'undefined' && globalThis.KQE_DESKTOP && this.proxy ? ' Could not reach the Kalshi Quant desktop program — make sure it is still running on your computer (and, on a phone, that you are on the same Wi-Fi or Tailscale is on).' : typeof window !== 'undefined' && !globalThis.Capacitor?.isNativePlatform?.() ? (auth && !this.proxy ? ' Web browsers are not allowed to send signed requests to Kalshi — use the desktop app or the Android app (no setup), or a relay (Settings → Connection).' : ' Check your internet connection.') : ' Check this device\'s internet connection and that outbound HTTPS is allowed.'} (${why})`,

@@ -69,7 +69,8 @@ export async function predictRain(m, cls, ctx) {
   let locked = null;
   if (lstDate(now, city.tz) === date && thr <= 0.0101) {
     try {
-      const obs = (await ctx.sources.nwsObservations(city.station, city.tz)).filter((o) => (o.lst ?? o.date) === date);
+      // a "last hour" total reported in the day's first hour reaches back into the previous day — it must not decide this one
+      const obs = (await ctx.sources.nwsObservations(city.station, city.tz)).filter((o) => (o.lst ?? o.date) === date && (!isNum(o.ts) || o.ts >= w0 + 3_600_000));
       const mm = obs.reduce((a, o) => a + (isNum(o.precipMm) ? o.precipMm : 0), 0);
       if (mm / 25.4 >= 0.0105) locked = mm / 25.4;
     } catch { /* obs optional */ }
