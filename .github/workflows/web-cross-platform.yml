@@ -1,0 +1,82 @@
+# The downloadable WEB APP: one zip per computer type. Unzip, double-click "Start Kalshi Quant", it opens in your web browser.
+#
+#   test     check + all tests + self-test. Nothing is built unless these pass.
+#   build    Windows · macOS (Apple chip) · macOS (Intel) · Linux x64 (also Chromebook) · Linux ARM64
+#            each: scripts/build-webapp.mjs copies the app + the official Node.js runtime, STARTS it and requests its pages, then zips.
+#   release  pushes to main publish the zips on the "web-app" release, which the buttons in the app link to:
+#            https://github.com/<you>/<repo>/releases/tag/web-app
+name: web-cross-platform
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: web-cross-platform-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: '22' }
+      - run: npm run check
+      - run: npm test
+      - run: npm run selftest
+
+  build:
+    name: ${{ matrix.label }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest,   label: Windows }
+          - { os: macos-latest,     label: macOS-AppleSilicon }
+          - { os: macos-15-intel,   label: macOS-Intel, experimental: true }
+          - { os: ubuntu-24.04,     label: Linux-x64 }
+          - { os: ubuntu-24.04-arm, label: Linux-ARM64, experimental: true }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: '22' }
+      - name: Build, start and zip the web app
+        run: node scripts/build-webapp.mjs --label ${{ matrix.label }} --out dist-web
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Kalshi-Web-App-${{ matrix.label }}
+          path: |
+            dist-web/Kalshi-Web-App-${{ matrix.label }}.zip
+            dist-web/Kalshi-Web-App-${{ matrix.label }}.zip.sha256
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    name: publish the web app
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !cancelled() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: { path: dl, pattern: 'Kalshi-Web-App-*', merge-multiple: true }
+      - name: Publish (replaces the previous build)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dl
+          [ -n "$(ls dl/*.zip 2>/dev/null)" ] || { echo "no zips were built"; exit 1; }
+          VER=$(node -p "require('./package.json').version")
+          gh release delete web-app --yes --cleanup-tag 2>/dev/null || true
+          gh release create web-app dl/*.zip dl/*.sha256 --latest=false \
+            --title "Web app v$VER (build $GITHUB_RUN_NUMBER)" \
+            --notes "Download the zip for your computer, unzip the whole folder, and start it. It opens in your web browser. See READ-ME-FIRST.txt inside. Built from ${GITHUB_SHA::7}."
