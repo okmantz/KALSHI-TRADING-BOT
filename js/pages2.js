@@ -132,10 +132,36 @@ function strategyOverview(A) {
           h('div', { class: 'st' }, h('div', null, h('small', null, 'Trades'), h('b', null, String(sx.n))), h('div', null, h('small', null, 'Win rate'), h('b', null, sx.n ? pc(sx.winRate) : '—')), h('div', null, h('small', null, 'Profit'), h('b', { class: cls(sx.pnl) }, sx.n ? money(sx.pnl) : '—'))),
           st.fam !== 'arb' ? h('div', null, h('div', { class: 'rowx' }, h('small', { class: 'muted' }, 'Model trust (learned from results)'), h('span', { class: 'sp' }), h('small', null, k ? `${fmtK(k.k)} · ${k.n} settled` : 'learning…')), h('div', { class: 'trustbar' }, h('i', { style: { width: Math.round((k ? k.k : s.learn.priorK) * 100) + '%' } }))) : null,
           h('div', { class: 'rowx' }, btn('Analyze & tweak', () => strategyModal(A, key), { kind: 'primary sm', ico: 'sliders' }), g.gates[st.fam]?.pass ? pill('cleared for live', 'pos') : null));
-      })));
+      })),
+      ruleStrategies(A, render));
   };
   render();
   return { el: root, update: render };
+}
+
+/** v6.10 — the two rule-based strategies (overnight weather, tick floor): their record, whether it qualifies for real money, and the switches */
+function ruleStrategies(A, render) {
+  const e = A.engine, s = e.s;
+  if (!s.strategies || typeof e.strategyStatus !== 'function') return null;
+  const st = e.strategyStatus();
+  const card1 = (key, name, ic, blurb) => {
+    const cfg = s.strategies[key], S = st[key], r = S.record;
+    return h('div', { class: 'strat' + (cfg.enabled === false ? ' off' : '') },
+      h('div', { class: 'hd' }, h('span', { class: 'ic' }, icon(ic, 22)), h('b', null, name), toggle(cfg.enabled !== false, (v) => { cfg.enabled = v; A.save(); e.applySettings(); render(); })),
+      h('p', { class: 'd' }, blurb),
+      h('div', { class: 'st' }, h('div', null, h('small', null, 'Settled'), h('b', null, String(r.n))), h('div', null, h('small', null, 'Win rate'), h('b', null, r.n ? pc(r.winRate) : '—')), h('div', null, h('small', null, 'Profit'), h('b', { class: cls(r.pnl) }, r.n ? money(r.pnl) : '—'))),
+      note(S.gate.pass ? `Its record qualifies for real money: ${S.gate.reason}` : `Paper only for now: ${S.gate.reason}`, S.gate.pass ? 'good' : ''),
+      S.stop && !S.stop.ok ? note(S.stop.reason, 'bad') : null,
+      S.note ? h('small', { class: 'muted' }, S.note) : null,
+      h('div', { class: 'rowx' }, h('small', { class: 'muted' }, 'Use real money once it qualifies'), h('span', { class: 'sp' }), toggle(cfg.live === true, (v) => { cfg.live = v; A.save(); e.applySettings(); render(); })),
+      S.realMoney ? pill('trading real money', 'pos') : pill(cfg.live === true ? 'real money once it qualifies' : 'paper', ''));
+  };
+  return h('div', { class: 'stack' },
+    h('div', { class: 'eyebrow' }, 'Rule-based strategies (paper first)'),
+    h('p', { class: 'hint' }, 'From the overnight audit reports. Both paper-trade on real prices and only use real money after their own settled record clears the bar. Their bets are held to the end, never sold early.'),
+    h('div', { class: 'strats' },
+      card1('overnight', 'Overnight weather', 'cloud', 'Daily-high temperature ladders (24 cities) and the any-rain series, decided hourly 00:00-08:00 UTC when the win chance is 75% or more. Held-out backtest: 76.3% won, +10.3¢ a contract (not pre-registered; December weaker).'),
+      card1('tickFloor', 'Tick floor', 'layers', 'When one side is bid at 1¢, buy the other at 99¢ and hold. About +0.7¢ a contract measured; one loss costs about 99¢, so it stops itself after a loss.')));
 }
 
 export function strategiesPage(A) {

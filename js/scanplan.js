@@ -20,6 +20,8 @@ export const PRIORITY_CATEGORIES = ['Climate and Weather', 'Crypto', 'Financials
 /** used only when Kalshi's series list could not be read at all, so the bot still looks at the most important series */
 export const SEED_PRIORITY_SERIES = [
   'KXHIGHNY', 'KXHIGHCHI', 'KXHIGHMIA', 'KXHIGHAUS', 'KXHIGHLAX', 'KXHIGHDEN', 'KXHIGHPHIL',
+  // v6.10: the rest of the validated overnight universe (24 daily-high series) and the single any-rain series
+  'KXHIGHTATL', 'KXHIGHTBOS', 'KXHIGHTDAL', 'KXHIGHTDC', 'KXHIGHTEWR', 'KXHIGHTHOU', 'KXHIGHTLV', 'KXHIGHTMIN', 'KXHIGHTNOLA', 'KXHIGHTOKC', 'KXHIGHTPHX', 'KXHIGHTSAN', 'KXHIGHTSATX', 'KXHIGHTSDF', 'KXHIGHTSEA', 'KXHIGHTSFO', 'KXHIGHTTTN', 'KXRAIN',
   'KXLOWNY', 'KXLOWCHI', 'KXLOWMIA', 'KXLOWAUS', 'KXLOWLAX', 'KXLOWDEN', 'KXLOWPHIL',
   'KXBTCD', 'KXBTC', 'KXETHD', 'KXETH', 'KXSOLD', 'KXXRPD', 'KXDOGED',
   'KXINXU', 'KXINX', 'KXNASDAQ100U', 'KXNASDAQ100',

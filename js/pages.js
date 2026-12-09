@@ -11,7 +11,7 @@ export { homePage } from './dashboard.js';
 export const c1 = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
 export const pc = (x) => (isNum(x) ? Math.round(x * 100) + '%' : '—');
 export const ago = (ts) => (ts ? fmtDur(Date.now() - ts) + ' ago' : 'never');
-export const FAM = { weather: ['cloud', 'acc', 'Weather'], rain: ['cloud', 'acc', 'Rain'], crypto: ['coin', 'warn', 'Crypto'], finance: ['chart', 'acc', 'Indices & commodities'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Learned rules'], arb: ['swap', 'vio', 'Arbitrage'], politics: ['shield', 'acc', 'Politics'], elections: ['check', 'acc', 'Elections'], economics: ['chart', 'pos', 'Economics'], culture: ['play', 'vio', 'Culture'], techsci: ['cpu', 'acc', 'Tech & Science'], world: ['layers', 'warn', 'World'], other: ['info', '', 'Other'] };
+export const FAM = { weather: ['cloud', 'acc', 'Weather'], rain: ['cloud', 'acc', 'Rain'], crypto: ['coin', 'warn', 'Crypto'], finance: ['chart', 'acc', 'Indices & commodities'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Learned rules'], arb: ['swap', 'vio', 'Arbitrage'], overnight: ['cloud', 'acc', 'Overnight weather'], tickfloor: ['layers', 'vio', 'Tick floor'], politics: ['shield', 'acc', 'Politics'], elections: ['check', 'acc', 'Elections'], economics: ['chart', 'pos', 'Economics'], culture: ['play', 'vio', 'Culture'], techsci: ['cpu', 'acc', 'Tech & Science'], world: ['layers', 'warn', 'World'], other: ['info', '', 'Other'] };
 export const famPill = (f) => pill((FAM[f] || [0, '', f || 'Other'])[2], (FAM[f] || [0, ''])[1]);
 const tone = (p) => (p >= 0.7 ? '' : p >= 0.5 ? 'mid' : 'low');
 

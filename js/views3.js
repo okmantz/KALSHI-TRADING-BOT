@@ -8,7 +8,7 @@ import { runSelfTest } from './selftest.js';
 
 const c1 = (x) => (isNum(x) ? Math.round(x * 100) + '¢' : '—');
 const ago = (ts) => (ts ? fmtDur(Date.now() - ts) + ' ago' : 'never');
-const FAM = { weather: ['cloud', 'acc', 'Weather'], crypto: ['coin', 'warn', 'Crypto'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Calibration'], arb: ['swap', 'vio', 'Arbitrage'] };
+const FAM = { weather: ['cloud', 'acc', 'Weather'], crypto: ['coin', 'warn', 'Crypto'], sports: ['ball', 'pos', 'Sports'], calibration: ['chart', 'vio', 'Calibration'], arb: ['swap', 'vio', 'Arbitrage'], overnight: ['cloud', 'acc', 'Overnight weather'], tickfloor: ['layers', 'vio', 'Tick floor'] };
 const famPill = (f) => pill((FAM[f] || [0, '', f])[2], (FAM[f] || [0, ''])[1]);
 
 // ------------------------------------------------------------------ Home

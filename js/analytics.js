@@ -68,7 +68,7 @@ export function gateStatus(family, preds, ledger, settings) {
 
 export const FAMILIES = ['weather', 'rain', 'snow', 'crypto', 'finance', 'sports', 'politics', 'elections', 'economics', 'culture', 'techsci', 'world', 'calibration'];
 /** plain-English names for every model family (UI) */
-export const FAMILY_LABEL = { weather: 'Temperature', rain: 'Rain', snow: 'Snow', crypto: 'Crypto', finance: 'Stocks & commodities', sports: 'Sports', politics: 'Politics', elections: 'Elections', economics: 'Economics', culture: 'Culture', techsci: 'Tech & Science', world: 'World', calibration: 'Price patterns', arb: 'Arbitrage' };
+export const FAMILY_LABEL = { weather: 'Temperature', rain: 'Rain', snow: 'Snow', crypto: 'Crypto', finance: 'Stocks & commodities', sports: 'Sports', politics: 'Politics', elections: 'Elections', economics: 'Economics', culture: 'Culture', techsci: 'Tech & Science', world: 'World', calibration: 'Price patterns', arb: 'Arbitrage', overnight: 'Overnight weather', tickfloor: 'Tick floor' };
 
 export function calibrationCurve(preds, bins = 10) {
   return reliability(preds.filter((x) => (x.result === 0 || x.result === 1) && isNum(x.p)).map((x) => ({ p: x.p, y: x.result })), bins);

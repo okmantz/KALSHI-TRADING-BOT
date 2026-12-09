@@ -11,9 +11,40 @@ import { isNum, clamp, lstOfLocal, lstDate, climateDayWindow } from '../util.js'
 
 const RAIN_LATLON = { CHI: { lat: 41.9742, lon: -87.9073, note: "Chicago rain markets settle at O'Hare (temperature uses Midway)" } };
 
+/**
+ * KXRAIN — the single "any precipitation today?" series (REPORT-V3 §4): the station is the LAST part of the ticker (KXRAIN-26DEC09-NYC).
+ * suffix → [lat, lon, Open-Meteo time zone] of its settlement station, the 41 stations the validated overnight profile trades (see overnight.js).
+ */
+export const RAIN_STATIONS = {
+  ABQ: [35.03, -106.6, 'America/Denver'], ATL: [33.63, -84.42, 'America/New_York'], AUS: [30.19, -97.66, 'America/Chicago'],
+  BOS: [42.36, -71.03, 'America/New_York'], CHI: [41.98, -87.93, 'America/Chicago'], CLE: [41.41, -81.84, 'America/New_York'],
+  CLL: [30.58, -96.36, 'America/Chicago'], CMH: [39.99, -82.91, 'America/New_York'], DAL: [32.89, -97.03, 'America/Chicago'],
+  DC: [38.84, -77.04, 'America/New_York'], DEN: [39.85, -104.68, 'America/Denver'], DET: [42.22, -83.35, 'America/New_York'],
+  DTW: [42.22, -83.35, 'America/New_York'], EWR: [40.69, -74.18, 'America/New_York'], HOU: [29.66, -95.27, 'America/Chicago'],
+  IND: [39.73, -86.29, 'America/New_York'], LAX: [33.95, -118.4, 'America/Los_Angeles'], LEX: [38.03, -84.62, 'America/New_York'],
+  LV: [36.08, -115.16, 'America/Los_Angeles'], MIA: [25.79, -80.31, 'America/New_York'], MIN: [44.89, -93.23, 'America/Chicago'],
+  MKE: [42.95, -87.9, 'America/Chicago'], NOLA: [30.0, -90.26, 'America/Chicago'], NYC: [40.79, -73.97, 'America/New_York'],
+  OKC: [35.4, -97.61, 'America/Chicago'], ORL: [28.54, -81.32, 'America/New_York'], PHIL: [39.87, -75.26, 'America/New_York'],
+  PHX: [33.44, -112.06, 'America/Phoenix'], PIT: [40.48, -80.25, 'America/New_York'], PVD: [41.72, -71.43, 'America/New_York'],
+  SAN: [32.74, -117.19, 'America/Los_Angeles'], SATX: [29.52, -98.46, 'America/Chicago'], SDF: [38.18, -85.74, 'America/New_York'],
+  SEA: [47.46, -122.31, 'America/Los_Angeles'], SFO: [37.63, -122.4, 'America/Los_Angeles'], SGF: [37.24, -93.41, 'America/Chicago'],
+  STL: [38.74, -90.37, 'America/Chicago'], TAM: [27.97, -82.53, 'America/New_York'], TPA: [27.97, -82.53, 'America/New_York'],
+  TTN: [40.22, -74.75, 'America/New_York'], WPB: [26.67, -80.1, 'America/New_York'],
+};
+
+/** the station code of a rain market: the series suffix (KXRAINNYC → NYC), or the last ticker part for the single KXRAIN series */
+export function rainCode(m) {
+  const ser = String(m.series || '').toUpperCase();
+  const code = ser.replace(/^KXRAIN/, '');
+  if (code) return code;
+  return ser === 'KXRAIN' ? String(m.ticker || '').toUpperCase().split('-').pop() : '';
+}
+
 export function findRainCity(m) {
-  const code = (m.series || '').toUpperCase().replace(/^KXRAIN/, '');
-  for (const [k, c] of Object.entries(CITIES)) if (c.codes.includes(code)) return { key: k, ...c, ...(RAIN_LATLON[k] || {}) };
+  const code = rainCode(m);
+  const st = RAIN_STATIONS[code];
+  for (const [k, c] of Object.entries(CITIES)) if (c.codes.includes(code)) return { key: k, ...c, ...(RAIN_LATLON[k] || {}), ...(st && m.series === 'KXRAIN' ? { lat: st[0], lon: st[1], tz: st[2] } : {}) };
+  if (st) return { key: code, name: code, lat: st[0], lon: st[1], tz: st[2], station: null, verified: false, codes: [code], words: [] };
   const t = `${m.title} ${m.subtitle} ${m.rules}`.toLowerCase();
   for (const [k, c] of Object.entries(CITIES)) if (c.words.some((w) => t.includes(w))) return { key: k, ...c, ...(RAIN_LATLON[k] || {}) };
   return null;
@@ -67,7 +98,7 @@ export async function predictRain(m, cls, ctx) {
   const r = rainProbability(ens.totals, thr, hoursAhead);
   // lock-in: if the station has already reported measurable rain today, the outcome is decided (settlement = day total ≥ threshold)
   let locked = null;
-  if (lstDate(now, city.tz) === date && thr <= 0.0101) {
+  if (city.station && lstDate(now, city.tz) === date && thr <= 0.0101) {
     try {
       // a "last hour" total reported in the day's first hour reaches back into the previous day — it must not decide this one
       const obs = (await ctx.sources.nwsObservations(city.station, city.tz)).filter((o) => (o.lst ?? o.date) === date && (!isNum(o.ts) || o.ts >= w0 + 3_600_000));

@@ -1,8 +1,10 @@
 // config.js — defaults + settings persistence.
 // Everything that can change risk lives here so the UI, engine, CLI and tests all share it.
 
+import { TICKFLOOR } from './tickfloor.js';
+
 /** bump when a default changes in a way saved settings must follow (see migrateSettings) */
-export const SETTINGS_VERSION = 7;
+export const SETTINGS_VERSION = 8;
 
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
@@ -142,6 +144,19 @@ export const DEFAULTS = {
     // A bet must look good on `confirmScans` separate looks at least `confirmGapSec` apart (price drift ≤ `confirmDrift`) — one glitchy
     // quote or a stale feed is how bots get picked off. A giant claimed edge is not a reason to skip this; glitches are what make them.
     confirmScans: 2, confirmGapSec: 10, confirmDrift: 0.03,
+  },
+
+  // v6.10 — rule-based strategies from the overnight audit reports. Both START IN PAPER: in Live mode they keep paper-trading on real prices until
+  // (1) you switch "use real money" on for that strategy (`live: true`) AND (2) its own settled record clears its bar (strategies.js).
+  strategies: {
+    // The validated overnight weather profile (REPORT-V3): daily-HIGH ladders + KXRAIN, decided once an hour 00:00–08:00 UTC, win chance ≥ 75% and
+    // a lower-bound edge ≥ 4¢ after fees. Held-out: n=118, win 76.3%, +10.3¢ a contract — but not pre-registered and December was weaker.
+    // Sizing: Kelly on the lower-bound edge × kellyFraction, at most maxPct of the balance and maxUsd a bet; all open overnight bets together at most
+    // maxTotalPct; at most maxPerEvent brackets of one city-day (a risk cap — the backtest had none, so it can only ever skip bets).
+    overnight: { enabled: true, live: false, startHourUtc: 0, endHourUtc: 8, kellyFraction: 0.2, maxPct: 0.06, maxUsd: 25, maxTotalPct: 0.30, maxPerEvent: 2, minTrades: 50, minWinRate: 0.75 },
+    // Tick floor (v6.9.0 report): buy the 99¢ side when the other side is bid at the 1¢ minimum; held to the end. +0.7¢ a contract measured, one loss
+    // costs ~99¢. See tickfloor.js for every cap and the self-stop. Real money needs ≥ 100 settled paper bets with at most 1 loss.
+    tickFloor: { ...TICKFLOOR, minBets: 100, maxLosses: 1 },
   },
 
   models: { weather: true, rain: true, snow: true, crypto: true, finance: true, sports: true, politics: true, elections: true, economics: true, culture: true, techsci: true, world: true, calibration: true, arbitrage: true },
@@ -353,6 +368,9 @@ export function migrateSettings(s, fromVersion) {
   if (v < 7) { // v7 (bot v6.6): no bet the bot expects to lose; only the old shipped values are changed, a number you picked yourself stays
     if (s.edge && s.edge.floorMaxCost === 0.05) s.edge.floorMaxCost = 0;
     if (s.edge && s.edge.starterMinEdge === -0.01) s.edge.starterMinEdge = 0;
+  }
+  if (v < 8) { // v8 (bot v6.10): the strategies block is new (deepMerge supplies it); nothing saved needs to change — both start in Paper
+    if (s.strategies) { if (s.strategies.overnight) s.strategies.overnight.live = s.strategies.overnight.live === true; if (s.strategies.tickFloor) s.strategies.tickFloor.live = s.strategies.tickFloor.live === true; }
   }
   s.version = SETTINGS_VERSION;
   return s;

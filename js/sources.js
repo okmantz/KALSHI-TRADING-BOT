@@ -166,6 +166,27 @@ export class Sources {
     const vals = (h[key] || []).map((v) => (v === null || v === undefined || !Number.isFinite(+v) ? null : unitC ? v * 1.8 + 32 : +v));
     return { model, label: DETERMINISTIC_LABEL[model] || model, times: h.time || [], members: [vals] };
   }
+  /**
+   * v6.10 — the four deterministic systems of the validated overnight profile (models/lean.js) in ONE request, as the backtest and the paper
+   * runner fetch them: GFS, ECMWF IFS, ICON and GEM. kind 'temp' → °F; 'precip' → millimetres (as Open-Meteo reports them).
+   * Returns { times, rows: { model: [values|null] } } on local wall-clock time. Refreshed every 15 min; a reused old answer is marked stale
+   * for at most an hour (a forecast older than that is not used to open a position — see overnight.js).
+   */
+  async leanForecast(lat, lon, tz, kind = 'temp', models = ['gfs_seamless', 'ecmwf_ifs025', 'icon_seamless', 'gem_seamless']) {
+    const v = kind === 'precip' ? 'precipitation' : 'temperature_2m';
+    const unit = kind === 'precip' ? '' : '&temperature_unit=fahrenheit';
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=${v}&models=${models.join(',')}&forecast_days=4${unit}&timezone=${encodeURIComponent(tz)}`;
+    const j = await this.json('open-meteo-lean', url, 15 * 60_000, { staleMs: 60 * 60_000 });
+    const h = j.hourly || {};
+    const rows = {};
+    for (const mm of models) {
+      const k = `${v}_${mm}`;
+      if (!Array.isArray(h[k])) continue;
+      const c = kind !== 'precip' && /C/.test(j.hourly_units?.[k] || '');
+      rows[mm] = h[k].map((x) => (x === null || x === undefined || !Number.isFinite(+x) ? null : c ? +x * 1.8 + 32 : +x));
+    }
+    return { times: h.time || [], rows };
+  }
   /** hourly precipitation (inches) for every ensemble member — same shape as ensemble() */
   async ensemblePrecip(lat, lon, tz, model) {
     const j = await this.ensembleJson(model, (mm) => `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=precipitation&models=${encodeURIComponent(mm)}&forecast_days=4&precipitation_unit=inch&timezone=${encodeURIComponent(tz)}`);

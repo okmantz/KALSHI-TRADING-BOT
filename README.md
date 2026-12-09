@@ -4,6 +4,14 @@ A free, no-build trading research and execution system for [Kalshi](https://kals
 
 > **Honest status.** No performance claims are made or implied. Nothing here has been shown to be profitable. The build sandbox could not reach live Kalshi or the data feeds, so integrations were verified against a simulated exchange and mocked responses; first contact with the real APIs is the one thing you must verify yourself. Use **Settings → Account & Kalshi → Connect Kalshi** in the Android app (it tests everything and, on a practice account, sends and cancels a 1¢ test order). Read `docs/USER-MANUAL.md`.
 
+## Strategies from the overnight audits (v6.10)
+Two rule-based strategies run next to the models, **in Paper until they earn real money** (Settings → `strategies`, state → `strategies`):
+
+- **Overnight weather**: daily-high ladders (24 cities) + `KXRAIN`, decided hourly 00:00-08:00 UTC, win chance ≥ 75% and lower-bound edge ≥ 4¢ after fees. Held-out backtest: n=118, win 76.3%, +10.3¢ a contract (range +2.7¢ to +18.0¢) — not pre-registered, December weaker. Real money after its own forward record shows 50+ trades, win ≥ 75%, profit range above zero. `python3 tools/paper_weather_runner.py scan|settle|report` is the independent paper runner for the same profile.
+- **Tick floor**: buy the 99¢ side when the other side is bid at 1¢; ~0.7¢ a contract, one loss ≈ 99¢. Real money after 100+ paper bets with at most 1 loss.
+- **Win-rate check**: `npm run winrate` (or `node cli/winrate.mjs --fetch`) measures win rate and profit after fees on real settled markets, no account or key.
+- Small account? `docs/config.small-account.v3.json` holds the REPORT-V3 limits; copy it to `bot.config.json`.
+
 ## Quick start
 1. **Deploy**: unzip into the repo root (`index.html` at top level), push to `main`, Settings → Pages → *Deploy from a branch* → `main` / root.
 2. **Get the Android app** (needed for live trading from a phone): the *Android app* workflow builds it on every push. On your phone open `https://github.com/<you>/<repo>/releases/latest/download/KalshiQuant.apk`, install it (allow "install unknown apps"), open **Kalshi Quant**. It talks to Kalshi directly — just your API key, nothing else to set up.

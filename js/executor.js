@@ -62,7 +62,7 @@ export class Executor {
     const e = {
       ts: this.now(), mode: s.mode === 'live' ? 'live' : 'paper', ticker: cand?.ticker, title: cand?.title || '', family: cand?.family, category: cand?.category, side: cand?.side,
       wantCount: cand?.count, wantPrice: cand?.price, edgeCents: Number.isFinite(cand?.evCons) ? +(cand.evCons * 100).toFixed(2) : null,
-      kind: opts.activity ? 'activity' : opts.explore ? 'exploration' : opts.probation ? 'learning' : opts.manual ? 'manual' : 'bot',
+      kind: opts.strategy ? opts.strategy : opts.activity ? 'activity' : opts.explore ? 'exploration' : opts.probation ? 'learning' : opts.manual ? 'manual' : 'bot',
       outcome: r.ok ? (r.resting ? 'resting' : r.count > 0 ? 'filled' : 'not filled') : 'refused', reason: r.ok ? '' : r.reason || '', count: r.ok ? r.count ?? 0 : 0, price: r.ok && Number.isFinite(r.price) ? r.price : null, fee: r.ok && Number.isFinite(r.fee) ? r.fee : null,
     };
     this.journal.push(e);
@@ -70,7 +70,7 @@ export class Executor {
     try { this.onJournal?.(e); } catch { /* best effort */ }
   }
 
-  async _submit(cand, { manual = false, gatePass = true, probation = false, explore = false, activity = false, minEv = null, capUsd = null } = {}) {
+  async _submit(cand, { manual = false, gatePass = true, probation = false, explore = false, activity = false, strategy = null, minEv = null, capUsd = null } = {}) {
     const small = explore || activity; // tiny capped bets: exploration (finding out) and the activity floor (staying active) — see engine.exploreBets / activityBets
     const s = this.getSettings();
     const live = s.mode === 'live';
@@ -80,7 +80,7 @@ export class Executor {
     if (live) {
       if (!s.liveArmed) return this._fail('live trading is not armed');
       if (!this.getClient().signer) return this._fail('no API key loaded');
-      if (!manual && !probation && !small && s.edge.requireGate && !gatePass) return this._fail(`${cand.family} model has not passed the statistical gate`);
+      if (!manual && !probation && !small && s.edge.requireGate && !gatePass) return this._fail(strategy ? `${strategy} strategy has not earned real money yet (its own record must pass first)` : `${cand.family} model has not passed the statistical gate`);
       const gate = await this.liveGate();
       if (!gate.ok) return this._fail(gate.reason);
     }
@@ -104,14 +104,18 @@ export class Executor {
     let fee = feeDollars({ price: avg, count, role, ...feeMeta });
     // exploration bets are judged with the looser probe margin they were chosen with (cand.lcbProbe); activity-floor bets by their point estimate
     // (win chance − price − fee, a bounded cost by design); everything else with the full confidence bound
-    const evNow = (activity && Number.isFinite(cand.pSide) ? cand.pSide : explore && Number.isFinite(cand.lcbProbe) ? cand.lcbProbe : cand.lcb) - (avg + fee / count);
+    // v6.10: a rule-based strategy ('overnight', 'tickfloor') passes its own minimum (minEv, judged on the point estimate pSide when it says so) and
+    // an optional dollar cap; without minEv it is held to the normal edge bar like any other bet
+    const point = activity || (strategy && cand.pointEv);
+    const evNow = (point && Number.isFinite(cand.pSide) ? cand.pSide : explore && Number.isFinite(cand.lcbProbe) ? cand.lcbProbe : cand.lcb) - (avg + fee / count);
     // exploration allows half a cent of price movement; an activity bet's allowed expected loss is the owner's setting, with nothing on top
-    if (small && minEv !== null) { if (evNow < minEv - (activity ? 1e-9 : 0.005)) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow }); }
+    if ((small || strategy) && minEv !== null) { if (evNow < minEv - (activity || strategy ? 1e-9 : 0.005)) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow }); }
     else { const bar = explore ? (s.edge.exploreMinEdge ?? 0.01) : s.edge.minEdge; if (evNow < bar * 0.75) return this._fail(`edge decayed at execution (${(evNow * 100).toFixed(1)}¢)`, { evNow }); }
-    const cap = small ? (capUsd ?? (activity ? s.edge.floorUsd : s.edge.exploreUsd) ?? 1.5) : (s.risk.probationMaxUsd ?? 2);
-    if ((live && probation || small) && count * avg + fee > cap + 1e-9) {
+    const capped = small || (strategy && isNum(capUsd));
+    const cap = capped ? (capUsd ?? (activity ? s.edge.floorUsd : s.edge.exploreUsd) ?? 1.5) : (s.risk.probationMaxUsd ?? 2);
+    if ((live && probation || capped) && count * avg + fee > cap + 1e-9) {
       count = Math.floor(cap / (avg + fee / count));
-      if (!(count > 0)) return this._fail(`${activity ? 'activity' : explore ? 'exploration' : 'learning'}-bet cap $${cap} is below one contract`);
+      if (!(count > 0)) return this._fail(`${strategy || (activity ? 'activity' : explore ? 'exploration' : 'learning')}-bet cap $${cap.toFixed(2)} is below one contract`);
       fee = feeDollars({ price: avg, count, role, ...feeMeta });
     }
     const notional = count * avg + fee;
@@ -120,7 +124,7 @@ export class Executor {
       const waiting = live ? [...this.liveResting.values()].reduce((a, o) => a + Math.max(0, (o.cand.count || 0) - (o.filled || 0)) * o.cand.price, 0) : this.ledger.resting.reduce((a, o) => a + o.count * o.price, 0);
       if (waiting > 0 && (waiting + notional > snap.cash + 1e-9 || snap.exposure.total + waiting + notional > s.risk.maxTotalPct * Math.max(0, snap.equity) + 1e-9)) return this._fail('orders already waiting use up the cash or exposure limit');
     }
-    const meta = { tag: activity ? 'activity' : explore ? 'explore' : probation ? 'learning' : manual ? 'manual' : undefined, event: cand.event, category: cand.category, family: cand.family, cluster: cand.cluster, title: cand.title, yesSub: cand.yesSub, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons, c0: isNum(cand.price) ? cand.price + (cand.fee1 || 0) : undefined, q0: cand.q, sub0: cand.sub, why: buildWhy(cand, { avg, fee, count }) };
+    const meta = { tag: strategy || (activity ? 'activity' : explore ? 'explore' : probation ? 'learning' : manual ? 'manual' : undefined), event: cand.event, category: cand.category, family: cand.family, cluster: cand.cluster, title: cand.title, yesSub: cand.yesSub, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons, c0: isNum(cand.price) ? cand.price + (cand.fee1 || 0) : undefined, q0: cand.q, sub0: cand.sub, why: buildWhy(cand, { avg, fee, count }) };
 
     if (!live) {
       if (style === 'maker') {
@@ -557,6 +561,7 @@ export class Executor {
       if (!m || !pr) continue;
       if (p.basket) continue; // never break up a hedged basket — its legs only make sense together
       if (p.adopted || isOutside(p)) continue; // a bet you placed yourself is yours: held to settlement, never sold by the bot
+      if (p.tag === 'tickfloor' || p.tag === 'overnight') continue; // rule-based strategies are validated as held to settlement — an early sale pays a second fee
       if (pr.tradeable === false) continue; // a research-only estimate may not buy, so it may not sell either
       if (isNum(pr.ts) && this.now() - pr.ts > STALE_EXIT_MS) continue; // an estimate from long ago is not a reason to sell now
       if (this.now() - (p.openedAt || 0) < (s.exec.minHoldSec ?? 0) * 1000) continue; // let a fresh position breathe — quote jitter is not information

@@ -1,3 +1,24 @@
+# v6.10.0
+
+**Two rule-based strategies from the overnight audit reports, a win-rate check, and fixes so the reports' markets are actually reached. Both strategies start in Paper and must earn real money on their own record. Nothing here guarantees a profit, and none of it was tested against live Kalshi or live data feeds (the build environment cannot reach them).**
+
+New
+- **Overnight weather profile** (`js/overnight.js`, `js/models/lean.js`): the configuration REPORT-V3 validated on held-out data (n=118, win 76.3%, +10.3¢ a contract after fees; 95% range +2.7¢ to +18.0¢). Daily-HIGH ladders of 24 cities plus the `KXRAIN` any-rain series (41 stations), priced by the four-system "lean proxy" (GFS, ECMWF, ICON, GEM), decided once an hour 00:00-08:00 UTC on markets whose climate day is today's UTC date; bought only when the posterior win chance is at least 75% and the lower-bound edge after fees is at least 4¢; held to settlement. Daily-LOW ladders stay excluded (they lost on test). The probabilities and decisions equal the paper runner's (`tests/engine27.mjs` checks the Python reference numbers).
+- **Tick floor** (`js/tickfloor.js`): when one side is bid at the 1¢ minimum, buy the other side at 99¢ and hold. 978 recorded cases, 2 losses, +0.70¢ a contract after fees. Markets closing in 1-36 h, spread at most 10¢, seen on two separate quotes, quote re-read right before the order; at most 10% of the balance a bet ($100 max), 40% in total, two markets per event, never an event held by another strategy, one bet per market. Self-stop: no new bets the rest of a day with a loss, none at all once 2 or more have lost and the loss rate is above 1%.
+- **Real money is earned, not switched on**: in Live mode each strategy paper-trades on real prices until you turn on `strategies.<name>.live` AND its own settled record clears its bar (overnight: 50+ trades, win rate 75%+, profit after fees with its 95% range above zero; tick floor: 100+ bets, at most 1 loss, in profit). Their positions are never sold early. `Engine.strategyStatus()` and the engine state show each record, gate and reason.
+- **Win-rate check** (`js/winrate.js`, `npm run winrate`): win rate and profit after fees per price band, favourites, and the tick-floor rule on real settled markets, with ranges that cluster by event. `node cli/winrate.mjs --fetch` reads Kalshi's public settled markets (no account, no key). Estimated quotes are never used.
+- `tools/paper_weather_runner.py` (`npm run paper-weather`): the audited, public-reads-only paper runner for the same overnight profile, as an independent cross-check. Fixes: the ledger rewrite is atomic and keeps trades a scan added meanwhile, a half-written ledger line no longer breaks reports, and the promotion line says which criterion is missing.
+- `docs/config.small-account.v3.json`: the small-account limits from REPORT-V3 as an importable config (smaller orders, stricter gate, no starter bets). Not applied automatically.
+
+Fixed
+- `KXRAIN` (the single any-rain series, station in the ticker) was not classified as a rain market, so none of its markets were modelled. It now is, with the 41 settlement-station coordinates.
+- Four daily-high cities of the reports' 24 (Newark, San Diego, Louisville, Trenton) were missing from the city list. The nine-system model keeps them research-only until a market's rules name the station; the overnight profile trades them from its own table.
+- The fallback series list used when Kalshi's series list is unreadable now includes all 24 daily-high series and `KXRAIN`.
+
+Tests: tests/engine27.mjs (20 tests). Settings version 8 (the new `strategies` block; saved settings follow it automatically).
+
+What the reports say it is NOT: the overnight profile was not pre-registered (one subfamily rule was chosen during the run), its win-rate range reaches down to 67.8%, December was weaker (n=19), and the backtest used archived day-before forecasts while the bot reads the current run. The tick floor makes about 0.7% on the money in a bet and one loss costs about 99¢ a contract; its rule was found in the same data it was measured on, and the same rule at a 2¢ floor lost money. Honest expectation from REPORT-V3: dollars a day at a small account's size, not hundreds.
+
 # v6.9.1
 
 **The web app is a double-click app on every system. No change to the strategy, sizing or risk limits.**

@@ -1,0 +1,12 @@
+{
+  "edge": { "exploreDailyUsd": 2, "exploreUsd": 1.0, "minEdge": 0.04, "minWinProb": 0.6, "priorStrength": 30, "requireGate": true, "starterBets": 0, "zConf": 1.28 },
+  "gate": { "minEvents": 50, "minPaperTrades": 30, "minRoi": 0.02, "minT": 1.96 },
+  "growth": { "mode": "off" },
+  "learn": { "autoTune": false, "priorK": 0.5 },
+  "realism": { "prior": 0.5, "priorN": 30 },
+  "risk": { "dailyLossPct": 0.04, "kellyFraction": 0.2, "maxDailyDeployPct": 0.3, "maxDrawdownPct": 0.12, "maxOrderUsd": 7 },
+  "strategies": {
+    "overnight": { "enabled": true, "live": false, "maxUsd": 7 },
+    "tickFloor": { "enabled": true, "live": false }
+  }
+}

@@ -32,6 +32,13 @@ export const CITIES = {
   SATX: { name: 'San Antonio', lat: 29.5337, lon: -98.4698, station: 'KSAT', tz: 'America/Chicago', verified: false, codes: ['SATX', 'SAT'], words: ['san antonio'] },
   MSP: { name: 'Minneapolis', lat: 44.8848, lon: -93.2223, station: 'KMSP', tz: 'America/Chicago', verified: false, codes: ['MIN', 'MSP'], words: ['minneapolis'] },
   DAL: { name: 'Dallas', lat: 32.8998, lon: -97.0403, station: 'KDFW', tz: 'America/Chicago', verified: false, codes: ['DAL', 'DFW'], words: ['dallas'] },
+  // v6.10: the four daily-high series REPORT-V3's universe has beyond the original twenty (KXHIGHTEWR / KXHIGHTSAN / KXHIGHTSDF / KXHIGHTTTN).
+  // Their settlement stations are not confirmed by a market's rules text yet, so they stay research-only for the nine-system model until a rules
+  // text names the station; the validated overnight profile (models/lean.js) trades them from its own table (overnight.js).
+  EWR: { name: 'Newark', lat: 40.6895, lon: -74.1745, station: 'KEWR', tz: 'America/New_York', verified: false, codes: ['EWR'], words: ['newark'] },
+  SAN: { name: 'San Diego', lat: 32.7338, lon: -117.1933, station: 'KSAN', tz: 'America/Los_Angeles', verified: false, codes: ['SAN'], words: ['san diego'] },
+  SDF: { name: 'Louisville', lat: 38.1741, lon: -85.736, station: 'KSDF', tz: 'America/New_York', verified: false, codes: ['SDF'], words: ['louisville'] },
+  TTN: { name: 'Trenton', lat: 40.2767, lon: -74.8135, station: 'KTTN', tz: 'America/New_York', verified: false, codes: ['TTN', 'TTTN'], words: ['trenton'] },
 };
 
 /**

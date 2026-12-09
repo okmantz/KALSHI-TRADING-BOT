@@ -51,7 +51,7 @@ export function classify(m, meta = null) {
   let g;
   if (/^KX[A-Z]*SNOW/.test(s)) return { family: 'snow', category: 'Weather', snowKind: /SNOWM|MONTH/.test(s) || /\bmonth(ly)?\b/.test(t) ? 'monthly' : 'daily' };
   if (/^KX(HIGH|LOW)/.test(s)) return { family: 'weather', category: 'Weather', dir: /^KXLOW/.test(s) ? 'low' : 'high' };
-  if (/^KXRAIN[A-Z]+$/.test(s) && !/^KXRAINM/.test(s)) return { family: 'rain', category: 'Weather', rainKind: 'daily' };
+  if (/^KXRAIN(?!M)[A-Z]*$/.test(s)) return { family: 'rain', category: 'Weather', rainKind: 'daily' };
   if (/^KXATP/.test(s) || /^KXWTA/.test(s)) return { family: 'sports', category: 'Sports', league: s.startsWith('KXWTA') ? 'WTA' : 'ATP', market: 'winner' };
   if (/^KX(LOL|CS2|CSGO|VALORANT|DOTA2?|ESPORT|R6|OVERWATCH|COD)/.test(s)) return { family: 'sports', category: 'Sports', league: 'ESPORTS', market: 'winner' };
   if ((g = COIN_RE.exec(s))) return { family: 'crypto', category: 'Crypto', coin: g[1] };

@@ -39,6 +39,11 @@ import { effectiveSettings, growthWeight } from './config.js';
 import { feeDollars } from './fees.js';
 import { gateStatus, FAMILIES, scoreFamily } from './analytics.js';
 import { pMap, sleep, isNum } from './util.js';
+import { overnightSpec, overnightWindow, overnightEvaluate } from './overnight.js';
+import { tickFloorEligible, tickFloorStop, tickFloorSize } from './tickfloor.js';
+import { strategyRecord, overnightGate, tickFloorGate, rowsOf } from './strategies.js';
+import { kellyStake } from './edge.js';
+import { parseTickerDate } from './kalshi.js';
 
 const MAX_PREDS = 60000; // live prediction rows kept (newest); Quick Learn replays have their own budget below
 const MAX_BACKFILL = 25000;
@@ -116,6 +121,9 @@ export class Engine {
     this.timers = [];
     this.recent = new Map();
     this.doneArbs = new Map();
+    this._ovn = new Map(); // overnight strategy: ticker → the UTC hour it was last evaluated in (one decision per market per hour, as in the backtest)
+    this._tf = new Map(); // tick floor: ticker → { n, last } looks it has been eligible on
+    this.stratNote = {}; // why each rule-based strategy did or did not trade last time (shown in the status)
     this.running = false;
     this._lastPersist = 0;
     this._lastResolve = 0;
@@ -842,6 +850,8 @@ export class Engine {
     }
     await this.exploreBets({ perCat, events, maxCat });
     await this.activityBets({ perCat, events, maxCat });
+    await this.overnightBets().catch((e) => this.logMsg('warn', `overnight strategy: ${e.message}`));
+    await this.tickFloorBets().catch((e) => this.logMsg('warn', `tick floor: ${e.message}`));
     if (this.s.models.arbitrage) {
       for (const a of this.arbs.slice(0, 3)) {
         const key = `${a.event}|${a.kind}`;
@@ -851,6 +861,157 @@ export class Engine {
         await this.executor.submitArb(a);
       }
     }
+  }
+
+  // ------------------------------------------------------------------ rule-based strategies (v6.10)
+  /** every closed trade of one strategy, live and paper together: the record its gate is judged on */
+  _stratRows(tag) { return [...this.ledgers.live.closedTrades(), ...this.ledgers.paper.closedTrades()].filter((r) => r.tag === tag); }
+
+  /** record + gate + whether it trades real money right now, for both strategies (also part of the engine's state) */
+  strategyStatus() {
+    const O = this.s.strategies?.overnight || {}, T = this.s.strategies?.tickFloor || {};
+    const ro = strategyRecord(this._stratRows('overnight')), rt = strategyRecord(this._stratRows('tickfloor'));
+    const go = overnightGate(ro, O), gt = tickFloorGate(rt, T);
+    const real = (on, gate) => this.s.mode === 'live' && on?.live === true && gate.pass && this.s.liveArmed;
+    return {
+      overnight: { enabled: O.enabled !== false, record: ro, gate: go, realMoney: !!real(O, go), wantsReal: O.live === true, note: this.stratNote.overnight || '' },
+      tickFloor: { enabled: T.enabled !== false, record: rt, gate: gt, realMoney: !!real(T, gt), wantsReal: T.live === true, stop: tickFloorStop(this._stratRows('tickfloor'), this.now(), T), note: this.stratNote.tickFloor || '' },
+    };
+  }
+
+  /** where a strategy's order goes: real money only when it earned it; otherwise paper (in Live mode the paper "proving ground" ledger) */
+  _stratTarget(real) {
+    const toPaper = this.s.mode === 'live' && !real;
+    return toPaper ? { exec: this.shadow, ledger: this.ledgers.paper, risk: this.shadowRisk } : { exec: this.executor, ledger: this.ledger, risk: this.risk };
+  }
+
+  _tradedTickers() {
+    const out = new Set();
+    for (const L of [this.ledgers.paper, this.ledgers.live]) { for (const p of L.positions.values()) out.add(p.ticker); for (const c of L.closed) out.add(c.ticker); }
+    return out;
+  }
+
+  /**
+   * The validated overnight weather profile (overnight.js). Between 00:00 and 08:00 UTC, each daily-HIGH ladder market and KXRAIN market whose
+   * climate day is today is evaluated once per hour with the lean proxy; if it clears the hiwin bar (win chance ≥ 75%, lower-bound edge ≥ 4¢ after
+   * fees) it is bought and held to settlement. Earliest firing hour wins; a ticker already in either ledger is never bought twice.
+   */
+  async overnightBets() {
+    const O = this.s.strategies?.overnight;
+    if (!O || O.enabled === false || !this.s.autoTrade || !this.running) return 0;
+    const now = this.now(), win = overnightWindow(now, O);
+    if (!win.inWindow) { this.stratNote.overnight = 'waiting for the 00:00–08:00 UTC window'; return 0; }
+    const st = this.strategyStatus().overnight;
+    const { exec, ledger, risk } = this._stratTarget(st.realMoney);
+    if (!risk.checkSystem(ledger.snapshot(this.markets, now), now).ok) { this.stratNote.overnight = 'a safety stop is active'; return 0; }
+    const hourKey = `${win.day}T${win.hour}`, taken = this._tradedTickers();
+    const ctx = { sources: this.sources, cache: this.mcache, now: this.now };
+    let placed = 0, looked = 0;
+    const todo = [...this.markets.values()].filter((m) => (m.status === 'active' || m.status === 'open') && overnightSpec(m) && !taken.has(m.ticker) && this._ovn.get(m.ticker) !== hourKey
+      && (parseTickerDate(m.event) || parseTickerDate(m.ticker)) === win.day);
+    if (!todo.length) { this.stratNote.overnight = `no covered market for ${win.day} is waiting for this hour's look`; return 0; }
+    // fetch each forecast location once, a few at a time, so a first pass over ~65 locations does not take minutes (the source caches each for 15 minutes)
+    const spots = new Map();
+    for (const m of todo) { const sp = overnightSpec(m); spots.set(`${sp.kind}|${sp.lat}|${sp.lon}`, sp); }
+    await pMap([...spots.values()], (sp) => this.sources.leanForecast(sp.lat, sp.lon, sp.tz, sp.kind === 'hi' ? 'temp' : 'precip').catch(() => null), 6);
+    for (const m of todo) {
+      const meta = this.feeMeta(m.series);
+      const ev = await overnightEvaluate(m, ctx, undefined, meta, win);
+      if (!ev.pred) continue; // no forecast right now: asked again on the next scan, not counted as this hour's look
+      this._ovn.set(m.ticker, hourKey); looked++;
+      if (this._ovn.size > 5000) this._ovn.delete(this._ovn.keys().next().value);
+      const d = ev.decision;
+      if (!d) continue;
+      const snap = ledger.snapshot(this.markets, now);
+      const mine = [...ledger.positions.values()].filter((p) => p.tag === 'overnight');
+      if (mine.filter((p) => p.event === m.event).length >= (O.maxPerEvent ?? 2)) continue;
+      const open = mine.reduce((a, p) => a + p.cost, 0);
+      const cost1 = d.price + d.fee1;
+      const kelly = kellyStake({ lcb: d.lcb, cost: cost1, bankroll: Math.max(0, snap.equity), fraction: O.kellyFraction ?? 0.2 });
+      const budget = Math.min(kelly, (O.maxPct ?? 0.06) * snap.equity, O.maxUsd ?? 25, snap.cash, (O.maxTotalPct ?? 0.30) * snap.equity - open);
+      const book = d.side === 'yes' ? m.askSize : m.bidSize;
+      let count = Math.floor(budget / cost1);
+      if (isNum(book)) count = Math.min(count, Math.floor(book));
+      const feeOf = (n) => feeDollars({ price: d.price, count: n, ...meta });
+      while (count > 0 && count * d.price + feeOf(count) > budget + 1e-9) count--;
+      if (count < 1) { this.stratNote.overnight = `${m.ticker}: a bet fits no contract at the current size limits`; continue; }
+      const cand = {
+        id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: 'overnight', sub: ev.spec.kind, category: 'Weather',
+        side: d.side, price: d.price, p: d.post, pRaw: ev.pred.p, q: (m.bid + m.ask) / 2, se: d.se, seRaw: ev.pred.se, pSide: d.pSide, lcb: d.lcb, fee1: d.fee1, evPoint: d.pSide - d.price - d.fee1, evCons: d.ev,
+        closeMs: m.closeMs, bid: m.bid, ask: m.ask, askSize: m.askSize, bidSize: m.bidSize, feeMeta: meta, tradeable: true, reasons: [], cluster: `${ev.spec.code}|${ev.date}`,
+        note: `Validated overnight profile (${ev.spec.kind === 'hi' ? 'daily high' : 'any rain'}, lean four-system forecast): win chance ${(d.pSide * 100).toFixed(0)}%, lower-bound edge ${(d.ev * 100).toFixed(1)}¢ after fees. Held to settlement.`,
+        features: { kind: ev.spec.kind, code: ev.spec.code, date: ev.date, members: ev.members.map((x) => +x.toFixed(2)), utcHour: win.hour },
+      };
+      const r = await exec.submit({ ...cand, count, stake: count * d.price + feeOf(count) }, { strategy: 'overnight', gatePass: st.realMoney });
+      if (r.ok && r.count > 0) { placed++; taken.add(m.ticker); this.noteTaken(cand); this.logMsg('info', `overnight strategy: ${d.side.toUpperCase()} ${r.count} ${m.ticker} @ ${(r.price * 100).toFixed(0)}¢ (${st.realMoney ? 'real money' : 'paper'})`); }
+      else if (!r.ok) this.stratNote.overnight = `${m.ticker}: ${r.reason}`;
+    }
+    if (placed) this.stratNote.overnight = `${placed} bet(s) this scan`;
+    else if (looked && !this.stratNote.overnight?.includes(':')) this.stratNote.overnight = `looked at ${looked} market(s) at ${win.hour}:00 UTC — none cleared the bar`;
+    return placed;
+  }
+
+  /** Tick floor (tickfloor.js): buy the 99¢ side when the other side is bid at the 1¢ minimum; refuse if the 1¢ bid has moved; hold to the end. */
+  async tickFloorBets() {
+    const T = this.s.strategies?.tickFloor;
+    if (!T || T.enabled === false || !this.s.autoTrade || !this.running) return 0;
+    const now = this.now();
+    const rows = this._stratRows('tickfloor');
+    const stop = tickFloorStop(rows, now, T);
+    if (!stop.ok) { this.stratNote.tickFloor = stop.reason; return 0; }
+    const st = this.strategyStatus().tickFloor;
+    const { exec, ledger, risk } = this._stratTarget(st.realMoney);
+    if (!risk.checkSystem(ledger.snapshot(this.markets, now), now).ok) { this.stratNote.tickFloor = 'a safety stop is active'; return 0; }
+    // confirmation: eligible on `confirmScans` separate looks, at least `confirmGapSec` apart
+    const pool = [];
+    for (const m of this.markets.values()) {
+      const el = tickFloorEligible(m, now, T);
+      if (!el.ok) { this._tf.delete(m.ticker); continue; }
+      const e = this._tf.get(m.ticker) || { n: 0, last: 0 };
+      // a look counts only when it is a NEW quote (the hot refresh runs the strategies again on a quote that has not been re-read) and far enough apart
+      if (m.ts !== e.ts && now - e.last >= (T.confirmGapSec ?? 15) * 1000) { e.n++; e.last = now; e.ts = m.ts; }
+      this._tf.set(m.ticker, e);
+      if (e.n >= (T.confirmScans ?? 2)) pool.push({ m, el });
+    }
+    if (this._tf.size > 20000) this._tf.delete(this._tf.keys().next().value);
+    if (!pool.length) { this.stratNote.tickFloor = 'no market is bid at the 1¢ floor right now'; return 0; }
+    pool.sort((a, b) => a.m.closeMs - b.m.closeMs); // money turns over fastest first
+    const taken = this._tradedTickers();
+    let placed = 0;
+    for (const { m, el } of pool) {
+      if (placed >= 2) break;
+      if (taken.has(m.ticker)) continue; // one bet per market, ever
+      const held = [...ledger.positions.values()];
+      if (held.some((p) => p.event === m.event && p.tag !== 'tickfloor')) continue; // never an event the bot already holds with another strategy
+      const mine = held.filter((p) => p.tag === 'tickfloor');
+      if (mine.filter((p) => p.event === m.event).length >= (T.maxPerEvent ?? 2)) continue;
+      // read the market again right before buying: the 1¢ bid must still be there, on the same side
+      let fresh = null;
+      try { const raw = await this.client.marketsByTickers([m.ticker]); if (raw[0]) fresh = normalizeMarket(raw[0]); } catch { /* the order itself reads the book too */ }
+      if (!fresh) continue;
+      const again = tickFloorEligible(fresh, this.now(), T);
+      if (!again.ok || again.side !== el.side) { this._tf.delete(m.ticker); this.stratNote.tickFloor = `${m.ticker}: the 1¢ bid moved — skipped`; continue; }
+      const snap = ledger.snapshot(this.markets, now), meta = this.feeMeta(m.series);
+      const sz = tickFloorSize({ price: again.price, equity: snap.equity, cash: snap.cash, openCost: mine.reduce((a, p) => a + p.cost, 0), feeMeta: meta, cfg: T });
+      if (!sz.count) { this.stratNote.tickFloor = `${m.ticker}: ${sz.reason}`; continue; }
+      const book = again.side === 'yes' ? fresh.askSize : fresh.bidSize; // the side we buy: YES ask size, or the YES bid size for NO
+      const count = isNum(book) ? Math.min(sz.count, Math.floor(book)) : sz.count;
+      if (count < 1) continue;
+      const fee1 = feeDollars({ price: again.price, count, ...meta }) / count;
+      const cand = {
+        id: m.ticker, ticker: m.ticker, event: m.event, series: m.series, title: m.title, yesSub: m.yesSub, family: 'tickfloor', category: this.markets.get(m.ticker)?.cls?.category || 'Other',
+        side: again.side, price: again.price, p: again.side === 'yes' ? T.assumedWin : 1 - T.assumedWin, pRaw: null, q: (fresh.bid + fresh.ask) / 2, se: 0.01, pSide: T.assumedWin, lcb: T.assumedWin, fee1,
+        evPoint: T.assumedWin - again.price - fee1, evCons: T.assumedWin - again.price - fee1, pointEv: true, closeMs: m.closeMs, bid: fresh.bid, ask: fresh.ask, askSize: fresh.askSize, bidSize: fresh.bidSize,
+        feeMeta: meta, tradeable: true, reasons: [], note: `Tick floor: the ${again.floorSide.toUpperCase()} side is bid at the 1¢ minimum, so the ${again.side.toUpperCase()} side costs 99¢. 976 of 978 recorded cases paid out. Held to settlement.`,
+      };
+      cand.cluster = m.event;
+      const r = await exec.submit({ ...cand, count, stake: sz.stake }, { strategy: 'tickfloor', gatePass: st.realMoney, minEv: T.minEdge, capUsd: sz.stake * 1.001 + 0.01 });
+      this._tf.delete(m.ticker);
+      if (r.ok && r.count > 0) { placed++; taken.add(m.ticker); this.logMsg('info', `tick floor: ${again.side.toUpperCase()} ${r.count} ${m.ticker} @ ${(r.price * 100).toFixed(0)}¢ (${st.realMoney ? 'real money' : 'paper'})`); }
+      else if (!r.ok) this.stratNote.tickFloor = `${m.ticker}: ${r.reason}`;
+    }
+    if (placed) this.stratNote.tickFloor = `${placed} bet(s) this scan`;
+    return placed;
   }
 
   // ------------------------------------------------------------------ exploration bets
@@ -1051,7 +1212,7 @@ export class Engine {
     let best = null;
     for (const p of this.ledger.positions.values()) {
       const m = this.markets.get(p.ticker), pr = this.predByTicker.get(p.ticker);
-      if (!m || !pr || p.basket || p.adopted || isOutside(p) || pr.tradeable === false || now - (p.openedAt || 0) < (S.exec.minHoldSec ?? 0) * 1000) continue;
+      if (!m || !pr || p.basket || p.adopted || isOutside(p) || p.tag === 'tickfloor' || p.tag === 'overnight' || pr.tradeable === false || now - (p.openedAt || 0) < (S.exec.minHoldSec ?? 0) * 1000) continue;
       const bid = p.side === 'yes' ? m.bid : isNum(m.ask) ? 1 - m.ask : null;
       if (!isNum(bid) || bid <= 0.02) continue;
       const net = bid - feeDollars({ price: bid, count: p.count, ...this.feeMeta(m.series) }) / p.count;
@@ -1427,6 +1588,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running };
+    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, strategies: this.strategyStatus(), gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running };
   }
 }
