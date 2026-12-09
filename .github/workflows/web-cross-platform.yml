@@ -51,13 +51,22 @@ jobs:
         with: { node-version: '22' }
       - name: Build, start and zip the web app
         run: node scripts/build-webapp.mjs --label ${{ matrix.label }} --out dist-web
+      # What a person downloads from the run page. GitHub zips every artifact itself, so on Windows we hand it the app FOLDER:
+      # one unzip shows "Start Kalshi Quant.bat". Mac and Linux keep the inner zip, which preserves the "runnable" mark.
       - uses: actions/upload-artifact@v6
         with:
           name: Kalshi-Web-App-${{ matrix.label }}
+          path: ${{ runner.os == 'Windows' && 'dist-web/Kalshi-Quant-Web' || format('dist-web/Kalshi-Web-App-{0}.zip', matrix.label) }}
+          if-no-files-found: error
+      # What the release job publishes (the zip the in-app Download button fetches).
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-files-${{ matrix.label }}
           path: |
             dist-web/Kalshi-Web-App-${{ matrix.label }}.zip
             dist-web/Kalshi-Web-App-${{ matrix.label }}.zip.sha256
           compression-level: 0
+          retention-days: 3
           if-no-files-found: error
 
   release:
@@ -68,7 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
-        with: { path: dl, pattern: 'Kalshi-Web-App-*', merge-multiple: true }
+        with: { path: dl, pattern: 'release-files-*', merge-multiple: true }
       - name: Publish (replaces the previous build)
         env:
           GH_TOKEN: ${{ github.token }}
