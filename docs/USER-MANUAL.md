@@ -9,22 +9,24 @@
 3. [Your account](#your-account)
 4. [Connecting your Kalshi account](#connecting-your-kalshi-account)
 5. [The Android app (live trading from your phone)](#the-android-app-live-trading-from-your-phone)
-6. [The desktop app (Windows, Mac, Linux) and your phone](#the-desktop-app-windows-mac-linux-and-your-phone)
-7. [When something goes wrong: "How to fix"](#when-something-goes-wrong-how-to-fix)
-8. [Safe, Balanced and Active](#safe-balanced-and-active)
-9. [Small-account Turbo ($100 or less)](#smallaccount-turbo-100-or-less)
-10. [How the bot checks its own work](#how-the-bot-checks-its-own-work)
-11. [What the bot trades](#what-the-bot-trades)
-12. [How the bot decides](#how-the-bot-decides)
-13. [How the bot learns (and how fast)](#how-the-bot-learns-and-how-fast)
-14. [How the bot keeps its probabilities honest](#how-the-bot-keeps-its-probabilities-honest)
-15. [The Learning page](#the-learning-page)
-16. [Going live, safely](#going-live-safely)
-17. [Running 24/7 while you are away](#running-247-while-you-are-away)
-18. [Reading the screens](#reading-the-screens)
-19. [Troubleshooting](#troubleshooting)
-20. [Glossary](#glossary)
-21. [Honest limits](#honest-limits)
+6. [The web app: run it in your browser from your own computer](#the-web-app-run-it-in-your-browser-from-your-own-computer)
+7. [The desktop app (Windows, Mac, Linux) and your phone](#the-desktop-app-windows-mac-linux-and-your-phone)
+8. [When something goes wrong: "How to fix"](#when-something-goes-wrong-how-to-fix)
+9. [Safe, Balanced and Active](#safe-balanced-and-active)
+10. [Why Kalshi has more than one cash balance](#why-kalshi-has-more-than-one-cash-balance)
+11. [Small-account Turbo ($100 or less)](#smallaccount-turbo-100-or-less)
+12. [How the bot checks its own work](#how-the-bot-checks-its-own-work)
+13. [What the bot trades](#what-the-bot-trades)
+14. [How the bot decides](#how-the-bot-decides)
+15. [How the bot learns (and how fast)](#how-the-bot-learns-and-how-fast)
+16. [How the bot keeps its probabilities honest](#how-the-bot-keeps-its-probabilities-honest)
+17. [The Learning page](#the-learning-page)
+18. [Going live, safely](#going-live-safely)
+19. [Running 24/7 while you are away](#running-247-while-you-are-away)
+20. [Reading the screens](#reading-the-screens)
+21. [Troubleshooting](#troubleshooting)
+22. [Glossary](#glossary)
+23. [Honest limits](#honest-limits)
 
 ## What this app is
 
@@ -79,11 +81,23 @@ Kalshi answers public prices to any web page, but it does **not** accept signed 
 
 **Install the website instead?** In Chrome: menu → **Add to Home screen / Install app**. It opens full-screen and works for demo and paper trading. Live orders from the website need the optional relay (`worker/cors-proxy.js`, Settings → Connection) — the Android app does not.
 
+## The web app: run it in your browser from your own computer
+
+The web app is the same dashboard, served from your own computer. It opens in a normal browser tab and **live trading works**, because a small program on your computer passes your signed requests to Kalshi. Nothing is installed.
+
+1. Download: Settings → **Get the app** (or your repo's Releases page → "Web app"). Pick **Windows**, **Mac (Apple chip)**, **Mac (Intel)** or **Linux / Chromebook**.
+2. Unzip the **whole** folder somewhere you will keep it.
+3. Windows: double-click **Start Kalshi Quant** (if warned: More info → Run anyway). Mac: right-click **Start Kalshi Quant** → Open the first time. Linux: run `bash start-kalshi-quant.sh` in that folder.
+4. Your browser opens http://localhost:8787. Keep the black window open while you use it; close it to stop.
+5. To update: close the old window first, then start the new one.
+
+> **Tip:** Running from the repository itself also works: install Node.js (LTS), download the repository as a ZIP, unzip it, and start the file for your system in the **launchers** folder.
+
 ## The desktop app (Windows, Mac, Linux) and your phone
 
 The desktop app is Kalshi Quant as a program on your computer. Live trading works with **just your API key**: the app signs each request and the program passes it straight to Kalshi, so no browser blocks it and there is nothing to deploy. It also puts the app on **your phone** (iPhone or Android) with a QR code: at home over the same Wi-Fi, or anywhere with Tailscale.
 
-1. Download: Settings → **Desktop app** → **Download the desktop app** (or your repo's Releases page → "Desktop app"). Pick the zip for your computer: **Windows**, **macOS Apple silicon** (M1–M4), **macOS Intel**, **Linux x64** (also Chromebooks) or **Linux ARM64**. GitHub builds them automatically on every push (workflow "Desktop app").
+1. Download from your repo's Releases page → "Desktop app". Pick the zip for your computer: **Windows**, **macOS Apple silicon** (M1–M4), **macOS Intel**, **Linux x64** (also Chromebooks) or **Linux ARM64**. GitHub builds them automatically on every push (workflow "Desktop app").
 2. Unzip and start **Kalshi Quant**. Windows: "Windows protected your PC" → More info → Run anyway; if the firewall asks, tick **Private networks** → Allow. Mac, first time only: right-click the app → Open → Open. Linux: double-click **KalshiQuant** (or run `bash kalshi-quant/start-kalshi-quant.sh` in a terminal). Chromebook: in the Linux Terminal run `bash kalshi-quant/start-kalshi-quant.sh` — it opens at http://localhost:8080 and adds Kalshi Quant to the launcher. If it ever cannot start, a page with the fix opens and a log is written to ~/.config/kalshi-quant/kalshi-quant.log.
 3. The first start installs it (with a Desktop / Start-menu / app-menu shortcut) and opens it in your browser like a website (http://localhost:8787). Create your account and connect Kalshi as usual.
 4. Phone: Settings → **Desktop app & phone** → scan the **Same Wi-Fi** QR code. The phone warns the connection is "not private" once — it is your own computer, which uses its own certificate. Android: Advanced → Proceed. iPhone: Show Details → visit this website.
@@ -119,6 +133,12 @@ One choice sets dozens of limits. You can still fine-tune each one in Settings.
 **Which one?** Safe if protecting your balance matters most and you accept fewer trades. Balanced for most people. Active only if you are comfortable with large swings — it takes lower-probability bets and bigger positions.
 
 **Sprint (high risk, off by default).** The same minimum edge and win chance as Balanced, with much bigger bets while the account is small: up to about 20% of the balance on one position, a learning-bet cap of $5, a daily stop near 40% to 50% and a kill switch between about 55% and 70% below the peak. Above the Turbo threshold it drops back to far smaller limits. It reaches a target faster only if the edge is real. If it is not, expect to lose most of the account. Choose it only with money you can afford to lose.
+
+**Challenge (maximum risk, off by default; "Goal" on Home).** For a short run at a target, such as $25 to $100. Same minimum edge and win chance as Balanced, full Kelly on the lower-bound edge, up to 20% of the account on one bet even for unproven strategies, and a kill switch 60% below the peak. In the simulator (`npm run goal-sim`, 15 days, about 20 good bets a day) it reached $100 about half the time only when the claimed edge was fully real, about 1 time in 6 when half was real, and about 1 time in 50 with no edge, where it ended at half or less about 1 time in 9. With about 5 good bets a day the odds are far lower. These are simulated bets, not results from Kalshi.
+
+## Why Kalshi has more than one cash balance
+
+Kalshi keeps separate cash for different kinds of markets (most markets; crypto and commodities; some sports; combos). An order is refused if the money is on the wrong one, even when your total is enough. Before a live buy the app checks the balance for that market and, if it is short, moves cash across (a free transfer inside your own account) and waits for it to arrive. Switch: Settings → Risk → **Move cash between Kalshi balances** (on).
 
 ## Small-account Turbo ($100 or less)
 

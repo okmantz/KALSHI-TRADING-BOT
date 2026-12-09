@@ -4,7 +4,7 @@ import { h, btn, icon, toast, modal } from './ui.js';
 import { diagnose, fixContext, isNoise } from './fixit.js';
 import { openGoLive } from './golive.js';
 import { openWizard } from './connect.js';
-import { appDownloadUrl, repoSlug } from './platform.js';
+import { appDownloadUrl, repoSlug, webAppTarget, webAppDownloadUrl, webAppReleaseUrl } from './platform.js';
 import { desktopUrl } from './desktop.js';
 
 export const desktopDownloadUrl = (loc) => `https://github.com/${repoSlug(loc)}/releases/tag/desktop-app`;
@@ -19,7 +19,7 @@ function run(A, go, close) {
   if (g === 'action:takeover') return A.armNow?.({ tradeNow: A.real?.s?.edge?.requireGate === false, force: true }).then((b) => toast(`You took over live trading here${b?.cash !== undefined ? '' : ''}.`, 'good')).catch((e) => showFix(A, e));
   if (g === 'action:phone') { A.focus = { section: 'desktop' }; return A.nav('settings'); }
   if (g === 'url:android') return window.open(appDownloadUrl(), '_blank', 'noopener');
-  if (g === 'url:desktop') return window.open(desktopDownloadUrl(), '_blank', 'noopener');
+  if (g === 'url:desktop') return window.open(webAppTarget() ? webAppDownloadUrl(webAppTarget()) : webAppReleaseUrl(), '_blank', 'noopener');
   if (g.startsWith('url:')) return window.open(g.slice(4), '_blank', 'noopener');
   return A.coachDo?.(g);
 }

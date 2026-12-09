@@ -10,7 +10,7 @@
 //
 // Environment (put these in .env — see .env.example):
 //   KALSHI_KEY_ID, KALSHI_PRIVATE_KEY_FILE | KALSHI_PRIVATE_KEY, KALSHI_ENV=prod|demo
-//   KQE_MODE=paper|live   KQE_STYLE=safe|balanced|active|sprint   KQE_AUTOTRADE=1   KQE_BANKROLL=1000
+//   KQE_MODE=paper|live   KQE_STYLE=safe|balanced|active|sprint|challenge   KQE_AUTOTRADE=1   KQE_BANKROLL=1000
 //   KQE_GROWTH=auto|always|off   KQE_GROWTH_THRESHOLD=100   (small-account Turbo: see Settings → Trading style)
 //   bot.config.json (optional, next to package.json): any settings object — e.g. the file the dashboard's "Export for 24/7" button writes
 //   KQE_ARM_LIVE=I_UNDERSTAND (live only)   KQE_MAX_ORDER_USD=25   KQE_TRADE_NOW=1 (live: every strategy may trade real money right away)

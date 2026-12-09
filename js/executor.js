@@ -3,7 +3,7 @@
 // signer present, model family passed the statistical gate (or the user placed the order manually),
 // and the order is under the absolute dollar cap. Everything else is paper.
 
-import { walkBook, parseFill, CID_PREFIX } from './kalshi.js';
+import { walkBook, parseFill, CID_PREFIX, shardBalances, KalshiError } from './kalshi.js';
 import { normalizeMarket } from './kalshi.js';
 import { feeDollars } from './fees.js';
 import { rescaleArb } from './arb.js';
@@ -37,6 +37,7 @@ export class Executor {
     this.cashDrift = null; // { at, drift } — what Kalshi's balance differed from the bot's own books by at the last reconcile
     this.audit = { orders: 0, fromFills: 0, mismatches: 0, modelFee: 0, actualFee: 0, slippageUsd: 0, _warnedAt: 0 }; // execution-quality ledger (see _audit)
     this.flowRetryMs = 1500;
+    this.shardPollMs = 1200; // Get Balance allows about one call a second on a basic key
     this.journal = []; // every order attempt, filled or not, newest last (the engine saves it): what was tried, what Kalshi said, what it cost
     this.onJournal = null; // (entry) => void
   }
@@ -157,6 +158,9 @@ export class Executor {
   /** turn an exchange error into a clear reason, and react to the ones that mean the bot's picture of the world is wrong */
   async _explain(e) {
     const code = e?.code || '';
+    if (code === 'insufficient_shard_balance') return this.getSettings().exec.autoShardFunding === false
+      ? 'Kalshi keeps separate balances per market group and this one is empty. Turn on "Move cash between Kalshi balances" in Settings, or transfer it on Kalshi.'
+      : `Kalshi balance for this market group is short: ${e.message}`;
     if (code === 'insufficient_balance') { await this.reconcileLive().catch(() => {}); return 'Kalshi says the account balance cannot cover this order — re-read the account'; }
     if (code === 'trading_is_paused' || code === 'exchange_is_paused' || code === 'market_inactive') { this._ex = { t: this.now(), v: { ok: false, reason: `Kalshi ${code.replace(/_/g, ' ')}` } }; return `Kalshi ${code.replace(/_/g, ' ')}`; }
     if (e?.status === 403 && /location|region|restrict|jurisdiction/i.test(String(e.message))) return `Kalshi refused this request because of where the bot is running — host the bot on a US-based server (${e.message})`;
@@ -171,6 +175,7 @@ export class Executor {
    */
   async _placeLive(o) {
     const client = this.getClient();
+    if (o.action === 'buy') await this.ensureShardFunds(o.ticker, o.count * o.price + (o.feeCtx ? feeDollars({ price: o.price, count: o.count, ...o.feeCtx }) : 0));
     let res;
     try { res = await client.placeOrder(o); } catch (e) {
       // 408, 5xx or no response at all: we do NOT know whether the order exists. Never guess and never re-send — re-read the account first.
@@ -217,6 +222,43 @@ export class Executor {
     this.orderLog.push({ ts: Date.now(), body: { ticker: o.ticker, side: o.side, action: o.action, count: o.count, price: o.price }, status: res.remaining > 0 && o.tif === 'gtc' ? 'resting' : 'done', fill: f, id: res.orderId, cid: res.clientOrderId, api: res.api });
     if (this.orderLog.length > 300) this.orderLog.shift();
     return { res, f };
+  }
+
+  /**
+   * Make sure the market's own exchange shard holds enough cash for this buy (see KalshiClient.shardTransfer). Moves only what is missing,
+   * plus room for one more order of the same size, from the shard that holds the most. Does nothing when the market's shard or the
+   * per-shard balances are unknown, or when the switch is off. Throws (so no order is sent) when the money cannot be put there.
+   */
+  async ensureShardFunds(ticker, needUsd) {
+    const s = this.getSettings();
+    if (s.exec.autoShardFunding === false) return null;
+    const c = this.getClient();
+    const shard = this.getMarkets().get(ticker)?.exchangeIndex;
+    if (!Number.isInteger(shard) || typeof c.shardTransfer !== 'function') return null;
+    let by;
+    try { by = shardBalances(await c.balance()); } catch { return null; } // cannot read it → let the exchange decide
+    if (!by) return null;
+    const need = needUsd + 0.01;
+    let have = by.get(shard) || 0;
+    if (have >= need) return { moved: 0 };
+    const sources = [...by].filter(([i, v]) => i !== shard && v > 0).sort((a, b) => b[1] - a[1]);
+    const free = sources.reduce((a, [, v]) => a + v, 0);
+    if (have + free < need) throw new KalshiError(`not enough cash: $${(have + free).toFixed(2)} across all Kalshi balances, this order needs $${need.toFixed(2)}`, 400, { code: 'insufficient_balance' });
+    let want = Math.min(free, need - have + needUsd), moved = 0;
+    for (const [from, v] of sources) {
+      const usd = Math.floor(Math.min(v, want - moved) * 100) / 100;
+      if (!(usd > 0)) continue;
+      await c.shardTransfer({ from, to: shard, usd });
+      moved += usd;
+      this.log('info', `moved $${usd.toFixed(2)} between your Kalshi balances (exchange ${from} → ${shard}) so ${ticker} can be bought`);
+      if (moved >= want - 0.005) break;
+    }
+    for (let i = 0; i < 5; i++) { // the transfer is asynchronous: wait until it has landed
+      await sleep(this.shardPollMs);
+      try { have = shardBalances(await c.balance())?.get(shard) || 0; } catch { continue; }
+      if (have >= need) return { moved };
+    }
+    throw new KalshiError('your cash is still moving between Kalshi balances — the order will be tried again on a later scan', 400, { code: 'insufficient_shard_balance' });
   }
 
   /** execution quality: how much we paid versus the price we expected, and how Kalshi's real fees compare with the fee model the sizing uses */
@@ -307,7 +349,7 @@ export class Executor {
       await sleep(this.flowRetryMs); // a deposit/withdrawal may have landed between the two reads — look once more before believing the difference
     }
     let cash = num(b.balance_dollars, num(b.balance, 0) / 100);
-    const out = { cash, portfolioValue: num(b.portfolio_value, 0) / 100, adopted: [], adjusted: [], dropped: [], strays: 0, flows: flowAdj, drift: 0, at: this.now() };
+    const out = { cash, portfolioValue: num(b.portfolio_value_dollars, num(b.portfolio_value, 0) / 100), adopted: [], adjusted: [], dropped: [], strays: 0, flows: flowAdj, drift: 0, at: this.now() };
     // audit: after cash movements, the bot's own books should match Kalshi's balance to the cent
     if (this._reconciled) {
       let drift = cash - L.cash;

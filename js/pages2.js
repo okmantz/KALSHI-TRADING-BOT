@@ -1,7 +1,7 @@
 // pages2.js — Strategies, Settings and the Coach. Everything is sectioned, searchable and written in plain language.
 import { h, card, kpi, pill, btn, note, empty, segmented, tabbed, table, cls, money, lineChart, icon, toast, toggle, modal, download, toCsv } from './ui.js';
 import { fmtUsd, fmtPct, fmtNum, isNum } from './util.js';
-import { DEFAULTS, PRESETS, SPRINT_WARNING, applyPreset, detectPreset, runnerConfig, resetTuning } from './config.js';
+import { DEFAULTS, PRESETS, presetWarning, applyPreset, detectPreset, runnerConfig, resetTuning } from './config.js';
 import { Engine } from './engine.js';
 import { MemStore } from './store.js';
 import { createDemoWorld, demoSettings } from './demo.js';
@@ -13,10 +13,11 @@ import { predictions, lab, backtest, analytics } from './views2.js';
 import { selftestView } from './views3.js';
 import { connectCard, relayBox } from './connect.js';
 import { desktopCard } from './desktopui.js';
-import { desktopDownloadUrl, fixButton } from './fixui.js';
+import { fixButton } from './fixui.js';
 import { isDesktopHost, isDesktopLocal } from './desktop.js';
 import { openGoLive } from './golive.js';
 import { isNativeApp, appDownloadUrl } from './platform.js';
+import { getAppCard, webAppButtons } from './installui.js';
 import { accountCard } from './accountui.js';
 import { edgeMapView } from './datapages.js';
 import { FAM, famPill, pc, openTrade } from './pages.js';
@@ -167,11 +168,12 @@ export function settingsPage(A) {
     resetTuning(s); commit(); A.nav('settings'); toast('Settings reset to defaults (Balanced style)', 'good');
   };
   const styleCards = h('div', { class: 'styles' });
-  const paintStyles = () => { const cur = detectPreset(s); styleCards.replaceChildren(...Object.entries(PRESETS).map(([k, p]) => h('button', { type: 'button', class: 'stylecard' + (cur === k ? ' on' : ''), onClick: () => { if (k === 'sprint' && !confirm(SPRINT_WARNING)) return; applyPreset(s, k); commit(); paintStyles(); toast(`${p.label} style applied`, 'good'); } }, h('b', null, p.label), h('small', null, p.blurb)))); };
+  const paintStyles = () => { const cur = detectPreset(s); styleCards.replaceChildren(...Object.entries(PRESETS).map(([k, p]) => h('button', { type: 'button', class: 'stylecard' + (cur === k ? ' on' : ''), onClick: () => { if (presetWarning(k) && !confirm(presetWarning(k))) return; applyPreset(s, k); commit(); paintStyles(); toast(`${p.label} style applied`, 'good'); } }, h('b', null, p.label), h('small', null, p.blurb)))); };
   paintStyles();
   const sections = [
     { id: 'account', title: 'Account & Kalshi', ico: 'key', blurb: 'Your sign-in and your Kalshi connection. Demo and Paper never need a Kalshi key.', rows: [
       { label: 'your account sign in password backup', kw: 'your account sign in sign out password backup email delete guest', el: accountCard(A) },
+      ...(isNativeApp() || window.KQE_DESKTOP ? [] : [{ label: 'get the app download install web app', kw: 'get app download install web app windows mac linux chromebook zip browser pwa home screen', el: h('div', { class: 'srow full' }, h('div', { class: 'lt' }, h('b', null, 'Get the app'), h('small', null, 'Run it from your own computer in a normal browser tab.')), getAppCard()) }]),
       srow('Live trading', 'Arm, test the connection and start trading real money — every step guided.', h('div', { class: 'rowx' }, btn('Test connection', () => A.reconnect(), { kind: 'sm', ico: 'refresh' }), btn(A.real.s.liveArmed && A.mode === 'live' ? 'Live settings' : 'Go live', () => openGoLive(A), { kind: 'sm primary', ico: 'bolt' })), 'live arm armed go live real money trade now test connection reconnect'),
       { label: 'connect kalshi account api key', kw: 'connect kalshi account api key id private key pem login real balance environment production demo test order', el: connectCard(A) },
       srow('Paper money', 'Starting balance for simulated trading.', h('div', { class: 'rowx' }, num('paperBankroll', { min: 10, w: '130px' }), btn('Reset', async () => { if (confirm('Erase the paper account and start over?')) { await e.resetPaper(s.paperBankroll); toast('Paper account reset', 'good'); } }, { kind: 'sm' })), 'bankroll reset starting balance'),
@@ -179,7 +181,7 @@ export function settingsPage(A) {
         ? srow('Connection', isDesktopLocal() ? 'You are in the desktop app: Kalshi is called through the Kalshi Quant program on this computer. Nothing else to set up.' : 'This phone goes through the Kalshi Quant app on your computer. Keep it running.', pill('Direct', 'pos'), 'proxy cors relay worker blocked failed fetch connection desktop app')
         : isNativeApp()
         ? srow('Connection', 'You are in the Android app: Kalshi is called directly from this phone. Nothing else to set up.', pill('Direct', 'pos'), 'proxy cors relay worker blocked failed fetch connection app android')
-        : { label: 'connection relay android app', kw: 'proxy cors relay worker blocked failed fetch connection app android install download', el: h('div', { class: 'srow full' }, h('div', { class: 'lt' }, h('b', null, 'Connection'), h('small', null, 'Web browsers cannot send signed orders to Kalshi. For live trading install the desktop app (Windows, Mac, Linux) or the Android app — no setup — or add a relay below.')), h('div', { class: 'rowx wrap' }, h('a', { class: 'btn primary', href: desktopDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Get the desktop app'), h('a', { class: 'btn', href: appDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Get the Android app')), relayBox(A, () => toast('Relay saved — run Test connection to confirm', 'good'))) },
+        : { label: 'connection relay android app', kw: 'proxy cors relay worker blocked failed fetch connection app android install download', el: h('div', { class: 'srow full' }, h('div', { class: 'lt' }, h('b', null, 'Connection'), h('small', null, 'Web browsers cannot send signed orders to Kalshi. For live trading run the web app on your computer (Windows, Mac, Linux) or install the Android app — no setup — or add a relay below.')), h('div', { class: 'rowx wrap' }, webAppButtons(), h('a', { class: 'btn', href: appDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Get the Android app')), relayBox(A, () => toast('Relay saved — run Test connection to confirm', 'good'))) },
     ] },
     { id: 'desktop', title: isDesktopHost() ? 'Desktop app & phone' : 'Desktop app', ico: 'swap', blurb: isDesktopHost() ? 'Put the app on your phone and see which device trades live.' : 'Windows, Mac and Linux — live trading with just your key, plus your phone by QR code.', rows: [
       { label: 'desktop app phone qr tailscale wifi', kw: 'desktop app phone qr code tailscale wifi wi-fi connect iphone android windows mac linux chromebook install shortcut quit lease', el: h('div', { class: 'srow full' }, desktopCard(A)) },
@@ -215,6 +217,7 @@ export function settingsPage(A) {
       srow('Open strategies', 'See results and tweak each bot.', btn('Go to Strategies', () => A.nav('strategies'), { kind: 'sm', ico: 'arrow' }), 'tune parameters'),
     ] },
     { id: 'exec', title: 'Order execution', ico: 'bolt', blurb: 'How orders are placed.', rows: [
+      srow('Move cash between Kalshi balances', 'Kalshi keeps separate balances for some market groups (crypto and commodities; tennis, baseball and basketball) and does not fund bot orders from your other cash. On: the bot moves your own money to the right balance just before it buys. Nothing leaves your account.', sw('exec.autoShardFunding'), 'shard exchange balance transfer crypto basketball insufficient funds'),
       srow('Order style', 'Taker pays a fee for instant fills. Maker waits at a better price.', h('select', { onChange: (ev) => { s.exec.style = ev.target.value; commit(); } }, [['taker', 'Taker — instant'], ['maker', 'Maker — patient']].map(([v, l]) => h('option', { value: v, selected: s.exec.style === v }, l))), 'taker maker fee'),
       srow('Sell early when overpriced by', 'Sell a bet early if the market pays this much above the bot\'s fair value.', sl({ label: 'Early-sell margin', path: 'exec.exitMargin', min: 1, max: 15, step: 0.5, scale: 100, fmt: (v) => v.toFixed(1) + '¢' }), 'exit sell early'),
       srow('Minimum hold time (seconds)', 'Stops the bot from flipping a bet on noise.', num('exec.minHoldSec', { min: 0, w: '110px' }), 'hold churn'),

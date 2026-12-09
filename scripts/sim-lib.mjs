@@ -41,7 +41,7 @@ export const median = (a) => { const b = [...a].sort((x, y) => x - y); return b.
 export const percentile = (a, q) => { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.min(b.length - 1, Math.floor(q * b.length))] : NaN; };
 
 /** one bankroll path. rules: 'off' | 'v4.1' | 'v4.2'. realism: share of the claimed edge that is real (0…1). */
-export function runPath({ style = 'balanced', rules = 'v4.2', realism = 0.5, seed = 1, start = 50, days = 30, tweak = null }) {
+export function runPath({ style = 'balanced', rules = 'v4.2', realism = 0.5, seed = 1, start = 50, days = 30, tweak = null, target = null, rate = 1 }) {
   const rnd = mulberry32(seed);
   const s = structuredClone(DEFAULTS); applyPreset(s, style); if (tweak) tweak(s);
   s.growth = { mode: rules === 'off' ? 'off' : 'auto', threshold: 100, taper: 0.25 };
@@ -51,17 +51,19 @@ export function runPath({ style = 'balanced', rules = 'v4.2', realism = 0.5, see
   const pause = {}; // family → { until, since }
   let realMap = {};
   const probation = () => hour < 72; // the first 3 days: no family has a track record yet
-  const nicheMult = () => (probation() ? 0.4 : 0.75);
+  // the challenge style sizes probation families by its own setting, as the engine does; the other styles keep the ramp they were measured with
+  const nicheMult = () => (style === 'challenge' ? (probation() ? s.niche.probationMult : 0.9) : probation() ? 0.4 : 0.75);
   const evidence = (fam) => (rules === 'v4.2' ? (pause[fam] && pause[fam].until > hour ? 0 : turboEvidence({ status: probation() ? 'probation' : 'developing', k: 0.5 })) : 1);
   const settingsFor = (fam) => (rules === 'v4.1' ? legacyEffective(s, eq) : effectiveSettings(s, eq, evidence(fam)));
   const risk = new RiskManager(() => settingsFor('weather'));
   const open = [];
-  let doubledAt = null, id = 0, killed = false, minEq = start;
+  let doubledAt = null, id = 0, killed = false, minEq = start, hitAt = null;
   for (hour = 0; hour < days * 24 && !killed; hour++) {
     const day = Math.floor(hour / 24), t = Date.UTC(2026, 0, 1) + hour * 3600_000;
     for (const o of open.filter((x) => x.settleAt <= hour)) { led.settle(o.ticker, o.win ? o.side : (o.side === 'yes' ? 'no' : 'yes'), t + 1); open.splice(open.indexOf(o), 1); }
     const snap0 = led.snapshot(new Map(), t); eq = snap0.equity; minEq = Math.min(minEq, eq);
     if (doubledAt === null && eq >= 2 * start) doubledAt = day + 1;
+    if (target && eq >= target) { hitAt = day + 1; break; } // goal reached: stop betting
     const sys = risk.checkSystem(snap0, t);
     if (risk.kill.on) { killed = true; break; }
     if (rules === 'v4.2') { // realised-edge feedback + circuit breaker, exactly as the engine does it
@@ -73,7 +75,7 @@ export function runPath({ style = 'balanced', rules = 'v4.2', realism = 0.5, see
       }
     }
     if (!sys.ok) continue;
-    for (let k = rnd() < 0.2 ? 2 : rnd() < 0.7 ? 1 : 0; k > 0; k--) {
+    for (let k = rate >= 1 || rnd() < rate ? (rnd() < 0.2 ? 2 : rnd() < 0.7 ? 1 : 0) : 0; k > 0; k--) { // rate < 1 = fewer good bets on offer
       const fam = FAMS[id % 3];
       const c = 0.30 + rnd() * 0.55, claimed = 0.06 + rnd() * 0.10, se = 0.04;
       const pHat = Math.min(0.97, c + claimed), lcb = pHat - 1.28 * se;
@@ -95,8 +97,9 @@ export function runPath({ style = 'balanced', rules = 'v4.2', realism = 0.5, see
       open.push({ ticker, side: 'yes', win: rnd() < pTrue, settleAt: hour + 2 + Math.floor(rnd() * 22) });
     }
   }
+  // (open bets are valued at cost, so a path cut off by the horizon is not counted as a win or a loss it has not had)
   const final = led.snapshot(new Map(), 0).equity;
-  return { final, killed: killed || risk.kill.on, doubledAt, maxDD: 1 - minEq / start, trades: led.closed.length };
+  return { hitAt, final, killed: killed || risk.kill.on, doubledAt, maxDD: 1 - minEq / start, trades: led.closed.length };
 }
 
 /** many paths on identical seeds → summary stats */
@@ -108,5 +111,7 @@ export function summarize(opts, paths = 200) {
     pLoss: res.filter((x) => x.final < start - 1e-9).length / res.length, pBigLoss: res.filter((x) => x.final < 0.8 * start).length / res.length,
     pDouble: res.filter((x) => x.doubledAt !== null).length / res.length, pKill: res.filter((x) => x.killed).length / res.length,
     trades: median(res.map((x) => x.trades)), maxDD: median(res.map((x) => x.maxDD)),
+    pHit: res.filter((x) => x.hitAt !== null).length / res.length, pHalf: res.filter((x) => x.final <= 0.5 * start).length / res.length,
+    hitDay: median(res.filter((x) => x.hitAt !== null).map((x) => x.hitAt)),
   };
 }

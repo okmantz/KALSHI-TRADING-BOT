@@ -183,6 +183,17 @@ export class KalshiClient {
 
   // ----- signed endpoints -----
   balance() { return this.get('/portfolio/balance', null, { auth: true }); }
+  /**
+   * Move cash between exchange shards of the SAME account (primary subaccount). Kalshi keeps a separate balance per shard (crypto and
+   * commodities on 2, tennis/baseball/basketball on 3, most other things on 0) and, unlike its own app, does NOT fund an API order from
+   * the other balances. `amount` is in centicents (10000 = $1). The transfer is asynchronous. Never retried: the id guards a duplicate.
+   */
+  shardTransfer({ from, to, usd }) {
+    const amount = Math.floor(usd * 10_000 + 1e-6);
+    if (!(amount > 0) || from === to) throw new KalshiError('nothing to transfer', 400);
+    const body = { source: 'event_contract', destination: 'event_contract', source_exchange_shard: from, destination_exchange_shard: to, amount, client_transfer_id: globalThis.crypto?.randomUUID?.() };
+    return this.request('POST', '/portfolio/intra_exchange_instance_transfer', { body, auth: true, retries: 0 });
+  }
   positions(params = {}) { return this.get('/portfolio/positions', { limit: 1000, ...params }, { auth: true }); }
   /** every unsettled position, paged */
   async positionsAll() {
@@ -340,6 +351,17 @@ export function aggregateFills(rows, side) {
   return { count, cost, fees, avg: count > 0 ? cost / count : null, rows: (rows || []).length, incomplete };
 }
 
+/** GET /portfolio/balance `balance_breakdown` → Map shard → dollars (null when Kalshi does not send one) */
+export function shardBalances(b) {
+  if (!Array.isArray(b?.balance_breakdown) || !b.balance_breakdown.length) return null;
+  const out = new Map();
+  for (const r of b.balance_breakdown) {
+    const i = num(r.exchange_index, NaN), usd = num(r.balance, NaN);
+    if (isNum(i) && isNum(usd)) out.set(i, usd);
+  }
+  return out.size ? out : null;
+}
+
 /** /portfolio/positions → [{ ticker, side, count, exposure, fees, realized }]  (position_fp > 0 = YES, < 0 = NO) */
 export function normalizePositions(resp) {
   const out = [];
@@ -409,6 +431,7 @@ export function normalizeMarket(m) {
     openInterest: num(m.open_interest_fp, num(m.open_interest, 0)),
     priceRanges: Array.isArray(m.price_ranges) ? m.price_ranges.map((r) => ({ start: num(r.start), end: num(r.end), step: num(r.step) })) : null,
     result: m.result || '',
+    exchangeIndex: Number.isInteger(num(m.exchange_index, NaN)) ? num(m.exchange_index) : null,
     expirationValue: m.expiration_value ?? null,
     marketType: m.market_type || 'binary',
     mve: !!(m.mve_collection_ticker || m.mve_selected_legs),

@@ -1,9 +1,10 @@
 // connect.js — Kalshi connection: a guided wizard (modal) plus the compact status card used in Settings.
 // Keys are stored only in the signed-in account's encrypted vault; guests keep them in memory for the session.
 import { h, card, btn, note, pill, icon, toast, modal } from './ui.js';
-import { PRESETS, applyPreset } from './config.js';
+import { PRESETS, applyPreset, presetWarning } from './config.js';
 import { fmtUsd } from './util.js';
-import { classifyConnection, isBrowserPage, isNativeApp, isIOSDevice, appDownloadUrl, releasesUrl } from './platform.js';
+import { classifyConnection, isBrowserPage, isNativeApp, isIOSDevice, appDownloadUrl, releasesUrl, webAppTarget } from './platform.js';
+import { webAppButtons } from './installui.js';
 
 const LINKS = {
   prod: { site: 'https://kalshi.com/account/profile', label: 'kalshi.com → Account & security → API Keys' },
@@ -124,7 +125,7 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
     // 4 ─ style & mode
     () => h('div', { class: 'stack' },
       h('h2', null, 'Choose how the bot should trade'),
-      h('div', { class: 'styles' }, Object.keys(PRESETS).filter((k) => k !== 'sprint' || st.style === 'sprint').map((k) => h('button', { type: 'button', class: 'stylecard' + (st.style === k ? ' on' : ''), onClick: () => { st.style = k; paint(); } }, h('b', null, STYLE_COPY[k]?.[0] || k), h('small', null, STYLE_COPY[k]?.[1] || PRESETS[k].blurb || '')))),
+      h('div', { class: 'styles' }, Object.keys(PRESETS).filter((k) => !presetWarning(k) || st.style === k).map((k) => h('button', { type: 'button', class: 'stylecard' + (st.style === k ? ' on' : ''), onClick: () => { st.style = k; paint(); } }, h('b', null, STYLE_COPY[k]?.[0] || k), h('small', null, STYLE_COPY[k]?.[1] || PRESETS[k].blurb || '')))),
       h('h3', null, 'Start in…'),
       h('div', { class: 'grid g2' },
         optionCard('markets', 'Paper trading', 'Real prices, simulated fills. The bot builds the track record it needs before it may use real money.', st.mode === 'paper', () => { st.mode = 'paper'; paint(); }, 'Recommended'),
@@ -188,7 +189,14 @@ export function blockedPanel(A, retest) {
     h('div', { class: 'fixhead' }, h('span', { class: 'fixic' }, icon('shield', 22)), h('div', null,
       h('b', null, 'Your key is fine — this web browser is the blocker'),
       h('small', null, 'Kalshi accepts signed requests (balance, positions, orders) from apps and servers, but not from web pages. Prices load here; orders cannot leave a browser.'))),
-    ios ? null : h('div', { class: 'fixopt rec' },
+    webAppTarget() ? h('div', { class: 'fixopt rec' },
+      h('div', { class: 'fixtitle' }, h('b', null, 'Run the web app on this computer'), h('em', null, 'No setup')),
+      h('ol', { class: 'howto' },
+        h('li', null, 'Download the zip below and unzip all of it.'),
+        h('li', null, 'Double-click ', h('b', null, 'Start Kalshi Quant'), '. It opens in your browser.'),
+        h('li', null, 'Sign in and paste the same Key ID and private key. Orders go straight to Kalshi.')),
+      webAppButtons()) : null,
+    ios || webAppTarget() ? null : h('div', { class: 'fixopt rec' },
       h('div', { class: 'fixtitle' }, h('b', null, 'Use the Android app'), h('em', null, 'No setup')),
       h('ol', { class: 'howto' },
         h('li', null, 'Tap ', h('b', null, 'Download the app'), ' below (from your own GitHub repo).'),

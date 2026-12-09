@@ -55,10 +55,21 @@ export const MANUAL = [
     { t: 'tip', x: 'The app keeps the screen on while it is open so the bot keeps scanning; Android pauses apps in the background. For trading with the phone off, use the 24/7 runner (see "Always on").' },
     { t: 'p', x: '**Install the website instead?** In Chrome: menu → **Add to Home screen / Install app**. It opens full-screen and works for demo and paper trading. Live orders from the website need the optional relay (`worker/cors-proxy.js`, Settings → Connection) — the Android app does not.' },
   ] },
+  { id: 'webapp', title: 'The web app: run it in your browser from your own computer', blocks: [
+    { t: 'p', x: 'The web app is the same dashboard, served from your own computer. It opens in a normal browser tab and **live trading works**, because a small program on your computer passes your signed requests to Kalshi. Nothing is installed.' },
+    { t: 'ol', items: [
+      'Download: Settings → **Get the app** (or your repo\'s Releases page → "Web app"). Pick **Windows**, **Mac (Apple chip)**, **Mac (Intel)** or **Linux / Chromebook**.',
+      'Unzip the **whole** folder somewhere you will keep it.',
+      'Windows: double-click **Start Kalshi Quant** (if warned: More info → Run anyway). Mac: right-click **Start Kalshi Quant** → Open the first time. Linux: run `bash start-kalshi-quant.sh` in that folder.',
+      'Your browser opens http://localhost:8787. Keep the black window open while you use it; close it to stop.',
+      'To update: close the old window first, then start the new one.',
+    ] },
+    { t: 'tip', x: 'Running from the repository itself also works: install Node.js (LTS), download the repository as a ZIP, unzip it, and start the file for your system in the **launchers** folder.' },
+  ] },
   { id: 'desktop', title: 'The desktop app (Windows, Mac, Linux) and your phone', blocks: [
     { t: 'p', x: 'The desktop app is Kalshi Quant as a program on your computer. Live trading works with **just your API key**: the app signs each request and the program passes it straight to Kalshi, so no browser blocks it and there is nothing to deploy. It also puts the app on **your phone** (iPhone or Android) with a QR code: at home over the same Wi-Fi, or anywhere with Tailscale.' },
     { t: 'ol', items: [
-      'Download: Settings → **Desktop app** → **Download the desktop app** (or your repo\'s Releases page → "Desktop app"). Pick the zip for your computer: **Windows**, **macOS Apple silicon** (M1–M4), **macOS Intel**, **Linux x64** (also Chromebooks) or **Linux ARM64**. GitHub builds them automatically on every push (workflow "Desktop app").',
+      'Download from your repo\'s Releases page → "Desktop app". Pick the zip for your computer: **Windows**, **macOS Apple silicon** (M1–M4), **macOS Intel**, **Linux x64** (also Chromebooks) or **Linux ARM64**. GitHub builds them automatically on every push (workflow "Desktop app").',
       'Unzip and start **Kalshi Quant**. Windows: "Windows protected your PC" → More info → Run anyway; if the firewall asks, tick **Private networks** → Allow. Mac, first time only: right-click the app → Open → Open. Linux: double-click **KalshiQuant** (or run `bash kalshi-quant/start-kalshi-quant.sh` in a terminal). Chromebook: in the Linux Terminal run `bash kalshi-quant/start-kalshi-quant.sh` — it opens at http://localhost:8080 and adds Kalshi Quant to the launcher. If it ever cannot start, a page with the fix opens and a log is written to ~/.config/kalshi-quant/kalshi-quant.log.',
       'The first start installs it (with a Desktop / Start-menu / app-menu shortcut) and opens it in your browser like a website (http://localhost:8787). Create your account and connect Kalshi as usual.',
       'Phone: Settings → **Desktop app & phone** → scan the **Same Wi-Fi** QR code. The phone warns the connection is "not private" once — it is your own computer, which uses its own certificate. Android: Advanced → Proceed. iPhone: Show Details → visit this website.',
@@ -87,6 +98,10 @@ export const MANUAL = [
     ] },
     { t: 'p', x: '**Which one?** Safe if protecting your balance matters most and you accept fewer trades. Balanced for most people. Active only if you are comfortable with large swings — it takes lower-probability bets and bigger positions.' },
     { t: 'p', x: '**Sprint (high risk, off by default).** The same minimum edge and win chance as Balanced, with much bigger bets while the account is small: up to about 20% of the balance on one position, a learning-bet cap of $5, a daily stop near 40% to 50% and a kill switch between about 55% and 70% below the peak. Above the Turbo threshold it drops back to far smaller limits. It reaches a target faster only if the edge is real. If it is not, expect to lose most of the account. Choose it only with money you can afford to lose.' },
+    { t: 'p', x: '**Challenge (maximum risk, off by default; "Goal" on Home).** For a short run at a target, such as $25 to $100. Same minimum edge and win chance as Balanced, full Kelly on the lower-bound edge, up to 20% of the account on one bet even for unproven strategies, and a kill switch 60% below the peak. In the simulator (`npm run goal-sim`, 15 days, about 20 good bets a day) it reached $100 about half the time only when the claimed edge was fully real, about 1 time in 6 when half was real, and about 1 time in 50 with no edge, where it ended at half or less about 1 time in 9. With about 5 good bets a day the odds are far lower. These are simulated bets, not results from Kalshi.' },
+  ] },
+  { id: 'balances', title: 'Why Kalshi has more than one cash balance', blocks: [
+    { t: 'p', x: 'Kalshi keeps separate cash for different kinds of markets (most markets; crypto and commodities; some sports; combos). An order is refused if the money is on the wrong one, even when your total is enough. Before a live buy the app checks the balance for that market and, if it is short, moves cash across (a free transfer inside your own account) and waits for it to arrive. Switch: Settings → Risk → **Move cash between Kalshi balances** (on).' },
   ] },
   { id: 'turbo', title: 'Small-account Turbo ($100 or less)', blocks: [
     { t: 'p', x: 'On a $50 account the normal limits round down to less than one contract per bet, so a careful bot cannot trade at all. **Turbo** is on by default while your balance is **$100 or less**, and it does only what a small account needs: it gives every bet a small **lot floor** (a few percent of your balance, enough for one or two whole contracts) and allows tiny orders. It does **not** lower the edge the bot demands, raise the Kelly fraction, place more bets per scan or sell positions early.' },

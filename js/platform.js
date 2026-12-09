@@ -38,6 +38,18 @@ export function repoSlug(loc = typeof location !== 'undefined' ? location : null
 export const appDownloadUrl = (loc) => `https://github.com/${repoSlug(loc)}/releases/latest/download/KalshiQuant.apk`;
 export const releasesUrl = (loc) => `https://github.com/${repoSlug(loc)}/releases/latest`;
 
+
+/** which web-app zip fits this computer (built by .github/workflows/web-cross-platform.yml) — null on phones and tablets */
+export function webAppTarget(ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '', touchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0) {
+  if (/Android|iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && touchPoints > 1)) return null;
+  if (/Windows/i.test(ua)) return 'Windows';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'macOS-AppleSilicon'; // browsers do not say which chip a Mac has; Intel is offered beside it
+  if (/CrOS|Linux|X11/i.test(ua)) return /aarch64|arm64/i.test(ua) ? 'Linux-ARM64' : 'Linux-x64';
+  return null;
+}
+export const webAppDownloadUrl = (target, loc) => `https://github.com/${repoSlug(loc)}/releases/download/web-app/Kalshi-Web-App-${target}.zip`;
+export const webAppReleaseUrl = (loc) => `https://github.com/${repoSlug(loc)}/releases/tag/web-app`;
+
 /**
  * Read a connection test (rows from Engine.diagnostics) and say what is wrong.
  * Returns 'ok' | 'blocked' (public data works, every signed request failed at the network level → browser CORS block) |

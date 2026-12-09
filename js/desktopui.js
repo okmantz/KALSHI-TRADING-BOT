@@ -2,7 +2,7 @@
 // live, install / quit buttons. On the website it explains how to get the desktop app instead.
 import { h, btn, icon, pill, toast, note } from './ui.js';
 import { isDesktopHost, isDesktopLocal, desktopCfg, desktopInfo, desktopPost, desktopUrl, qrUrl } from './desktop.js';
-import { desktopDownloadUrl } from './fixui.js';
+import { webAppButtons } from './installui.js';
 import { isNativeApp } from './platform.js';
 
 const qrTile = (url, title, sub) => h('figure', { class: 'qrtile' },
@@ -22,7 +22,7 @@ export function desktopCard(A) {
         h('li', null, 'Open the download page and get the zip for your computer: ', h('b', null, 'Windows'), ', ', h('b', null, 'macOS'), ' (Apple chip or Intel), ', h('b', null, 'Linux'), ' or ', h('b', null, 'Chromebook'), '.'),
         h('li', null, 'Unzip it and double-click ', h('b', null, 'Kalshi Quant'), '. The first start installs it and adds a Desktop shortcut. On a Mac the first time: right-click the app → Open → Open.'),
         h('li', null, 'Create your account there (or sign in), connect your Kalshi key, then Settings → Desktop app & phone → scan the QR code with your phone.')),
-      h('div', { class: 'rowx' }, h('a', { class: 'btn primary', href: desktopDownloadUrl(), target: '_blank', rel: 'noopener' }, icon('download', 18), 'Download the desktop app')));
+      webAppButtons());
     return box;
   }
   const cfg = desktopCfg();

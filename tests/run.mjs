@@ -396,7 +396,8 @@ test('presets: apply, detect, defaults are "balanced", safe is stricter than act
   assert.ok(sf.edge.minWinProb > DEFAULTS.edge.minWinProb && DEFAULTS.edge.minWinProb > a.edge.minWinProb);
   assert.ok(sf.risk.maxTradePct < a.risk.maxTradePct);
   const c = settings(); c.edge.minEdge = 0.0123; assert.equal(detectPreset(c), 'custom');
-  assert.deepEqual(Object.keys(PRESETS).sort(), ['active', 'balanced', 'safe', 'sprint']);
+  assert.deepEqual(Object.keys(PRESETS).sort(), ['active', 'balanced', 'challenge', 'safe', 'sprint']);
+  assert.deepEqual(applyPreset(applyPreset(settings(), 'challenge'), 'balanced').risk, applyPreset(settings(), 'balanced').risk, 'leaving Challenge puts every limit back');
 });
 test('learning: an over-confident model is down-weighted, an informative one is trusted', () => {
   const rng = U.mulberry32(11), good = [], bad = [];

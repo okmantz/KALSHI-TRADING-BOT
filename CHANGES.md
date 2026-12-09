@@ -1,3 +1,18 @@
+# v6.9.0
+
+**A downloadable web app, a fix for Kalshi's separate cash balances, and an opt-in Challenge style. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds (the build environment cannot reach them).**
+
+Fixed
+- Live orders on markets that trade from a different Kalshi balance (for example crypto) could be refused although the account had enough money: the app never moved cash across. It now does, before a buy. Switch: `exec.autoShardFunding` (on).
+- The website suppressed the browser's own install prompt and offered no button in its place.
+- On a computer, the go-live checklist's "Download app" gave the Android file.
+- Portfolio value reads Kalshi's `portfolio_value_dollars` (the old field is deprecated).
+
+New
+- Web app: one zip per computer (`Kalshi-Web-App-*`). Unzip, start, and it opens in your browser. Workflow `.github/workflows/web-cross-platform.yml`; start files in `launchers/`; Settings → Get the app.
+- Challenge style (off by default, asks before switching on). `npm run goal-sim` shows the odds.
+- tests/engine26.mjs.
+
 # v6.8.0
 
 **Accuracy fixes and an opt-in high-risk Sprint style. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds.**

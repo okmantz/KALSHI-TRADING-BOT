@@ -133,6 +133,7 @@ export const DEFAULTS = {
     style: 'taker', // taker (IOC at ask) | maker (post-only at bid+1c)
     allowMultiLeg: false, // structural arbitrage baskets in live mode
     orderApi: 'auto', // auto | v2 | legacy — Kalshi retired the legacy order endpoint in 2026, so auto means V2
+    autoShardFunding: true, // live: move your own cash to the Kalshi balance a market trades on (crypto, basketball… have separate ones) before buying
     exitMargin: 0.03, // sell early if bid exceeds fair value by this much
     minHoldSec: 90, // never sell a position younger than this (stops churn on quote jitter)
     maxPerCycle: 3, // new orders per scan
@@ -192,10 +193,22 @@ export const PRESETS = {
     risk: { kellyFraction: 0.6, maxTradePct: 0.05, maxOpenPositions: 30, maxClusterPct: 0.10, maxTotalPct: 0.80, maxCategoryPct: 0.50, dailyLossPct: 0.15, maxDrawdownPct: 0.35, maxDailyDeployPct: 2, ddThrottle: 0.3, streakPause: 6, streakPauseMin: 60, probationMaxUsd: 5, probationMaxOpen: 5 },
     scan: { maxSpread: 0.08 }, exec: { maxPerCycle: 5 }, niche: { probationMult: 0.75, minEvents: 15 },
   },
+  // v6.9. For a "reach a target fast" run. Same edge and win-chance bar as Balanced; full Kelly on the lower-bound edge and up to 20% of the
+  // account on one bet, also for strategies that have no track record yet. The stand-downs and the (wide) kill switch still apply.
+  challenge: {
+    label: 'Challenge', blurb: 'Maximum risk. Bets up to a fifth of the account, even on unproven strategies. Built for a short run at a target; a 60% drop stops it.',
+    edge: { minEdge: 0.04, minWinProb: 0.60, minPrice: 0.10 },
+    risk: { kellyFraction: 1, maxTradePct: 0.20, maxOpenPositions: 20, maxClusterPct: 0.20, maxTotalPct: 0.90, maxCategoryPct: 0.80, dailyLossPct: 0.35, maxDrawdownPct: 0.60, maxDailyDeployPct: 6, ddThrottle: 0.15, streakPause: 6, streakPauseMin: 60, probationMaxUsd: 25, probationMaxOpen: 6 },
+    scan: { maxSpread: 0.08 }, exec: { maxPerCycle: 5 }, niche: { probationMult: 1, minEvents: 15 },
+  },
 };
 const PRESET_SECTIONS = ['edge', 'risk', 'scan', 'exec', 'niche'];
 /** shown before Sprint is switched on from any screen */
 export const SPRINT_WARNING = 'Sprint bets much more per trade. In simulation, when the bot\'s edge is not real, roughly 1 in 4 $25 accounts loses more than half within 15 days. Only use money you can afford to lose. Switch to Sprint?';
+/** shown before Challenge is switched on. The figures come from `npm run goal-sim` and are checked by tests/engine26.mjs. */
+export const CHALLENGE_WARNING = 'Challenge is maximum risk. In a simulation of $25 aiming for $100 in 15 days, with about 20 good bets a day: it got there about half the time ONLY if the models\' claimed edge is fully real, about 1 time in 6 if half of it is real, and almost never with no edge. With fewer good bets the odds are far lower. One bet can cost a fifth of your account. Use only money you can lose. Switch to Challenge?';
+/** the confirmation a risky style needs before it is applied ('' = none) */
+export const presetWarning = (name) => (name === 'sprint' ? SPRINT_WARNING : name === 'challenge' ? CHALLENGE_WARNING : '');
 export function applyPreset(s, name) {
   const p = PRESETS[name];
   if (!p) return s;
@@ -259,6 +272,7 @@ export const GROWTH = {
   balanced: { lotPct: 0.08, catCap: 0.45, totalCap: 0.60, deploy: 1.5, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
   active: { lotPct: 0.10, catCap: 0.55, totalCap: 0.75, deploy: 2.0, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
   sprint: { lotPct: 0.20, evidenceFloor: 0.75, catCap: 0.80, totalCap: 0.90, deploy: 4, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
+  challenge: { lotPct: 0.20, evidenceFloor: 1, catCap: 0.80, totalCap: 0.90, deploy: 6, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
 };
 const EVIDENCE_FLOOR = 0.4; // share of the lot a family with no track record gets
 

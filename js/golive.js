@@ -5,7 +5,7 @@
 //     when the app comes back to the foreground, when the phone goes back online, and from every "Test connection" button
 import { h, btn, note, icon, toast, modal } from './ui.js';
 import { openWizard } from './connect.js';
-import { isBrowserPage, isNativeApp, appDownloadUrl } from './platform.js';
+import { isBrowserPage, isNativeApp, appDownloadUrl, webAppTarget, webAppDownloadUrl } from './platform.js';
 import { fmtUsd } from './util.js';
 import { isDesktopHost, isDesktopLocal, createLease, LeaseError } from './desktop.js';
 
@@ -113,7 +113,7 @@ export function installGoLive(A) {
     const s = real.s, browserBlocked = isBrowserPage() && !s.proxy && !isDesktopHost();
     const items = [];
     items.push({ id: 'account', ok: !!A.account, title: A.account ? `Signed in as ${A.account.email}` : 'Create your account', text: A.account ? 'Your key, settings and arming are saved to this account on this device.' : 'An account keeps your Kalshi key (encrypted), settings and arming between visits. Guests lose them on refresh.', label: 'Create account', action: () => { try { sessionStorage.removeItem('kqe.guest'); } catch { /* ignore */ } location.reload(); } });
-    items.push({ id: 'app', ok: !browserBlocked, title: isNativeApp() ? 'Android app — direct connection' : isDesktopHost() ? (isDesktopLocal() ? 'Desktop app — direct connection' : 'Connected through your desktop app') : browserBlocked ? 'Get the desktop or Android app' : 'Relay set up', text: browserBlocked ? 'Web browsers cannot send orders to Kalshi. The desktop app (Windows, Mac, Linux) or the Android app can — install it, sign in, and connect the same key.' : isDesktopHost() ? 'Orders go through the Kalshi Quant program on your computer. Nothing else to set up.' : 'Signed requests reach Kalshi from here.', label: 'Download app', href: appDownloadUrl() });
+    items.push({ id: 'app', ok: !browserBlocked, title: isNativeApp() ? 'Android app — direct connection' : isDesktopHost() ? (isDesktopLocal() ? 'Desktop app — direct connection' : 'Connected through your desktop app') : browserBlocked ? 'Get the web app or the Android app' : 'Relay set up', text: browserBlocked ? 'Web browsers cannot send orders to Kalshi. The web app on your computer (Windows, Mac, Linux) or the Android app can — start it, sign in, and connect the same key.' : isDesktopHost() ? 'Orders go through the Kalshi Quant program on your computer. Nothing else to set up.' : 'Signed requests reach Kalshi from here.', label: 'Download app', href: webAppTarget() ? webAppDownloadUrl(webAppTarget()) : appDownloadUrl() });
     items.push({ id: 'key', ok: !!real.signer, title: real.signer ? `Kalshi key connected (${s.env === 'demo' ? 'practice' : 'real money'})` : 'Connect your Kalshi key', text: real.signer ? `Key ${String(s.keyId || '').slice(0, 8)}…` : 'A 2-minute guided setup: create an API key on Kalshi, paste it here.', label: real.signer ? 'Change key' : 'Connect', action: () => openWizard(A, { onDone: () => A.reconnect({ quiet: true }) }) });
     const c = A.conn;
     items.push({ id: 'conn', ok: c.state === 'ok', title: c.state === 'ok' ? `Kalshi answered · balance ${fmtUsd(c.balance)}` : c.state === 'checking' ? 'Testing the connection…' : 'Test the connection', text: c.state === 'ok' ? `Checked ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : c.text || 'Reads your real balance to prove the key works.', label: 'Test connection', action: () => A.reconnect() });

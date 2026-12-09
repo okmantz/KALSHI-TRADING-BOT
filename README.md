@@ -11,6 +11,11 @@ A free, no-build trading research and execution system for [Kalshi](https://kals
 4. **Connect Kalshi** with the wizard — practice account first.
 5. **Go live**: pick Live (or tap *Arm now* in the banner). One guided sheet checks your account, key and connection, shows your balance, and arms with one tap — choose *Trade now* to use the balance right away, or *Prove it first* to paper-trade until a strategy passes the statistical gate. Arming and your connection are restored automatically after a refresh or app restart.
 
+## Web app: opens in your browser, trades live
+**Download** (built by `.github/workflows/web-cross-platform.yml`, published on the release **web-app**): `https://github.com/<you>/<repo>/releases/tag/web-app` — `Kalshi-Web-App-Windows`, `-macOS-AppleSilicon`, `-macOS-Intel`, `-Linux-x64`, `-Linux-ARM64`. Unzip the whole folder and start **Start Kalshi Quant** (Linux: `bash start-kalshi-quant.sh`). It opens http://localhost:8787.
+
+**From the repository itself:** with Node 20.12+ installed, double-click `launchers/run_web.bat` (Windows) or `launchers/run_web.command` (Mac), or run `bash launchers/run_web.sh` (use that on a Mac too if the `.command` file will not open: web uploads drop its "runnable" mark).
+
 ## Desktop app (Windows · macOS · Linux) + your phone
 The **Desktop app** workflow (`.github/workflows/desktop.yml`) tests everything, then builds a one-file program for each system and publishes them on the release **desktop-app** (`https://github.com/<you>/<repo>/releases/tag/desktop-app`); each run's zips are also under *Actions → Desktop app → Artifacts* (`Kalshi-Quant-App-Windows`, `-macOS-AppleSilicon`, `-macOS-Intel`, `-Linux-x64`, `-Linux-ARM64`).
 1. Download the zip for your computer, unzip, double-click **Kalshi Quant** (read `READ-ME-FIRST.txt`: Windows "More info → Run anyway", Mac right-click → Open — the app is not code-signed). It installs itself, adds a shortcut and opens in your browser like a website (http://localhost:8787).
@@ -49,12 +54,14 @@ Keep it alive with Docker (`docker compose up -d`), systemd (`deploy/kalshi-bot.
 - **Risk**: caps per trade / market / event / category / correlated cluster / day's deployment, drawdown throttle, losing-streak pause, daily-loss halt, drawdown kill switch (cancels resting orders, survives restarts), exchange-pause and clock-skew guards, reconciliation with your real balance and positions.
 - **Small-account Turbo**: at $100 or less every bet gets a small whole-contract lot floor so a small account can trade at all; the lot scales with how much each strategy has earned, and nothing about the edge bar, Kelly fraction or exits is loosened. Choose Auto / Always / Off in Settings.
 - **Sprint style (high risk, off by default)**: same edge bar as Balanced, much bigger bets while the account is small. It helps only if the edge is real; it can lose most of the account in days. `npm run sizing-sim` shows both outcomes.
+- **Challenge style (maximum risk, off by default)**: for a short run at a target. `npm run goal-sim` shows the odds of $25 → $100 in 15 days: about half only if the claimed edge is fully real, about 1 in 6 if half is, about 1 in 50 with none (simulated bets).
+- **Kalshi's separate cash balances**: before a live buy, cash is moved to the balance that market trades from.
 - **Self-checks**: bets are sized on the share of the model's claimed edge that has actually shown up in settled trades; a family that is losing and significantly worse than predicted is stood down; claimed edges are capped; a bet needs two separate looks; crypto prices are a multi-exchange median.
 - **Safe / Balanced / Active** presets change dozens of limits at once (see the table in the manual).
 - **Transparency**: every market sheet and the Sources page show the feeds behind a prediction, with links and live health.
 
 ## Tests
-`npm test` (391 offline tests across 25 files, run in parallel; `npm run test:serial` for one at a time incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard, connection cases, desktop app ↔ phone end to end) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test; the Desktop app workflow runs them again and smoke-tests each built program before publishing it.
+`npm test` (401 offline tests across 26 files, run in parallel; `npm run test:serial` for one at a time incl. live-order path against the simulated exchange, the self-checks and a sizing-simulation guard-rail) · `npm run selftest` (every strategy/bot end-to-end) · `npm run check` · `npm run ui-test` (headless Chrome, phone + desktop, sign-up/login/wizard, connection cases, desktop app ↔ phone end to end) · `npm run demo` · `npm run sizing-sim` (old vs new Turbo on identical bets) · `npm run manual` (regenerates `docs/USER-MANUAL.md`; a test fails if stale). CI runs check, tests and self-test; the Desktop app workflow runs them again and smoke-tests each built program before publishing it.
 
 ## Caveats
 - Kalshi API shapes, fees and order semantics can change; `js/kalshi.js` implements the V2 order endpoint (YES-book bid/ask; the NO-side mapping is inferred from the docs — the practice-account order test exists to confirm it on your key).

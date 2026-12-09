@@ -116,6 +116,8 @@ select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmln
 .seg button { appearance: none; border: 0; background: transparent; color: var(--muted); font: 600 14px var(--font); padding: 9px 16px; border-radius: 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; min-height: 38px; white-space: nowrap; transition: .15s; }
 .seg button.on { background: var(--surface3); color: var(--text); box-shadow: 0 1px 0 rgba(255, 255, 255, .06) inset, 0 4px 12px rgba(0, 0, 0, .18); }
 .seg.full { display: flex; } .seg.full button { flex: 1; justify-content: center; }
+/* five or more choices (risk style) wrap onto a second row on a narrow screen instead of running off it */
+.seg.full:has(> button:nth-child(5)) { flex-wrap: wrap; } .seg.full:has(> button:nth-child(5)) button { flex: 1 0 auto; }
 .tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; margin: 0 -2px; }
 .tabs::-webkit-scrollbar { display: none; }
 .tabs button { appearance: none; border: 1px solid transparent; background: transparent; color: var(--muted); font: 600 14px var(--font); padding: 9px 14px; border-radius: 12px; cursor: pointer; white-space: nowrap; min-height: 40px; }

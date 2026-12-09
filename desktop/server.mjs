@@ -128,7 +128,7 @@ export function createDesktopServer(opts = {}) {
   function serveStatic(req, res, pathname) {
     let p = decodeURIComponent(pathname);
     if (p === '/' || p === '') p = '/index.html';
-    if (p.split('/').some((seg) => seg.startsWith('.') && seg !== '.') || /^\/(desktop|app|deploy|node_modules|cli|scripts|tests)\//.test(p)) return json(res, 404, { error: 'not found' });
+    if (p.split('/').some((seg) => seg.startsWith('.') && seg !== '.') || /^\/(desktop|app|deploy|node_modules|cli|scripts|tests|runtime|launchers)\//.test(p) || /(^|\/)(kqe-state|bot\.config)[^/]*$/i.test(p)) return json(res, 404, { error: 'not found' });
     const file = normalize(join(www, p));
     if (!file.startsWith(normalize(www + sep)) && file !== normalize(www)) return json(res, 404, { error: 'not found' });
     let st; try { st = statSync(file); } catch { return json(res, 404, { error: 'not found', path: p }); }
