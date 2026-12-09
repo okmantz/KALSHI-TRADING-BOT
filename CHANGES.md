@@ -1,9 +1,10 @@
 # v6.9.1
 
-**Getting the web app is easier. No change to the strategy, sizing or risk limits.**
+**The web app is a double-click app on every system. No change to the strategy, sizing or risk limits.**
 
-- The Windows download on the Actions run page was a zip inside a zip, so after unzipping there was nothing to start. One unzip now shows `Start Kalshi Quant.bat`.
-- The website now shows download buttons on the sign-in screen, the welcome screen and the sidebar (they were only in Settings and inside guides).
+- Windows, macOS and Linux web-app zips now each hold a real app (`KalshiQuant.exe`, `Kalshi Quant.app`, `KalshiQuant`) instead of a folder of files with a start script.
+- The Windows download on the Actions run page was a zip inside a zip. One unzip now shows the app.
+- The website shows download buttons on the sign-in screen, the welcome screen and the sidebar.
 - `Start-Kalshi-Quant.bat` / `start-kalshi-quant.sh` at the top of the repository, for people who download the code itself.
 - Moving cash between Kalshi balances needs an API key with the Transfers permission. A key without it now gets a plain explanation, and the setup wizard says which permission to pick.
 

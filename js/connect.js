@@ -194,7 +194,7 @@ export function blockedPanel(A, retest) {
       h('div', { class: 'fixtitle' }, h('b', null, 'Run the web app on this computer'), h('em', null, 'No setup')),
       h('ol', { class: 'howto' },
         h('li', null, 'Download the zip below and unzip all of it.'),
-        h('li', null, 'Double-click ', h('b', null, 'Start Kalshi Quant'), '. It opens in your browser.'),
+        h('li', null, 'Double-click ', h('b', null, 'Kalshi Quant'), '. It opens in your browser.'),
         h('li', null, 'Sign in and paste the same Key ID and private key. Orders go straight to Kalshi.')),
       webAppButtons()) : null,
     ios || webAppTarget() ? null : h('div', { class: 'fixopt rec' },

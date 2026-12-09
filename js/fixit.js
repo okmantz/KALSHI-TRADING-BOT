@@ -79,7 +79,7 @@ const RULES = [
   [(m, e, c) => c.browser && !c.desktop && /web browsers are not allowed|blocks signed|blocked|cors/i.test(m), () => ({
     id: 'blocked', title: 'This web browser cannot send orders to Kalshi',
     why: 'Kalshi lets web pages read prices but not send signed requests (balance, orders). Your key is fine.',
-    steps: ['On a computer: download the Kalshi Quant web app (Windows, Mac, Linux), unzip it and double-click the Start file. It opens in your browser, connects with just your key and also puts the app on your phone.', 'On Android: install the Android app.', 'Paper and Demo trading keep working right here.'],
+    steps: ['On a computer: download the Kalshi Quant web app (Windows, Mac, Linux), unzip it and double-click Kalshi Quant. It opens in your browser, connects with just your key and also puts the app on your phone.', 'On Android: install the Android app.', 'Paper and Demo trading keep working right here.'],
     actions: [{ label: 'Download the web app', go: 'url:desktop' }, { label: 'Get the Android app', go: 'url:android' }, { label: 'Use Paper here', go: 'action:paper' }],
   })],
   // ---- money / exchange

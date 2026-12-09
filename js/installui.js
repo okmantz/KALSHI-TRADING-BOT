@@ -32,14 +32,14 @@ export function downloadBlock() {
   if (isNativeApp() || (typeof window !== 'undefined' && window.KQE_DESKTOP)) return null;
   return h('div', { class: 'getapp' },
     h('b', null, 'Download the app'),
-    h('small', null, webAppTarget() ? 'Unzip it and open the Start file. It runs in your web browser and can trade live.' : 'Open this page on a computer to download the web app, or install this site on your phone (demo and paper).'),
+    h('small', null, webAppTarget() ? 'Unzip it and double-click Kalshi Quant. It runs in your web browser and can trade live.' : 'Open this page on a computer to download the web app, or install this site on your phone (demo and paper).'),
     webAppButtons(),
     installSiteButton());
 }
 
 export function getAppCard() {
   return h('div', { class: 'stack' },
-    note('Download the web app, unzip it and double-click the Start file. It opens in your browser and can trade live. The website you can install is for demo and paper trading.', ''),
+    note('Download the web app, unzip it and double-click Kalshi Quant. It opens in your browser and can trade live. The website you can install is for demo and paper trading.', ''),
     webAppButtons(),
     installSiteButton());
 }

@@ -12,8 +12,16 @@ A free, no-build trading research and execution system for [Kalshi](https://kals
 5. **Go live**: pick Live (or tap *Arm now* in the banner). One guided sheet checks your account, key and connection, shows your balance, and arms with one tap — choose *Trade now* to use the balance right away, or *Prove it first* to paper-trade until a strategy passes the statistical gate. Arming and your connection are restored automatically after a refresh or app restart.
 
 ## Web app: opens in your browser, trades live
-**Fastest (Windows):** download [Kalshi-Web-App-Windows.zip](https://github.com/okmantz/KALSHI-TRADING-BOT/releases/download/web-app/Kalshi-Web-App-Windows.zip) → right-click → *Extract All* → double-click **Start Kalshi Quant.bat**. Nothing else to install.
-**Download** (built by `.github/workflows/web-cross-platform.yml`, published on the release **web-app**): `https://github.com/<you>/<repo>/releases/tag/web-app` — `Kalshi-Web-App-Windows`, `-macOS-AppleSilicon`, `-macOS-Intel`, `-Linux-x64`, `-Linux-ARM64`. Unzip the whole folder and start **Start Kalshi Quant** (Linux: `bash start-kalshi-quant.sh`). It opens http://localhost:8787.
+Download the zip for your computer, extract the whole folder, and double-click the app. Nothing else to install.
+
+| Computer | Download | Double-click |
+|---|---|---|
+| Windows | [Kalshi-Web-App-Windows.zip](https://github.com/okmantz/KALSHI-TRADING-BOT/releases/download/web-app/Kalshi-Web-App-Windows.zip) | **KalshiQuant.exe** (first time: *More info → Run anyway*) |
+| Mac, Apple chip | [Kalshi-Web-App-macOS-AppleSilicon.zip](https://github.com/okmantz/KALSHI-TRADING-BOT/releases/download/web-app/Kalshi-Web-App-macOS-AppleSilicon.zip) | **Kalshi Quant** (first time: right-click → *Open*) |
+| Mac, Intel | [Kalshi-Web-App-macOS-Intel.zip](https://github.com/okmantz/KALSHI-TRADING-BOT/releases/download/web-app/Kalshi-Web-App-macOS-Intel.zip) | **Kalshi Quant** (first time: right-click → *Open*) |
+| Linux | [Kalshi-Web-App-Linux-x64.zip](https://github.com/okmantz/KALSHI-TRADING-BOT/releases/download/web-app/Kalshi-Web-App-Linux-x64.zip) | **KalshiQuant** (gear icon) |
+
+It opens http://localhost:8787 in your browser.
 
 **From the repository itself:** with Node 20.12+ installed, double-click `launchers/run_web.bat` (Windows) or `launchers/run_web.command` (Mac), or run `bash launchers/run_web.sh` (use that on a Mac too if the `.command` file will not open: web uploads drop its "runnable" mark).
 

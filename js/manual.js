@@ -56,13 +56,13 @@ export const MANUAL = [
     { t: 'p', x: '**Install the website instead?** In Chrome: menu → **Add to Home screen / Install app**. It opens full-screen and works for demo and paper trading. Live orders from the website need the optional relay (`worker/cors-proxy.js`, Settings → Connection) — the Android app does not.' },
   ] },
   { id: 'webapp', title: 'The web app: run it in your browser from your own computer', blocks: [
-    { t: 'p', x: 'The web app is the same dashboard, served from your own computer. It opens in a normal browser tab and **live trading works**, because a small program on your computer passes your signed requests to Kalshi. Nothing is installed.' },
+    { t: 'p', x: 'The web app is the same dashboard, served from your own computer. It opens in a normal browser tab and **live trading works**, because a program on your computer passes your signed requests to Kalshi. The first start installs it and adds a shortcut.' },
     { t: 'ol', items: [
       'Download: Settings → **Get the app** (or your repo\'s Releases page → "Web app"). Pick **Windows**, **Mac (Apple chip)**, **Mac (Intel)** or **Linux / Chromebook**.',
       'Unzip the **whole** folder somewhere you will keep it.',
-      'Windows: double-click **Start Kalshi Quant** (if warned: More info → Run anyway). Mac: right-click **Start Kalshi Quant** → Open the first time. Linux: run `bash start-kalshi-quant.sh` in that folder.',
-      'Your browser opens http://localhost:8787. Keep the black window open while you use it; close it to stop.',
-      'To update: close the old window first, then start the new one.',
+      'Windows: double-click **KalshiQuant** (if warned: More info → Run anyway). Mac: right-click **Kalshi Quant** → Open the first time. Linux: double-click **KalshiQuant** (the gear icon).',
+      'Your browser opens http://localhost:8787. The program keeps running while you use it (on Windows, leave its black window open). To stop it: Settings → Desktop app → Quit.',
+      'To update: quit the old one first, then double-click the new one.',
     ] },
     { t: 'tip', x: 'Running from the repository itself also works: install Node.js (LTS), download the repository as a ZIP, unzip it, and start the file for your system in the **launchers** folder.' },
   ] },
