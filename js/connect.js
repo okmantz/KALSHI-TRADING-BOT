@@ -61,6 +61,7 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
       h('ol', { class: 'howto' },
         h('li', null, 'Open ', h('a', { href: L.site, target: '_blank', rel: 'noopener' }, L.label, icon('external', 13)), ' and sign in.'),
         h('li', null, 'Choose ', h('b', null, 'Create new API key'), '.'),
+        h('li', null, 'Give it ', h('b', null, 'full access'), ' (or both ', h('b', null, 'Trade'), ' and ', h('b', null, 'Transfers'), '). Without Transfers the bot cannot move your cash to the balance that crypto and some sports markets trade from.'),
         h('li', null, 'Kalshi shows a ', h('b', null, 'Key ID'), ' and lets you download a ', h('b', null, 'private key (.pem file)'), '. ', h('b', null, 'Download it now'), ' — Kalshi shows it only once.'),
         h('li', null, 'Come back here and press Continue.')),
       h('p', { class: 'hint' }, 'Stuck? ', h('a', { href: LINKS.docs, target: '_blank', rel: 'noopener' }, 'Kalshi\'s own API-key guide'), ' has screenshots.'),

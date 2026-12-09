@@ -1,7 +1,7 @@
 // tests/engine26.mjs — v6.9: Kalshi's per-exchange balances, the Challenge style, and the downloadable web app.
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import { KalshiClient, shardBalances, normalizeMarket } from '../js/kalshi.js';
+import { KalshiClient, KalshiError, shardBalances, normalizeMarket } from '../js/kalshi.js';
 import { Executor } from '../js/executor.js';
 import { RiskManager } from '../js/risk.js';
 import { Ledger } from '../js/portfolio.js';
@@ -48,6 +48,15 @@ await test('the transfer request matches Kalshi\'s documented shape (centicents,
   assert.equal(sent.method, 'POST');
   assert.match(sent.url, /\/trade-api\/v2\/portfolio\/intra_exchange_instance_transfer$/);
   assert.deepEqual({ ...sent.body, client_transfer_id: undefined }, { source: 'event_contract', destination: 'event_contract', source_exchange_shard: 0, destination_exchange_shard: 2, amount: 35000, client_transfer_id: undefined });
+});
+
+await test('a key without the Transfers permission: a plain reason, and no order', async () => {
+  const a = account({ 0: 25, 2: 0 });
+  a.shardTransfer = async () => { throw new KalshiError('insufficient permissions', 403, {}); };
+  const ex = executor(a);
+  const e = await ex.ensureShardFunds('T', 4).then(() => null, (x) => x);
+  assert.equal(e?.code, 'shard_transfer_refused');
+  assert.match(await ex._explain(e), /Transfers permission/);
 });
 
 await test('enough cash on the market\'s exchange: nothing is moved', async () => {

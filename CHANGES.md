@@ -1,3 +1,12 @@
+# v6.9.1
+
+**Getting the web app is easier. No change to the strategy, sizing or risk limits.**
+
+- The Windows download on the Actions run page was a zip inside a zip, so after unzipping there was nothing to start. One unzip now shows `Start Kalshi Quant.bat`.
+- The website now shows download buttons on the sign-in screen, the welcome screen and the sidebar (they were only in Settings and inside guides).
+- `Start-Kalshi-Quant.bat` / `start-kalshi-quant.sh` at the top of the repository, for people who download the code itself.
+- Moving cash between Kalshi balances needs an API key with the Transfers permission. A key without it now gets a plain explanation, and the setup wizard says which permission to pick.
+
 # v6.9.0
 
 **A downloadable web app, a fix for Kalshi's separate cash balances, and an opt-in Challenge style. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds (the build environment cannot reach them).**

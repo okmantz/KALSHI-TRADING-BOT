@@ -3,6 +3,7 @@ import { Engine } from './engine.js';
 import { loadSettings, saveSettings, hasSavedSettings } from './config.js';
 import { createAccounts } from './accounts.js';
 import { authScreen, logoSvg } from './authui.js';
+import { downloadBlock } from './installui.js';
 import { openWizard } from './connect.js';
 import { installMirror } from './mirrorui.js';
 import { installGoLive, liveBanner, openGoLive, rememberArm, setupStrip } from './golive.js';
@@ -14,7 +15,7 @@ import { createDemoWorld, mergeDemoSettings } from './demo.js';
 import { DEFAULTS } from './config.js';
 import { h, pill, btn, icon, toast, toggle, modal } from './ui.js';
 import { fmtUsd, fmtDur } from './util.js';
-import { isNativeApp, platformLabel } from './platform.js';
+import { isNativeApp, platformLabel, webAppTarget, webAppDownloadUrl } from './platform.js';
 import { homePage, marketsPage, tradesPage, openCand, startStopBtn } from './pages.js';
 import { maybeTour, startTour } from './tour.js';
 import { strategiesPage, settingsPage, openCoach } from './pages2.js';
@@ -24,7 +25,7 @@ import { isDesktopHost, desktopSyncUrl } from './desktop.js';
 import { linkAccountsToDesktop } from './desktoplink.js';
 import { installFixIt, pageError, bootError } from './fixui.js';
 
-const VERSION = '6.9.0';
+const VERSION = '6.9.1';
 const NAV = [
   ['home', 'home', 'Home', homePage], ['markets', 'markets', 'Markets', marketsPage], ['trades', 'trades', 'Trades', tradesPage],
   ['strategies', 'strategies', 'Bots', strategiesPage], ['research', 'chart', 'Learning', researchPage], ['settings', 'settings', 'Settings', settingsPage],
@@ -130,6 +131,7 @@ async function boot() {
       h('div', { class: 'brand' }, h('span', { class: 'logo', html: logoSvg }), h('div', null, 'Kalshi Quant', h('small', null, 'research & trading engine'))),
       ...NAV.map(([id, ic, label]) => h('a', { class: 'nav' + (id === currentId ? ' on' : ''), href: '#' + id }, icon(ic, 20), label)),
       h('div', { class: 'grow' }),
+      !isNativeApp() && !window.KQE_DESKTOP && webAppTarget() ? h('a', { class: 'nav sub getapplink', href: webAppDownloadUrl(webAppTarget()), rel: 'noopener' }, icon('download', 20), 'Download app') : null,
       ...EXTRA.map(([id, ic, label]) => h('a', { class: 'nav sub' + (id === currentId ? ' on' : ''), href: '#' + id }, icon(ic, 20), label)),
       h('div', { class: 'acctchip' }, icon('user', 18), h('div', null, h('b', null, session ? session.email : 'Guest'), h('small', null, session ? 'Signed in · encrypted on this device' : 'Demo & paper only')), session ? btn('', () => { accounts.signOut(); location.reload(); }, { kind: 'sm ghost iconbtn', ico: 'logout', title: 'Sign out' }) : btn('Sign in', () => { try { sessionStorage.removeItem(LS.guest); } catch { /* ignore */ } location.reload(); }, { kind: 'sm' })),
       h('div', { class: 'modechip' }, h('div', { class: 'rowx' }, h('span', { class: 'dot ' + (A.engine.running ? 'on' : '') }), h('b', null, A.mode === 'demo' ? 'Demo' : A.mode === 'live' ? 'Live' : 'Paper'), h('span', { class: 'sp' }), btn('', () => { A.theme(); }, { kind: 'sm ghost iconbtn', ico: document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun', title: 'Toggle theme' }))),
@@ -232,6 +234,7 @@ async function boot() {
         choice('flask', 'Try the demo', 'A simulated exchange runs right in your browser. No account, no keys, nothing to install.', 'demo', true),
         choice('markets', 'Paper trade real markets', 'Live Kalshi market data with simulated fills. No account needed.', 'paper'),
         choice('key', 'Connect my Kalshi account', 'A guided 2-minute setup. Start with Kalshi\'s practice money.', 'connect')),
+      downloadBlock(),
       h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Research software, not financial advice. Trading can lose money. No profitability is claimed or implied.')));
     document.body.append(wel);
   }

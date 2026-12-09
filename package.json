@@ -1,6 +1,6 @@
 {
   "name": "kalshi-quant-engine",
-  "version": "6.9.0",
+  "version": "6.9.1",
   "description": "Kalshi prediction-market trading engine: dashboard (static site + desktop app for Windows/macOS/Linux with phone access) + 24/7 headless runner + built-in simulated exchange",
   "type": "module",
   "engines": {

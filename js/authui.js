@@ -3,6 +3,7 @@ import { h, icon } from './ui.js';
 import { passwordStrength, validEmail } from './accounts.js';
 import { createSync } from './sync.js';
 import { isNativeApp } from './platform.js';
+import { downloadBlock } from './installui.js';
 
 const SYNC_KEY = 'kqe.syncurl', REMEMBER_KEY = 'kqe.remember', LAST_EMAIL = 'kqe.lastEmail'; // kept only in this browser: a new device starts empty
 const lsGet = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
@@ -74,6 +75,7 @@ export function authScreen({ accounts, hasLegacy = false, canGuest = true }) {
           canGuest ? h('button', { type: 'button', class: 'linkbtn', onClick: () => finish({ guest: true }) }, 'Explore without an account (demo & paper only)') : null,
           restore,
           mode === 'in' ? h('button', { type: 'button', class: 'linkbtn', onClick: () => { viaSync = !viaSync; paint(); } }, viaSync ? 'Use this device only' : 'New device? Sign in from your sync server') : null),
+        downloadBlock(),
         h('p', { class: 'authfine' }, icon('lock', 14), 'Encrypted on this device with AES-256. A forgotten password cannot be recovered — you would simply create a new Kalshi key.')));
       // put the cursor in the first field, but never pull it away from a field already being filled in (typing or autofill)
       setTimeout(() => { if (!form.contains(document.activeElement)) (email.value ? pw : email).focus(); }, 60);

@@ -287,3 +287,7 @@ button.chip.on { border-color: var(--accent); color: var(--text); background: co
   .saidrows > div { grid-template-columns: 78px minmax(40px, 1fr) 108px; } .saidrows > div > small { display: none; }
   .fold > .fbody { padding: 4px 12px 14px; }
 }
+/* download-the-app block on the sign-in and welcome screens */
+.getapp { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; border-top: 1px solid var(--line); padding-top: 14px; }
+.getapp small { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.getapp .rowx { justify-content: center; }

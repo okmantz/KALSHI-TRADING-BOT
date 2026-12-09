@@ -158,6 +158,7 @@ export class Executor {
   /** turn an exchange error into a clear reason, and react to the ones that mean the bot's picture of the world is wrong */
   async _explain(e) {
     const code = e?.code || '';
+    if (code === 'shard_transfer_refused') return e.message;
     if (code === 'insufficient_shard_balance') return this.getSettings().exec.autoShardFunding === false
       ? 'Kalshi keeps separate balances per market group and this one is empty. Turn on "Move cash between Kalshi balances" in Settings, or transfer it on Kalshi.'
       : `Kalshi balance for this market group is short: ${e.message}`;
@@ -248,7 +249,10 @@ export class Executor {
     for (const [from, v] of sources) {
       const usd = Math.floor(Math.min(v, want - moved) * 100) / 100;
       if (!(usd > 0)) continue;
-      await c.shardTransfer({ from, to: shard, usd });
+      try { await c.shardTransfer({ from, to: shard, usd }); } catch (e) {
+        if (e?.status !== 403) throw e;
+        throw new KalshiError('your API key is not allowed to move cash between Kalshi balances. Create a key with the Transfers permission (or full access), or move the money yourself on Kalshi. Nothing was bought.', 403, { code: 'shard_transfer_refused' });
+      }
       moved += usd;
       this.log('info', `moved $${usd.toFixed(2)} between your Kalshi balances (exchange ${from} → ${shard}) so ${ticker} can be bought`);
       if (moved >= want - 0.005) break;

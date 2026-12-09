@@ -62,7 +62,7 @@ The bot talks to Kalshi with an **API key**: a Key ID plus a private key file (.
 
 1. Settings → Account → **Connect Kalshi**.
 2. Choose **Practice** (kalshi demo site, fake money) or **Real money**. The two are separate logins with separate keys.
-3. On Kalshi: Account → API Keys → Create new key. Download the .pem file straight away — Kalshi shows it once.
+3. On Kalshi: Account → API Keys → Create new key, with full access (or both Trade and Transfers). Download the .pem file straight away — Kalshi shows it once.
 4. Drop the .pem file in the wizard and paste the Key ID.
 5. The wizard tests the connection (your balance, open positions, clock). On practice accounts it can also send and cancel a 1¢ test order so you see ordering really works.
 

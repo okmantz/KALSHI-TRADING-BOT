@@ -38,7 +38,7 @@ export const MANUAL = [
     { t: 'ol', items: [
       'Settings → Account → **Connect Kalshi**.',
       'Choose **Practice** (kalshi demo site, fake money) or **Real money**. The two are separate logins with separate keys.',
-      'On Kalshi: Account → API Keys → Create new key. Download the .pem file straight away — Kalshi shows it once.',
+      'On Kalshi: Account → API Keys → Create new key, with full access (or both Trade and Transfers). Download the .pem file straight away — Kalshi shows it once.',
       'Drop the .pem file in the wizard and paste the Key ID.',
       'The wizard tests the connection (your balance, open positions, clock). On practice accounts it can also send and cancel a 1¢ test order so you see ordering really works.',
     ] },

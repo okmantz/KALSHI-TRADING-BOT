@@ -37,7 +37,8 @@ if (OS !== 'win32') chmodSync(node, 0o755);
 writeFileSync(join(stage, 'runtime', 'README.txt'), `Node.js ${process.version} (https://nodejs.org), MIT licensed. Licence: https://github.com/nodejs/node/blob/main/LICENSE\n`);
 const start = OS === 'win32' ? 'Start Kalshi Quant.bat' : OS === 'darwin' ? 'Start Kalshi Quant.command' : 'start-kalshi-quant.sh';
 const from = OS === 'win32' ? 'run_web.bat' : OS === 'darwin' ? 'run_web.command' : 'run_web.sh';
-copyFileSync(join(ROOT, 'launchers', from), join(stage, start));
+if (OS === 'win32') writeFileSync(join(stage, start), readFileSync(join(ROOT, 'launchers', from), 'utf8').replace(/\r?\n/g, '\r\n'));
+else copyFileSync(join(ROOT, 'launchers', from), join(stage, start));
 if (OS !== 'win32') chmodSync(join(stage, start), 0o755);
 const how = OS === 'win32' ? [`Double-click "${start}".`, '"Windows protected your PC"? Click "More info" then "Run anyway".', 'Windows Firewall asks? Allow it on Private networks (needed only for your phone).']
   : OS === 'darwin' ? [`First time: right-click "${start}" and choose Open, then Open.`, 'Still blocked? System Settings > Privacy & Security > "Open Anyway".', 'After that, double-click it.']

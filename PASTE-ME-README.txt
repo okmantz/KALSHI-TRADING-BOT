@@ -1,12 +1,13 @@
-Kalshi Quant v6.9.0 - unzip at the repo root, overwrite when asked. No files need deleting.
+Kalshi Quant v6.9.1 - unzip at the repo root, overwrite when asked. No files need deleting.
 
 IMPORTANT: this zip has a hidden folder, .github (the workflow that builds the web app).
 Windows shows it; on a Mac press Cmd+Shift+. in Finder to see it. If the web upload skips it,
-add the file by hand: GitHub > Add file > Create new file > name it
-.github/workflows/web-cross-platform.yml > paste the contents > Commit.
+edit .github/workflows/web-cross-platform.yml on GitHub and paste in the new contents.
 
-Upload everything in ONE commit, so GitHub never tests a half-updated copy.
-Then open the Actions tab and wait for "web-cross-platform" to turn green (about 15 minutes).
-The download is then at: https://github.com/okmantz/KALSHI-TRADING-BOT/releases/tag/web-app
+Upload everything in ONE commit, then open the Actions tab and wait for "web-cross-platform"
+to turn green.
 
-To check on your own computer: npm run check && npm test
+GET THE APP (Windows):
+  https://github.com/okmantz/KALSHI-TRADING-BOT/releases/download/web-app/Kalshi-Web-App-Windows.zip
+  Right-click > Extract All > double-click "Start Kalshi Quant.bat". It opens in your browser.
+  Do not use the green "Code > Download ZIP" button for this.
