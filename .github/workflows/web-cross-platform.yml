@@ -1,8 +1,8 @@
-# The downloadable WEB APP: one zip per computer type. Unzip, double-click "Start Kalshi Quant", it opens in your web browser.
+# The downloadable WEB APP: one zip per computer type. Unzip, double-click the app, it opens in your web browser.
 #
 #   test     check + all tests + self-test. Nothing is built unless these pass.
 #   build    Windows · macOS (Apple chip) · macOS (Intel) · Linux x64 (also Chromebook) · Linux ARM64
-#            each: scripts/build-webapp.mjs copies the app + the official Node.js runtime, STARTS it and requests its pages, then zips.
+#            each: scripts/build-webapp.mjs builds one program (Node inside), STARTS it and requests its pages, then zips.
 #   release  pushes to main publish the zips on the "web-app" release, which the buttons in the app link to:
 #            https://github.com/<you>/<repo>/releases/tag/web-app
 name: web-cross-platform
@@ -34,7 +34,7 @@ jobs:
     name: ${{ matrix.label }}
     needs: test
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
@@ -52,11 +52,11 @@ jobs:
       - name: Build, start and zip the web app
         run: node scripts/build-webapp.mjs --label ${{ matrix.label }} --out dist-web
       # What a person downloads from the run page. GitHub zips every artifact itself, so on Windows we hand it the app FOLDER:
-      # one unzip shows "Start Kalshi Quant.bat". Mac and Linux keep the inner zip, which preserves the "runnable" mark.
+      # one unzip shows KalshiQuant.exe. Mac and Linux keep the inner zip, which preserves the "runnable" mark.
       - uses: actions/upload-artifact@v6
         with:
           name: Kalshi-Web-App-${{ matrix.label }}
-          path: ${{ runner.os == 'Windows' && 'dist-web/Kalshi-Quant-Web' || format('dist-web/Kalshi-Web-App-{0}.zip', matrix.label) }}
+          path: ${{ runner.os == 'Windows' && 'dist-web/program/stage/Kalshi Quant' || format('dist-web/Kalshi-Web-App-{0}.zip', matrix.label) }}
           if-no-files-found: error
       # What the release job publishes (the zip the in-app Download button fetches).
       - uses: actions/upload-artifact@v6
@@ -88,4 +88,4 @@ jobs:
           gh release delete web-app --yes --cleanup-tag 2>/dev/null || true
           gh release create web-app dl/*.zip dl/*.sha256 --latest=false \
             --title "Web app v$VER (build $GITHUB_RUN_NUMBER)" \
-            --notes "Download the zip for your computer, unzip the whole folder, and start it. It opens in your web browser. See READ-ME-FIRST.txt inside. Built from ${GITHUB_SHA::7}."
+            --notes "Download the zip for your computer, unzip the whole folder, and double-click Kalshi Quant. It opens in your web browser. See READ-ME-FIRST.txt inside. Built from ${GITHUB_SHA::7}."
