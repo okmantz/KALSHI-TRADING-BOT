@@ -54,7 +54,8 @@ test('deterministic(): a rejected model name falls back to its alias (and is rem
   const seen2 = [];
   const s2 = new Sources({ fetchImpl: async (url) => { seen2.push(new URL(url).searchParams.get('models')); return res(503, {}); }, now: () => T0 });
   await assert.rejects(s2.deterministic(41.78, -87.75, 'America/Chicago', 'ncep_nbm_conus'));
-  assert.equal(seen2.length, 1, 'a 503 is an outage, not a wrong name');
+  assert.equal(new Set(seen2).size, 1, 'a 503 is an outage, not a wrong name: no alias is tried');
+  assert.ok(seen2.length <= 2, 'one retry of the same name at most (v6.7), never a loop');
 });
 
 /** a fake ctx for gatherForecast with fixed source answers */

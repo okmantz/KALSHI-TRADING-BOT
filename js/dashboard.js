@@ -1,7 +1,7 @@
 // dashboard.js — Home: the account's profit and loss, what the bot is doing, how hard it should work, and the latest bets.
 import { h, card, pill, btn, note, empty, segmented, cls, money, sparkline, icon, toast, toggle } from './ui.js';
 import { fmtUsd, isNum } from './util.js';
-import { PRESETS, applyPreset, detectPreset, PACES, applyPace, detectPace } from './config.js';
+import { PRESETS, SPRINT_WARNING, applyPreset, detectPreset, PACES, applyPace, detectPace } from './config.js';
 import { diagnose } from './doctor.js';
 import { doctorAct } from './doctorui.js';
 import { readinessCard, openGoLive } from './golive.js';
@@ -72,7 +72,7 @@ function paceCard(A, render) {
       segmented(Object.entries(PACES).map(([k, p]) => [k, p.label]), pace, (v) => { applyPace(s, v); toast(`${PACES[v].label}: ${PACES[v].blurb}`); save(); }, { full: true }),
       h('p', { class: 'hint' }, pace === 'off' ? 'Activity bets are off: the bot only bets when it finds a real edge, which can mean days without a trade.' : pace === 'custom' ? 'Custom pace (set in Settings).' : PACES[pace].blurb)),
     h('div', { class: 'ctl' }, h('span', { class: 'eyebrow' }, 'Risk style'),
-      segmented([['safe', 'Safe'], ['balanced', 'Balanced'], ['active', 'Active']], preset === 'custom' ? '' : preset, (v) => { applyPreset(s, v); toast(`${PRESETS[v].label}: ${PRESETS[v].blurb}`); save(); }, { full: true }),
+      segmented([['safe', 'Safe'], ['balanced', 'Balanced'], ['active', 'Active'], ['sprint', 'Sprint']], preset === 'custom' ? '' : preset, (v) => { if (v === 'sprint' && !confirm(SPRINT_WARNING)) return render(); applyPreset(s, v); toast(`${PRESETS[v].label}: ${PRESETS[v].blurb}`); save(); }, { full: true }),
       h('p', { class: 'hint' }, preset === 'custom' ? 'Custom limits in use (set in Settings).' : PRESETS[preset].blurb)),
     toggle(s.edge.floor !== false, (v) => { s.edge.floor = v; save(); }, 'Keep trading when nothing stands out'),
     s.edge.floor === false ? null : note((s.edge.floorMaxCost ?? 0) > 0

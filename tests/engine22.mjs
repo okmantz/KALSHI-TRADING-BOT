@@ -91,13 +91,16 @@ test('a dropped connection on a READ is asked again; an order is never re-sent',
     assert.equal(w, 1, method);
   }
 });
-test('data feeds: one fresh attempt for a dropped connection, none for an HTTP error', async () => {
+test('data feeds: one fresh attempt for a dropped connection or a server error (v6.7), none for a client error', async () => {
   let n = 0;
   const a = new Sources({ fetchImpl: async () => { if (++n === 1) throw new TypeError('reset'); return json(200, { v: 1 }); } });
   assert.deepEqual(await a.json('x', 'https://x.test/a'), { v: 1 }); assert.equal(n, 2);
   let m = 0;
   const b = new Sources({ fetchImpl: async () => { m++; return json(500, {}); } });
-  await assert.rejects(b.json('x', 'https://x.test/b'), /500/); assert.equal(m, 1);
+  await assert.rejects(b.json('x', 'https://x.test/b'), /500/); assert.equal(m, 2, 'a 5xx: one more try, never a loop');
+  let k = 0;
+  const c = new Sources({ fetchImpl: async () => { k++; return json(400, {}); } });
+  await assert.rejects(c.json('x', 'https://x.test/c'), /400/); assert.equal(k, 1);
 });
 
 // ------------------------------------------------------------------ not paying to stay busy

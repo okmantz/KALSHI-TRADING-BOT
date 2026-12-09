@@ -62,7 +62,7 @@ export function runPath({ style = 'balanced', rules = 'v4.2', realism = 0.5, see
     for (const o of open.filter((x) => x.settleAt <= hour)) { led.settle(o.ticker, o.win ? o.side : (o.side === 'yes' ? 'no' : 'yes'), t + 1); open.splice(open.indexOf(o), 1); }
     const snap0 = led.snapshot(new Map(), t); eq = snap0.equity; minEq = Math.min(minEq, eq);
     if (doubledAt === null && eq >= 2 * start) doubledAt = day + 1;
-    const sys = risk.checkSystem(snap0);
+    const sys = risk.checkSystem(snap0, t);
     if (risk.kill.on) { killed = true; break; }
     if (rules === 'v4.2') { // realised-edge feedback + circuit breaker, exactly as the engine does it
       const since = Object.fromEntries(Object.entries(pause).map(([f, p]) => [f, p.since]));

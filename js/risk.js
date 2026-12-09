@@ -18,19 +18,19 @@ export class RiskManager {
   reset() { this.kill = { on: false, reason: '', ts: 0 }; this.dayHalt = { day: '', on: false, reason: '' }; this.pause = { until: 0, reason: '' }; }
 
   /** system-level checks; call every cycle with a ledger snapshot */
-  checkSystem(snap) {
+  checkSystem(snap, now = Date.now()) {
     const r = this.getSettings().risk;
     if (snap.peak > 0 && (snap.peak - snap.equity) / snap.peak >= r.maxDrawdownPct) {
       this.trip(`max drawdown ${(r.maxDrawdownPct * 100).toFixed(0)}% reached (equity ${snap.equity.toFixed(2)} vs peak ${snap.peak.toFixed(2)})`);
     }
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Date(now).toISOString().slice(0, 10);
     if (this.dayHalt.day !== today) this.dayHalt = { day: today, on: false, reason: '' };
     if (snap.dayStart > 0 && (snap.dayStart - snap.equity) / snap.dayStart >= r.dailyLossPct) {
       this.dayHalt = { day: today, on: true, reason: `daily loss limit ${(r.dailyLossPct * 100).toFixed(0)}% reached` };
     }
     if (this.kill.on) return { ok: false, reason: 'KILL SWITCH: ' + this.kill.reason };
     if (this.dayHalt.on) return { ok: false, reason: this.dayHalt.reason };
-    if (this.pause.until > Date.now()) return { ok: false, reason: this.pause.reason };
+    if (this.pause.until > now) return { ok: false, reason: this.pause.reason };
     return { ok: true };
   }
 
@@ -100,7 +100,7 @@ export class RiskManager {
     // $50 account's Kelly stake rounds down to zero on almost every bet and it never trades. Bounded by the lot caps; the exact-fee check below still applies.
     if (count === 0 && s._lot > 0 && stake >= 0.45 * cost && capRoom >= cost && snap.cash >= cost && stake > 0) { count = 1; maxSpend = cost * 1.03; }
     count = Math.min(count, Math.floor(maxCountBook));
-    // Kalshi rounds each order's fee UP to the next cent, so a 1–5 contract order pays proportionally more than the per-contract
+    // Fee rounding (fees.js) can make a tiny order pay a little more than the per-contract
     // estimate used to rank it. Re-price with the real fee and shrink the order until the edge and the dollar caps still hold.
     if (feeFn && count > 0) {
       const floorEdge = (s.edge?.minEdge ?? 0) * 0.75;

@@ -1,4 +1,4 @@
-// desktop/lib/os.mjs — the operating-system glue: where to keep data, opening the app window, installing, shortcuts.
+// desktop/lib/os.mjs — the operating-system glue: where to keep data, opening the dashboard in the browser, installing, shortcuts.
 import { homedir, platform } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync, cpSync, rmSync, symlinkSync, chmodSync, readFileSync } from 'node:fs';
@@ -64,14 +64,20 @@ export function trySpawn(cmd, args, { spawnImpl = spawn, waitMs = 1200, ...o } =
   });
 }
 
+/** true when the owner asked for the old borderless app window (KQE_APP_WINDOW=1 or `--app-window`) instead of a normal browser tab */
+export const wantsAppWindow = (env = process.env) => /^(1|true|yes|on)$/i.test(String(env.KQE_APP_WINDOW || ''));
+
 /**
  * every way to open a web address on this computer, best first.
- * KQE_APP_BROWSER=none skips the installed Chrome / Edge app window (they are found by their full path, so hiding PATH does not hide them).
+ * v6.7: the dashboard opens like a website — a normal tab with an address bar, the same way the T58 web app opens. Chrome / Edge are still
+ * tried first when installed (by full path), so the browser that holds your saved account does not change; KQE_APP_WINDOW=1 brings back
+ * the borderless "--app" window. KQE_APP_BROWSER=none skips the installed Chrome / Edge (they are found by their full path, so hiding PATH
+ * does not hide them).
  */
 export function openers(url, { chromebook = isChromebookLinux(), fsExists = existsSync, env = process.env } = {}) {
   const list = [];
   const b = chromebook || env.KQE_APP_BROWSER === 'none' ? null : browsers().find((p) => { try { return fsExists(p); } catch { return false; } });
-  if (b) list.push([b, [`--app=${url}`, '--new-window']]); // own window, no address bar
+  if (b) list.push([b, wantsAppWindow(env) ? [`--app=${url}`, '--new-window'] : [url]]); // a normal tab (or, opted in, its own window)
   if (OS === 'win32') { list.push(['cmd', ['/c', 'start', '""', url]]); list.push(['explorer.exe', [url]]); return list; }
   if (OS === 'darwin') { list.push(['open', [url]]); return list; }
   if (chromebook) for (const g of ['/usr/bin/garcon-url-handler', '/opt/google/cros-containers/bin/garcon']) if (fsExists(g)) list.push(g.endsWith('garcon') ? [g, ['--client', '--url', url]] : [g, [url]]);
@@ -81,15 +87,15 @@ export function openers(url, { chromebook = isChromebookLinux(), fsExists = exis
 }
 
 /**
- * Open the dashboard in its own app window (Chrome / Edge "--app" mode, no address bar). Falls back to the default browser, then to
- * every other way this computer has to open a page. Never throws, never crashes the app.
+ * Open the dashboard in the browser like a website (a normal tab in Chrome / Edge when installed; KQE_APP_WINDOW=1 = its own window with
+ * no address bar). Falls back to the default browser, then to every other way this computer has to open a page. Never throws, never crashes the app.
  * The same browser is picked every time on purpose: your account is saved in the browser, so switching browsers would hide it.
  */
 export async function openAppWindow(url, { spawnImpl = spawn, chromebook, fsExists, env } = {}) {
   const tried = [];
   for (const [cmd, args] of openers(url, { chromebook: chromebook ?? isChromebookLinux(fsExists), fsExists, env })) {
     const r = await trySpawn(cmd, args, { spawnImpl });
-    if (r.ok) return { how: /chrome|edge|chromium/i.test(cmd) && args[0]?.startsWith('--app=') ? 'app-window' : 'default-browser', browser: basename(cmd), tried };
+    if (r.ok) return { how: /chrome|edge|chromium/i.test(cmd) && args[0]?.startsWith('--app=') ? 'app-window' : /chrome|edge|chromium/i.test(cmd) && args.length === 1 && args[0] === url ? 'browser-tab' : 'default-browser', browser: basename(cmd), tried };
     tried.push(`${basename(cmd)}: ${r.error}`);
   }
   return { how: 'none', error: tried.join('; ') || 'no way to open a browser', tried };

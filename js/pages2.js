@@ -1,7 +1,7 @@
 // pages2.js — Strategies, Settings and the Coach. Everything is sectioned, searchable and written in plain language.
 import { h, card, kpi, pill, btn, note, empty, segmented, tabbed, table, cls, money, lineChart, icon, toast, toggle, modal, download, toCsv } from './ui.js';
 import { fmtUsd, fmtPct, fmtNum, isNum } from './util.js';
-import { DEFAULTS, PRESETS, applyPreset, detectPreset, runnerConfig, resetTuning } from './config.js';
+import { DEFAULTS, PRESETS, SPRINT_WARNING, applyPreset, detectPreset, runnerConfig, resetTuning } from './config.js';
 import { Engine } from './engine.js';
 import { MemStore } from './store.js';
 import { createDemoWorld, demoSettings } from './demo.js';
@@ -167,7 +167,7 @@ export function settingsPage(A) {
     resetTuning(s); commit(); A.nav('settings'); toast('Settings reset to defaults (Balanced style)', 'good');
   };
   const styleCards = h('div', { class: 'styles' });
-  const paintStyles = () => { const cur = detectPreset(s); styleCards.replaceChildren(...Object.entries(PRESETS).map(([k, p]) => h('button', { type: 'button', class: 'stylecard' + (cur === k ? ' on' : ''), onClick: () => { applyPreset(s, k); commit(); paintStyles(); toast(`${p.label} style applied`, 'good'); } }, h('b', null, p.label), h('small', null, p.blurb)))); };
+  const paintStyles = () => { const cur = detectPreset(s); styleCards.replaceChildren(...Object.entries(PRESETS).map(([k, p]) => h('button', { type: 'button', class: 'stylecard' + (cur === k ? ' on' : ''), onClick: () => { if (k === 'sprint' && !confirm(SPRINT_WARNING)) return; applyPreset(s, k); commit(); paintStyles(); toast(`${p.label} style applied`, 'good'); } }, h('b', null, p.label), h('small', null, p.blurb)))); };
   paintStyles();
   const sections = [
     { id: 'account', title: 'Account & Kalshi', ico: 'key', blurb: 'Your sign-in and your Kalshi connection. Demo and Paper never need a Kalshi key.', rows: [

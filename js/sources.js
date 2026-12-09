@@ -62,37 +62,59 @@ export class Sources {
     this.now = now;
     this.maxTtlMs = maxTtlMs; // demo worlds cap cache lifetime so simulated forecasts never go stale
     this.cache = new Map();
+    this.good = new Map(); // last good answer per URL, for feeds that opted into stale-if-error
     this.health = {};
+    this.stats = { staleServed: 0 };
   }
 
-  async json(name, url, ttlMs = 60_000, { timeoutMs = 12_000, headers, quiet = false } = {}) {
+  /**
+   * GET a JSON document with a cache, in-flight de-duplication and a timeout.
+   * v6.7 connection hardening:
+   *   • a dropped connection is retried once (as before); an HTTP 5xx is now also retried ONCE after a short pause, and a 429 once
+   *     when its Retry-After is 3 s or less (a used-up quota is reported at once). These are all reads, so a retry can never double anything.
+   *   • stale-if-error (opt-in per call with `staleMs`): when a SLOW-MOVING feed (forecast grids, station metadata, injury lists,
+   *     implied-vol history) fails, its last good answer is reused for up to `staleMs`, the health table shows it as "stale", and
+   *     the feed is asked again within a minute. Live prices, scoreboards, odds and observations never use this (staleMs 0).
+   */
+  async json(name, url, ttlMs = 60_000, { timeoutMs = 12_000, headers, quiet = false, staleMs = 0 } = {}) {
     ttlMs = Math.min(ttlMs, this.maxTtlMs);
+    staleMs = Math.min(staleMs, this.maxTtlMs);
     const hit = this.cache.get(url);
     if (hit && this.now() - hit.t < ttlMs) return hit.v;
     if (hit && hit.p) return hit.p; // de-dupe in-flight
     const p = (async () => {
       const t0 = this.now();
-      // one fresh attempt when the connection itself was dropped. A timeout, any HTTP status or a rate limit is an answer and is reported at once.
       const once = async () => {
         const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const to = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
         try {
           const res = await this.fetch(url, { headers: { Accept: 'application/json', ...(headers || {}) }, signal: ctl?.signal });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; e.retryAfter = Number(res.headers?.get?.('retry-after')); throw e; }
           return await res.json();
         } finally { if (to) clearTimeout(to); }
       };
       try {
         const v = await once().catch(async (e) => {
-          if (!(e instanceof TypeError)) throw e;
-          await sleep(300);
-          return once();
+          if (e instanceof TypeError) { await sleep(300); return once(); } // the connection itself dropped
+          const ra = Number.isFinite(e?.retryAfter) && e.retryAfter > 0 ? e.retryAfter : null;
+          // a server error gets one more try; a rate limit only when the server says the wait is short (a used-up quota is reported at once)
+          if (e?.status >= 500 || (e?.status === 429 && ra !== null && ra <= 3)) { await sleep(ra !== null ? Math.min(ra, 3) * 1000 : 600); return once(); }
+          throw e;
         });
         this.cache.set(url, { t: this.now(), v });
+        if (staleMs > 0) { this.good.set(url, { t: this.now(), v }); if (this.good.size > 2000) this.good.delete(this.good.keys().next().value); }
         this.health[name] = { ok: true, ms: this.now() - t0, ts: this.now() };
         return v;
       } catch (e) {
         this.cache.delete(url);
+        const last = staleMs > 0 ? this.good.get(url) : null;
+        if (last && this.now() - last.t <= ttlMs + staleMs) {
+          // reuse the last good answer, and ask again in at most a minute (not at every call)
+          this.cache.set(url, { t: this.now() - ttlMs + Math.min(60_000, ttlMs / 2), v: last.v });
+          this.health[name] = { ok: true, stale: true, ageMs: this.now() - last.t, err: String(e?.message || e), ts: this.now() };
+          this.stats.staleServed++;
+          return last.v;
+        }
         if (!quiet) this.health[name] = { ok: false, err: String(e?.message || e), ts: this.now() };
         throw e;
       }
@@ -110,8 +132,8 @@ export class Sources {
     let lastErr;
     for (let i = 0; i < names.length; i++) {
       try {
-        const j = await this.json(health, buildUrl(names[i]), ttlMs, { quiet: true });
-        this.health[health] = { ok: true, ms: 0, ts: this.now() };
+        const j = await this.json(health, buildUrl(names[i]), ttlMs, { quiet: true, staleMs: ttlMs });
+        if (!this.health[health]?.stale) this.health[health] = { ok: true, ms: 0, ts: this.now() }; // a reused old answer stays marked stale
         if (names[i] !== model && this.modelAlias[model] !== names[i]) this.modelAlias[model] = names[i];
         return j;
       } catch (e) {
@@ -161,10 +183,10 @@ export class Sources {
     return { model, times: h.time || [], members };
   }
   async nwsHourly(lat, lon, tz = 'America/New_York') {
-    const pt = await this.json('nws', `https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, 24 * 3600_000);
+    const pt = await this.json('nws', `https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, 24 * 3600_000, { staleMs: 7 * 86_400_000 });
     const url = pt?.properties?.forecastHourly;
     if (!url) throw new Error('NWS: no forecastHourly');
-    const j = await this.json('nws', url, 20 * 60_000);
+    const j = await this.json('nws', url, 20 * 60_000, { staleMs: 20 * 60_000 });
     return (j.properties?.periods || []).map((p) => { const ts = Date.parse(p.startTime); return { date: p.startTime.slice(0, 10), hour: parseInt(p.startTime.slice(11, 13), 10), ts, lst: Number.isFinite(ts) ? lstDate(ts, tz) : p.startTime.slice(0, 10), tempF: p.temperatureUnit === 'C' ? p.temperature * 1.8 + 32 : p.temperature }; });
   }
   async nwsObservations(station, tz) {
@@ -185,7 +207,7 @@ export class Sources {
   async previousRunsDaily(lat, lon, tz, pastDays = 60, lead = 1) {
     const v = lead === 0 ? 'temperature_2m' : `temperature_2m_previous_day${lead}`;
     const url = `https://previous-runs-api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=${v}&past_days=${pastDays}&forecast_days=1&temperature_unit=fahrenheit&timezone=${encodeURIComponent(tz)}`;
-    const j = await this.json('open-meteo-prev', url, 3600_000, { timeoutMs: 30_000 });
+    const j = await this.json('open-meteo-prev', url, 3600_000, { timeoutMs: 30_000, staleMs: 6 * 3600_000 });
     const t = j.hourly?.time || [], x = j.hourly?.[v] || [];
     const unitC = /C/.test(j.hourly_units?.[v] || '');
     const days = new Map();
@@ -251,7 +273,7 @@ export class Sources {
   /** finished games in a date window (YYYYMMDD) → [{home, away, hs, as, ts, season}] with ESPN team abbreviations as keys */
   async espnSeason(path, startYmd, endYmd, q = '') {
     const url = `https://site.api.espn.com/apis/site/v2/sports/${path}/scoreboard?dates=${startYmd}-${endYmd}&limit=1000${q ? '&' + q : ''}`;
-    const j = await this.json('espn-history', url, 6 * 3600_000, { timeoutMs: 25_000 });
+    const j = await this.json('espn-history', url, 6 * 3600_000, { timeoutMs: 25_000, staleMs: 18 * 3600_000 });
     const out = [];
     for (const ev of j.events || []) {
       const g = parseEspnEvent(ev);
@@ -262,7 +284,7 @@ export class Sources {
   }
   /** injury report → Map(TEAM_ABBR → [{ name, pos, status }]). Shape is tolerant: ESPN has changed this payload before. */
   async espnInjuries(path) {
-    const j = await this.json('espn-injuries', `https://site.api.espn.com/apis/site/v2/sports/${path}/injuries`, 10 * 60_000);
+    const j = await this.json('espn-injuries', `https://site.api.espn.com/apis/site/v2/sports/${path}/injuries`, 10 * 60_000, { staleMs: 20 * 60_000 });
     const out = new Map();
     for (const t of j.injuries || j.teams || []) {
       const abbr = String(t.team?.abbreviation || t.abbreviation || '').toUpperCase();
@@ -382,7 +404,7 @@ export class Sources {
   async impliedVol(coin) {
     if (!['BTC', 'ETH'].includes(coin)) return null;
     const end = this.now(), start = end - 6 * 3600_000;
-    const j = await this.json('deribit', `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=${coin}&start_timestamp=${start}&end_timestamp=${end}&resolution=3600`, 10 * 60_000);
+    const j = await this.json('deribit', `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=${coin}&start_timestamp=${start}&end_timestamp=${end}&resolution=3600`, 10 * 60_000, { staleMs: 20 * 60_000 });
     const rows = j?.result?.data || [];
     const last = rows[rows.length - 1];
     let v = num(last?.[4], NaN);

@@ -583,7 +583,7 @@ export class Engine {
     return out;
   }
 
-  /** exact total fee for `n` contracts of this candidate (Kalshi rounds each order's fee up to the cent) */
+  /** exact total fee for `n` contracts of this candidate (rounded the way Kalshi rounds it: fees.js) */
   feeFnFor(c, S = this.eff()) {
     const role = S.exec.style === 'maker' ? 'maker' : 'taker';
     return (n) => feeDollars({ price: c.price, count: n, role, ...(c.feeMeta || {}) });
@@ -798,7 +798,7 @@ export class Engine {
   async autoTrade() {
     if (!this.s.autoTrade || !this.running) return;
     this._syncEquity();
-    const sys = this.risk.checkSystem(this.ledger.snapshot(this.markets, this.now()));
+    const sys = this.risk.checkSystem(this.ledger.snapshot(this.markets, this.now()), this.now());
     if (!sys.ok) return;
     const X = this.eff().exec, maxN = X.maxPerCycle ?? 3, maxCat = X.maxPerCategoryPerCycle ?? 2;
     const w = this.turbo();
@@ -1103,7 +1103,7 @@ export class Engine {
     this.noteMilestones(snap.equity);
     this.risk.noteTrades(this.ledger.botTrades(), t);
     if (this.s.mode === 'live') this.shadowRisk.noteTrades(this.ledgers.paper.closedTrades(), t);
-    this.risk.checkSystem(snap);
+    this.risk.checkSystem(snap, t);
     if (this.risk.kill.on) {
       if (this.s.autoTrade && this.s.mode === 'live') await this.executor.cancelAllLive().catch(() => {});
       this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill);

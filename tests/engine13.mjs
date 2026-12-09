@@ -54,9 +54,18 @@ test('no browser at all: every opener is tried, the result says what to do, noth
 
 test('KQE_APP_BROWSER=none leaves out the installed Chrome / Edge, so the no-browser test does not depend on the computer', () => {
   const found = { chromebook: false, fsExists: () => true };
-  const isAppWindow = ([, args]) => String(args[0]).startsWith('--app=');
-  assert.ok(openers('http://localhost:8787/', { ...found, env: {} }).some(isAppWindow));
-  assert.ok(!openers('http://localhost:8787/', { ...found, env: { KQE_APP_BROWSER: 'none' } }).some(isAppWindow));
+  const isChrome = ([b]) => /chrome|edge|chromium/i.test(String(b)) && String(b).includes(path.sep === '\\' ? '\\' : '/');
+  assert.ok(openers('http://localhost:8787/', { ...found, env: {} }).some(isChrome));
+  assert.ok(!openers('http://localhost:8787/', { ...found, env: { KQE_APP_BROWSER: 'none' } }).some(isChrome));
+});
+
+test('v6.7: the dashboard opens like a website (a normal tab, no --app) unless KQE_APP_WINDOW=1 asks for its own window', () => {
+  const found = { chromebook: false, fsExists: () => true };
+  const url = 'http://localhost:8787/';
+  const first = openers(url, { ...found, env: {} })[0];
+  assert.deepEqual(first[1], [url], 'a plain tab: just the address');
+  assert.ok(!openers(url, { ...found, env: {} }).some(([, a]) => String(a[0]).startsWith('--app=')));
+  assert.ok(String(openers(url, { ...found, env: { KQE_APP_WINDOW: '1' } })[0][1][0]).startsWith('--app='), 'opt-in app window');
 });
 
 test('falls through to the first opener that works (a launcher that fails is skipped)', async () => {
@@ -69,10 +78,12 @@ test('falls through to the first opener that works (a launcher that fails is ski
   assert.match(r.tried[0], /xdg-open: exit 3/);
 });
 
-test('Chrome / Edge present: the app opens in its own window (--app); a browser that stays open counts as success', async () => {
+test('Chrome / Edge present: the dashboard opens as a normal tab there (same browser = same saved account); a browser that stays open counts as success', async () => {
   const chrome = os.platform() === 'win32' ? 'chrome.exe' : os.platform() === 'darwin' ? 'Google Chrome' : 'google-chrome';
   const r = await openAppWindow('http://localhost:8787/', { spawnImpl: fakeSpawn({ [chrome]: 'running' }), chromebook: false, fsExists: (p) => path.basename(p) === chrome, env: {} });
-  assert.equal(r.how, 'app-window');
+  assert.equal(r.how, 'browser-tab');
+  const w = await openAppWindow('http://localhost:8787/', { spawnImpl: fakeSpawn({ [chrome]: 'running' }), chromebook: false, fsExists: (p) => path.basename(p) === chrome, env: { KQE_APP_WINDOW: '1' } });
+  assert.equal(w.how, 'app-window');
 });
 
 test('Chromebook: ChromeOS\'s Chrome is used (garcon), a Chrome inside the Linux container is skipped, the address is localhost', () => {

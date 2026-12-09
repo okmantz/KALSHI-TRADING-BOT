@@ -38,6 +38,7 @@ const KEEP = 160; // forecast snapshots kept per (city, day, dir)
 export class ForecastTracker {
   constructor(state = null) {
     this.s = state && state.v === 1 ? state : { v: 1, series: {}, err: {}, bias: {}, settled: {} };
+    this.s.skill ||= {}; // v6.7: per model system, per lead bucket: errors (actual − forecast) → learned weight in the pool
   }
   toJSON() { return this.s; }
 
@@ -96,7 +97,10 @@ export class ForecastTracker {
       if (!x) continue;
       const b = leadBucket(x.h);
       for (const key of [`${city}|${b}`, `*|${b}`]) { const e = (this.s.err[key] ||= []); e.push(+(actual - x.mu).toFixed(2)); if (e.length > 200) e.shift(); }
-      for (const [name, mu] of Object.entries(x.m || {})) { const bk = `${city}|${name}`; const e = (this.s.bias[bk] ||= []); e.push(+(actual - mu).toFixed(2)); if (e.length > 120) e.shift(); }
+      for (const [name, mu] of Object.entries(x.m || {})) {
+        const bk = `${city}|${name}`; const e = (this.s.bias[bk] ||= []); e.push(+(actual - mu).toFixed(2)); if (e.length > 120) e.shift();
+        for (const sk of [`${city}|${name}|${b}`, `*|${name}|${b}`]) { const q = (this.s.skill[sk] ||= []); q.push(+(actual - mu).toFixed(2)); if (q.length > 120) q.shift(); }
+      }
     }
     const keys = Object.keys(this.s.settled);
     if (keys.length > 3000) for (const old of keys.slice(0, keys.length - 3000)) delete this.s.settled[old];
@@ -109,6 +113,36 @@ export class ForecastTracker {
     if (e.length < 6) return { bias: 0, n: e.length };
     const m = e.reduce((a, b) => a + b, 0) / e.length;
     return { bias: clamp(m * (e.length / (e.length + 12)), -4, 4), n: e.length };
+  }
+
+  /**
+   * v6.7 — compare the forecast systems against what actually happened and trust the better ones more.
+   * For each system: its error variance at THIS lead time (city first, all cities as fallback; bias already removed by biasOf),
+   * plus the part of its bias that biasOf has not removed yet. Weight = (typical variance / its variance), shrunk toward 1
+   * by n/(n+K) and clamped to [0.5, 2] so no single model can take over the pool. A system with no settled record weighs 1.
+   * Returns { [system]: weight }.
+   */
+  skillWeights(city, systems, h, { K = 20, minN = 8 } = {}) {
+    const b = leadBucket(h);
+    const stat = {};
+    for (const m of systems) {
+      const c = this.s.skill[`${city}|${m}|${b}`], all = this.s.skill[`*|${m}|${b}`];
+      const e = c && c.length >= minN ? c : all && all.length >= minN ? all : null;
+      if (!e) continue;
+      const n = e.length, mean = e.reduce((a, x) => a + x, 0) / n;
+      const v = e.reduce((a, x) => a + (x - mean) ** 2, 0) / Math.max(1, n - 1);
+      stat[m] = { n, mse: Math.max(0.05, v + (mean * (12 / (n + 12))) ** 2) }; // what biasOf leaves of the bias still counts as error
+    }
+    const known = Object.values(stat).map((x) => x.mse);
+    const ref = known.length >= 2 ? Math.exp(known.reduce((a, x) => a + Math.log(x), 0) / known.length) : null; // geometric mean: symmetric, so better ones rise and worse ones fall
+    const out = {};
+    for (const m of systems) {
+      const st = stat[m];
+      if (!st || !ref) { out[m] = 1; continue; }
+      const raw = ref / st.mse, a = st.n / (st.n + K);
+      out[m] = +clamp(a * raw + (1 - a), 0.5, 2).toFixed(3);
+    }
+    return out;
   }
 
   /** learned forecast σ at `h` hours: robust spread of past errors in this lead bucket (city first, then all cities), shrunk to the prior */

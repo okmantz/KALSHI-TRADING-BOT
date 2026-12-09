@@ -1,3 +1,37 @@
+# v6.8.0
+
+**Accuracy fixes and an opt-in high-risk Sprint style. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds.**
+
+Fixed
+- Fees: every order was rounded up to a whole cent. Accounts opened directly with Kalshi are rounded to $0.0001, so small orders were charged too much on paper and some good bets were skipped.
+- Daily-loss stop used the computer's date instead of the engine's clock. In the sizing simulator and other simulated time, one bad day stopped trading for the rest of the run. Earlier simulator figures were affected.
+- Forecast weights counted more of a system's bias as error than remains after correction.
+- A forecast reused from its last good answer was shown as freshly working.
+- Waiting (maker) orders now count against cash and total exposure.
+
+New
+- Sprint style (off by default, asks before switching on): bigger bets while the account is small, $5 learning-bet cap. Same edge and win-chance bar as Balanced.
+- tests/engine25.mjs.
+
+# v6.7.0
+
+**Opens like a website, steadier data connections, and weather forecasts that trust the more accurate models more. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds (the build environment cannot reach them).**
+
+App
+- The desktop app now opens the dashboard in your browser like a website (a normal tab at http://localhost:8787), the way the T58 web app does. Chrome or Edge is still used first when installed, so the browser holding your saved account does not change. The old borderless window: start with `--app-window` or set `KQE_APP_WINDOW=1`.
+
+Connections
+- Data feeds: a server error (5xx) is retried once; a rate limit (429) once when the server says the wait is 3 s or less. A used-up quota and any other HTTP error are reported at once, as before. All are reads, so a retry can never double anything. Kalshi orders and cancels are unchanged (never re-sent).
+- Slow-moving feeds (forecast grids, NWS station lookups and hourly forecasts, past-forecast archive, ESPN history and injuries, Deribit implied-vol history) fall back to their last good answer for a limited time when the source is down. The data-sources table shows them as "stale" with their age, and they are asked again within a minute. Live prices, scoreboards, sportsbook odds and station observations never do this.
+
+Strategy
+- Weather: every forecast system (GFS, ECMWF, ICON, AIFS, NBM, HRRR, GEM, UK Met Office, NWS) is now scored against the settled temperature per city and lead time, and the pooled forecast weights each system by that record (more accurate = more say). With few settled days the weights stay near equal; no system can count for more than 2x or less than 0.5x. The forecast's source list shows the weights. Switch: `weather.skillWeights` (on).
+
+Tests
+- tests/engine24.mjs (new, 12 tests). engine7, engine9, engine13 and engine22 updated for the retry and browser changes. 385 tests pass on Node 20 and Node 22; self-test 31/31.
+
+Not verified: no live Kalshi, Open-Meteo, NWS, ESPN or exchange access from the build environment. No profit is promised or implied.
+
 # v6.6.1
 
 **Fixes the failing Desktop app build, a sign-up form glitch and two order-safety gaps. Nothing here makes the bot profitable, and it was not tested against live Kalshi or live data feeds.**

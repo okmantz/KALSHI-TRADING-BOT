@@ -14,7 +14,7 @@ console.log(`Start $${START} · ${DAYS} days · ${PATHS} paths per cell · indep
 console.log('median end balance, share of paths that lose more than 20%, share that hit the drawdown kill switch, and trades in a typical path\n');
 console.log('style      edge real   ─── Turbo off ───────────   ─── v4.1 Turbo ──────────   ─── v4.2 Turbo (current) ─');
 console.log('                       median  >20% loss  kill  n   median  >20% loss  kill  n   median  >20% loss  kill  n');
-for (const style of ['safe', 'balanced', 'active']) {
+for (const style of ['safe', 'balanced', 'active', 'sprint']) {
   for (const r of [1, 0.5, 0.25, 0]) {
     const cells = ['off', 'v4.1', 'v4.2'].map((rules) => {
       const x = summarize({ style, rules, realism: r, start: START, days: DAYS }, PATHS);

@@ -74,7 +74,7 @@ export class Executor {
     const s = this.getSettings();
     const live = s.mode === 'live';
     const snap = this.snapshot();
-    const sys = this.risk.checkSystem(snap);
+    const sys = this.risk.checkSystem(snap, this.now());
     if (!sys.ok) return this._fail(sys.reason);
     if (live) {
       if (!s.liveArmed) return this._fail('live trading is not armed');
@@ -115,6 +115,10 @@ export class Executor {
     }
     const notional = count * avg + fee;
     if (live && notional > s.risk.maxOrderUsd + 1e-9) return this._fail(`order $${notional.toFixed(2)} exceeds absolute cap $${s.risk.maxOrderUsd}`);
+    if (style === 'maker') { // orders still waiting are not positions yet, so count them against cash and total exposure here
+      const waiting = live ? [...this.liveResting.values()].reduce((a, o) => a + Math.max(0, (o.cand.count || 0) - (o.filled || 0)) * o.cand.price, 0) : this.ledger.resting.reduce((a, o) => a + o.count * o.price, 0);
+      if (waiting > 0 && (waiting + notional > snap.cash + 1e-9 || snap.exposure.total + waiting + notional > s.risk.maxTotalPct * Math.max(0, snap.equity) + 1e-9)) return this._fail('orders already waiting use up the cash or exposure limit');
+    }
     const meta = { tag: activity ? 'activity' : explore ? 'explore' : probation ? 'learning' : manual ? 'manual' : undefined, event: cand.event, category: cand.category, family: cand.family, cluster: cand.cluster, title: cand.title, yesSub: cand.yesSub, closeMs: cand.closeMs, p0: cand.pSide, ev0: cand.evCons, c0: isNum(cand.price) ? cand.price + (cand.fee1 || 0) : undefined, q0: cand.q, sub0: cand.sub, why: buildWhy(cand, { avg, fee, count }) };
 
     if (!live) {
@@ -143,7 +147,7 @@ export class Executor {
         this.ledger.buy({ ticker: cand.ticker, side: cand.side, count: f.count, price: f.cost / f.count, fee: f.fees, meta, ts: this.now() });
         this.log('trade', `LIVE BUY ${cand.side.toUpperCase()} ${f.count}/${count} ${cand.ticker} @ ${((f.cost / f.count) * 100).toFixed(1)}¢ fee $${f.fees.toFixed(2)}${activity ? ' · small activity bet' : explore ? ' · small exploration bet' : probation ? ' · small learning bet (model not yet proven)' : ''}`);
       } else if (!maker) this.log('info', `LIVE order for ${cand.ticker} did not fill (price moved) — nothing was bought`);
-      if (maker && res.remaining > 0 && res.orderId) { this.liveResting.set(res.orderId, { cand, filled: f.count, cost: f.cost, fees: f.fees, meta, ticker: cand.ticker }); this.log('info', `LIVE maker order resting: ${cand.side.toUpperCase()} ${count} ${cand.ticker} @ ${(cand.price * 100).toFixed(0)}¢`); }
+      if (maker && res.remaining > 0 && res.orderId) { this.liveResting.set(res.orderId, { cand: { ...cand, count }, filled: f.count, cost: f.cost, fees: f.fees, meta, ticker: cand.ticker }); this.log('info', `LIVE maker order resting: ${cand.side.toUpperCase()} ${count} ${cand.ticker} @ ${(cand.price * 100).toFixed(0)}¢`); }
       return { ok: true, live: true, order: res.raw, count: f.count, price: f.count > 0 ? f.cost / f.count : null, fee: f.fees, resting: maker && res.remaining > 0 };
     } catch (e) {
       return this._fail(await this._explain(e));
@@ -405,7 +409,7 @@ export class Executor {
     const s = this.getSettings();
     const live = s.mode === 'live';
     const snap = this.snapshot();
-    const sys = this.risk.checkSystem(snap);
+    const sys = this.risk.checkSystem(snap, this.now());
     if (!sys.ok) return this._fail(sys.reason);
     const basket = `bk-${arb.event}-${this.now().toString(36)}`;
     const meta = (l) => ({ event: arb.event, category: 'Arbitrage', family: 'arb', title: `${arb.kind} ${l.ticker}`, p0: null, ev0: arb.profit / arb.n, basket, closeMs: l.closeMs, why: buildWhy({ family: 'arb', side: l.side, price: l.price, note: `Basket of ${arb.legs.length} related markets (${arb.kind}); together they pay at least ${arb.n} contracts' worth for less than they cost — expected profit $${arb.profit.toFixed(2)} after fees.`, evPoint: arb.profit / arb.n, evCons: arb.profit / arb.n }) });

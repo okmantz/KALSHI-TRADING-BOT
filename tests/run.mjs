@@ -55,14 +55,14 @@ test('cluster-robust t-stat is more conservative than naive for clustered data',
 });
 
 // ------------------------------------------------------------------ fees
-test('fee schedule matches published examples', () => {
+test('fee schedule: formula, with fee + cost rounded up to a centicent (direct members)', () => {
   near(feeDollars({ price: 0.5, count: 100 }), 1.75, 1e-9);
   near(feeDollars({ price: 0.1, count: 100 }), 0.63, 1e-9);
-  near(feeDollars({ price: 0.25, count: 100 }), 1.32, 1e-9); // 1.3125 rounds up
-  near(feeDollars({ price: 0.5, count: 1 }), 0.02, 1e-9); // 0.0175 rounds up
-  near(feeDollars({ price: 0.5, count: 100, role: 'maker', feeType: 'quadratic_with_maker_fees' }), 0.44, 1e-9);
+  near(feeDollars({ price: 0.25, count: 100 }), 1.3125, 1e-9); // the schedule's table prints whole cents (1.32)
+  near(feeDollars({ price: 0.5, count: 1 }), 0.0175, 1e-9);
+  near(feeDollars({ price: 0.5, count: 100, role: 'maker', feeType: 'quadratic_with_maker_fees' }), 0.4375, 1e-9);
   near(feeDollars({ price: 0.5, count: 100, role: 'maker' }), 0, 1e-9);
-  near(feeDollars({ price: 0.5, count: 100, multiplier: 0.5 }), 0.88, 1e-9);
+  near(feeDollars({ price: 0.5, count: 100, multiplier: 0.5 }), 0.875, 1e-9);
 });
 
 // ------------------------------------------------------------------ signing
@@ -396,7 +396,7 @@ test('presets: apply, detect, defaults are "balanced", safe is stricter than act
   assert.ok(sf.edge.minWinProb > DEFAULTS.edge.minWinProb && DEFAULTS.edge.minWinProb > a.edge.minWinProb);
   assert.ok(sf.risk.maxTradePct < a.risk.maxTradePct);
   const c = settings(); c.edge.minEdge = 0.0123; assert.equal(detectPreset(c), 'custom');
-  assert.deepEqual(Object.keys(PRESETS).sort(), ['active', 'balanced', 'safe']);
+  assert.deepEqual(Object.keys(PRESETS).sort(), ['active', 'balanced', 'safe', 'sprint']);
 });
 test('learning: an over-confident model is down-weighted, an informative one is trusted', () => {
   const rng = U.mulberry32(11), good = [], bad = [];

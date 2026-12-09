@@ -259,12 +259,12 @@ export async function runSelfTest({ onProgress = () => {}, seed = 'kqe-selftest'
     await r.init(); await r.step();
     const c = r.eng.cands.find((x) => x.status === 'ready') || r.eng.cands[0];
     if (!c) throw new Error('no candidate to test with');
-    const sys = r.eng.risk.checkSystem({ peak: 1000, equity: 900, dayStart: 1000, exposure: { total: 0 } });
+    const sys = r.eng.risk.checkSystem({ peak: 1000, equity: 900, dayStart: 1000, exposure: { total: 0 } }, r.eng.now());
     if (!r.eng.risk.dayHalt.on || sys.ok) throw new Error('10% daily loss did not halt');
     let res = await r.eng.executor.submit({ ...c, count: 3 }, { manual: true });
     if (res.ok) throw new Error('order accepted during day halt');
     r.eng.risk.reset();
-    r.eng.risk.checkSystem({ peak: 1000, equity: 800, dayStart: 800, exposure: { total: 0 } });
+    r.eng.risk.checkSystem({ peak: 1000, equity: 800, dayStart: 800, exposure: { total: 0 } }, r.eng.now());
     if (!r.eng.risk.kill.on) throw new Error('20% drawdown did not trip kill switch');
     res = await r.eng.executor.submit({ ...c, count: 3 }, { manual: true });
     if (res.ok || !/KILL/.test(res.reason)) throw new Error('order accepted with kill switch on');

@@ -154,6 +154,7 @@ export const DEFAULTS = {
     allowUnverifiedStations: false,
     autoCalibrate: true, // refit each city's forecast bias/error from Kalshi's own settled results (every 12h, shrunk toward zero)
     sigmaMult: 1, // >1 = assume forecasts are less accurate (more cautious), <1 = more confident
+    skillWeights: true, // v6.7: weight each forecast system by its learned accuracy at this lead time (settled days; shrunk toward equal weights)
   },
   crypto: { tailDof: 5, volMult: 1.0, useImplied: true, settleAvgSec: 60 }, // useImplied: blend in Deribit's implied-vol index (BTC/ETH); settleAvgSec: Kalshi settles on a ~60 s average of the index, which shrinks the last minute's variance
   finance: { tailDof: 5, volMult: 1.0, overnightVarShare: 0.3 }, // stock indices / oil / gold: implied-vol index (VIX…) blended with recent realised vol
@@ -169,23 +170,32 @@ export const PRESETS = {
   safe: {
     label: 'Safe', blurb: 'Capital protection first. Few, high-confidence bets; small sizes; stands down early.',
     edge: { minEdge: 0.05, minWinProb: 0.75, minPrice: 0.10 },
-    risk: { kellyFraction: 0.15, maxTradePct: 0.015, maxOpenPositions: 20, maxClusterPct: 0.03, maxTotalPct: 0.35, maxCategoryPct: 0.15, dailyLossPct: 0.03, maxDrawdownPct: 0.10, maxDailyDeployPct: 0.35, ddThrottle: 0.8, streakPause: 4, streakPauseMin: 120 },
+    risk: { kellyFraction: 0.15, maxTradePct: 0.015, maxOpenPositions: 20, maxClusterPct: 0.03, maxTotalPct: 0.35, maxCategoryPct: 0.15, dailyLossPct: 0.03, maxDrawdownPct: 0.10, maxDailyDeployPct: 0.35, ddThrottle: 0.8, streakPause: 4, streakPauseMin: 120, probationMaxUsd: 2, probationMaxOpen: 4 },
     scan: { maxSpread: 0.06 }, exec: { maxPerCycle: 2 }, niche: { probationMult: 0.25, minEvents: 20 },
   },
   balanced: {
     label: 'Balanced', blurb: 'Good mix of win rate and volume. Recommended starting point.',
     edge: { minEdge: 0.04, minWinProb: 0.60, minPrice: 0.04 },
-    risk: { kellyFraction: 0.25, maxTradePct: 0.02, maxOpenPositions: 40, maxClusterPct: 0.05, maxTotalPct: 0.50, maxCategoryPct: 0.20, dailyLossPct: 0.05, maxDrawdownPct: 0.15, maxDailyDeployPct: 0.6, ddThrottle: 0.6, streakPause: 6, streakPauseMin: 60 },
+    risk: { kellyFraction: 0.25, maxTradePct: 0.02, maxOpenPositions: 40, maxClusterPct: 0.05, maxTotalPct: 0.50, maxCategoryPct: 0.20, dailyLossPct: 0.05, maxDrawdownPct: 0.15, maxDailyDeployPct: 0.6, ddThrottle: 0.6, streakPause: 6, streakPauseMin: 60, probationMaxUsd: 2, probationMaxOpen: 4 },
     scan: { maxSpread: 0.10 }, exec: { maxPerCycle: 3 }, niche: { probationMult: 0.4, minEvents: 15 },
   },
   active: {
     label: 'Active', blurb: 'More bets, including lower-probability ones. Bigger swings, wider limits.',
     edge: { minEdge: 0.03, minWinProb: 0.45, minPrice: 0.04 },
-    risk: { kellyFraction: 0.33, maxTradePct: 0.03, maxOpenPositions: 60, maxClusterPct: 0.08, maxTotalPct: 0.70, maxCategoryPct: 0.30, dailyLossPct: 0.08, maxDrawdownPct: 0.22, maxDailyDeployPct: 1.2, ddThrottle: 0.45, streakPause: 8, streakPauseMin: 45 },
+    risk: { kellyFraction: 0.33, maxTradePct: 0.03, maxOpenPositions: 60, maxClusterPct: 0.08, maxTotalPct: 0.70, maxCategoryPct: 0.30, dailyLossPct: 0.08, maxDrawdownPct: 0.22, maxDailyDeployPct: 1.2, ddThrottle: 0.45, streakPause: 8, streakPauseMin: 45, probationMaxUsd: 2, probationMaxOpen: 4 },
     scan: { maxSpread: 0.12 }, exec: { maxPerCycle: 5 }, niche: { probationMult: 0.6, minEvents: 12 },
+  },
+  // v6.8. The same edge and win-chance bar as Balanced; only the SIZE changes. It pays off only if the edge is real.
+  sprint: {
+    label: 'Sprint', blurb: 'High risk. Much bigger bets while the account is small. Grows faster only if the edge is real, and can lose most of the money in days.',
+    edge: { minEdge: 0.04, minWinProb: 0.60, minPrice: 0.10 },
+    risk: { kellyFraction: 0.6, maxTradePct: 0.05, maxOpenPositions: 30, maxClusterPct: 0.10, maxTotalPct: 0.80, maxCategoryPct: 0.50, dailyLossPct: 0.15, maxDrawdownPct: 0.35, maxDailyDeployPct: 2, ddThrottle: 0.3, streakPause: 6, streakPauseMin: 60, probationMaxUsd: 5, probationMaxOpen: 5 },
+    scan: { maxSpread: 0.08 }, exec: { maxPerCycle: 5 }, niche: { probationMult: 0.75, minEvents: 15 },
   },
 };
 const PRESET_SECTIONS = ['edge', 'risk', 'scan', 'exec', 'niche'];
+/** shown before Sprint is switched on from any screen */
+export const SPRINT_WARNING = 'Sprint bets much more per trade. In simulation, when the bot\'s edge is not real, roughly 1 in 4 $25 accounts loses more than half within 15 days. Only use money you can afford to lose. Switch to Sprint?';
 export function applyPreset(s, name) {
   const p = PRESETS[name];
   if (!p) return s;
@@ -248,6 +258,7 @@ export const GROWTH = {
   safe: { lotPct: 0.06, catCap: 0.35, totalCap: 0.45, deploy: 1.0, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
   balanced: { lotPct: 0.08, catCap: 0.45, totalCap: 0.60, deploy: 1.5, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
   active: { lotPct: 0.10, catCap: 0.55, totalCap: 0.75, deploy: 2.0, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
+  sprint: { lotPct: 0.20, evidenceFloor: 0.75, catCap: 0.80, totalCap: 0.90, deploy: 4, risk: {}, low: { minOrderUsd: 0.25 }, edge: {}, exec: {} },
 };
 const EVIDENCE_FLOOR = 0.4; // share of the lot a family with no track record gets
 
@@ -272,7 +283,8 @@ export function effectiveSettings(s, equity, evidence = 1) {
   const style = PRESETS[s.style] ? s.style : 'balanced';
   const G = GROWTH[style];
   const ev = Math.min(1, Math.max(0, Number.isFinite(evidence) ? evidence : 1));
-  const lot = G.lotPct * w * (EVIDENCE_FLOOR + (1 - EVIDENCE_FLOOR) * ev); // share of equity per position
+  const floor = G.evidenceFloor ?? EVIDENCE_FLOOR;
+  const lot = G.lotPct * w * (floor + (1 - floor) * ev); // share of equity per position
   const up = (base, target) => (Number.isFinite(base) ? Math.max(base, target) : base);
   const out = { ...s, risk: { ...s.risk }, edge: { ...s.edge }, exec: { ...s.exec }, scan: { ...s.scan }, _turbo: w, _lot: lot };
   const r = out.risk;

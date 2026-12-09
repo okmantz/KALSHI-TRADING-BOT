@@ -99,7 +99,7 @@ test('ensemble: a server error or an outage is NOT a wrong name — it throws at
   const fetchImpl = async (url) => { seen.push(new URL(url).searchParams.get('models')); return json(503, {}); };
   const src = new Sources({ fetchImpl });
   await assert.rejects(src.ensemble(40.7, -74, 'America/New_York', 'icon_seamless_eps'), /503/);
-  assert.equal(seen.length, 1);
+  assert.equal(new Set(seen).size, 1, 'no alias tried'); assert.ok(seen.length <= 2, 'one retry of the same name at most (v6.7)');
   assert.equal(src.health['open-meteo-ensemble'].ok, false);
   const seen2 = [];
   await assert.rejects(new Sources({ fetchImpl: async (u) => { seen2.push(u); throw new TypeError('fetch failed'); } }).ensemble(1, 2, 'UTC', 'gfs025'), /fetch failed/);

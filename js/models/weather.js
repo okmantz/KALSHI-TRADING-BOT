@@ -131,7 +131,7 @@ export async function gatherForecast(city, date, dir, ctx) {
     const raw = vals.reduce((a, b) => a + b, 0) / vals.length;
     sysMeans[model] = raw;
     const bias = fcT ? fcT.biasOf(city.key, model).bias : 0;
-    vals.forEach((x) => pts.push({ x: x + bias, w: 1 / vals.length }));
+    vals.forEach((x) => pts.push({ x: x + bias, w: 1 / vals.length, sys: model }));
     sources.push(`${model}(${vals.length})`);
   }
   // High-resolution deterministic systems (NBM, HRRR): one voter each, weight 1 like NWS, with their own per-city bias learned on settlement.
@@ -154,7 +154,7 @@ export async function gatherForecast(city, date, dir, ctx) {
       const raw = xs.reduce((a, b) => ext(a, b));
       sysMeans[label] = raw;
       const bias = fcT ? fcT.biasOf(city.key, label).bias : 0;
-      pts.push({ x: raw + bias, w: 1 }); sources.push(label);
+      pts.push({ x: raw + bias, w: 1, sys: label }); sources.push(label);
     }
   }
   let nwsNow = null;
@@ -166,7 +166,7 @@ export async function gatherForecast(city, date, dir, ctx) {
       const raw = xs.reduce((a, b) => ext(a, b));
       sysMeans.NWS = raw;
       const bias = fcT ? fcT.biasOf(city.key, 'NWS').bias : 0;
-      pts.push({ x: raw + bias, w: 1 }); sources.push('NWS');
+      pts.push({ x: raw + bias, w: 1, sys: 'NWS' }); sources.push('NWS');
     }
     if (lead === 0) { const cur = hourly.find((h) => h.ts !== undefined && Math.abs(h.ts - now) < 3600_000); nwsNow = cur ? cur.tempF : null; }
   } catch { /* NWS optional */ }
@@ -189,13 +189,16 @@ export async function gatherForecast(city, date, dir, ctx) {
     nowShift = nowcastShift(obsLatest.tempF, nwsNow, h);
     if (nowShift) for (const p of pts) p.x += nowShift;
   }
+  // v6.7: systems that have been more accurate at this lead time (in this city, else everywhere) count for more — learned on settled days
+  const skill = fcT?.skillWeights && ctx.settings.weather.skillWeights !== false ? fcT.skillWeights(city.key, Object.keys(sysMeans), h) : null;
+  if (skill) for (const p of pts) if (p.sys && isNum(skill[p.sys])) p.w *= skill[p.sys];
   const W = sum(pts.map((p) => p.w));
   const mu = sum(pts.map((p) => p.x * p.w)) / W;
   const spread = std(pts.map((p) => p.x));
   const disagree = disagreement(sysMeans);
   fcT?.record(city.key, date, dir, { ts: now, mu, spread, models: sysMeans, h, station: city.station, tz: city.tz });
   const rev = fcT ? fcT.revisions(city.key, date, dir, now) : { d1: 0, d6: 0, d24: 0, vol: 0, n: 0 };
-  return { pts, W, mu, spread, lead, hr: parseInt(nowLocal.slice(11, 13), 10), obsInt, sources, h, disagree, rev, nowShift, sysMeans, lst: date };
+  return { pts, W, mu, spread, lead, hr: parseInt(nowLocal.slice(11, 13), 10), obsInt, sources, h, disagree, rev, nowShift, sysMeans, skill, lst: date };
 }
 
 export function intCdf(fc, sigma, bias, dir) {
@@ -262,6 +265,6 @@ export async function predictWeather(m, cls, ctx) {
   return {
     family: 'weather', p, se, tradeable,
     note: tradeable ? '' : sc === 'mismatch' ? `This market's rules name a different station than the one we model for ${city.name} — research only` : `Station for ${city.name} not confirmed by this market's rules — research only`,
-    features: { city: city.key, date, dir, lead: fc.lead, hrsToExtreme: +fc.h.toFixed(1), ensMean: +fc.mu.toFixed(2), ensSd: +(fc.spread || 0).toFixed(2), modelGap: +(fc.disagree || 0).toFixed(2), rev6h: +(fc.rev?.d6 || 0).toFixed(2), revPenalty: +(revPenalty || 0).toFixed(3), nowcast: +(fc.nowShift || 0).toFixed(2), sigma: +sigma.toFixed(2), sigmaLearned: !!learned, bias, calibrated, obs: fc.obsInt, src: fc.sources.join('+'), station: city.station, stationCheck: sc, lat: city.lat, lon: city.lon },
+    features: { city: city.key, date, dir, lead: fc.lead, hrsToExtreme: +fc.h.toFixed(1), ensMean: +fc.mu.toFixed(2), ensSd: +(fc.spread || 0).toFixed(2), modelGap: +(fc.disagree || 0).toFixed(2), rev6h: +(fc.rev?.d6 || 0).toFixed(2), revPenalty: +(revPenalty || 0).toFixed(3), nowcast: +(fc.nowShift || 0).toFixed(2), sigma: +sigma.toFixed(2), sigmaLearned: !!learned, skillW: fc.skill && Object.values(fc.skill).some((w) => w !== 1) ? fc.skill : null, bias, calibrated, obs: fc.obsInt, src: fc.sources.join('+'), station: city.station, stationCheck: sc, lat: city.lat, lon: city.lon },
   };
 }

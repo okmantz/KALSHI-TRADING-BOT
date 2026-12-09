@@ -124,7 +124,7 @@ export function openWizard(A, { startStep = 0, onDone } = {}) {
     // 4 ─ style & mode
     () => h('div', { class: 'stack' },
       h('h2', null, 'Choose how the bot should trade'),
-      h('div', { class: 'styles' }, Object.keys(PRESETS).map((k) => h('button', { type: 'button', class: 'stylecard' + (st.style === k ? ' on' : ''), onClick: () => { st.style = k; paint(); } }, h('b', null, STYLE_COPY[k]?.[0] || k), h('small', null, STYLE_COPY[k]?.[1] || PRESETS[k].blurb || '')))),
+      h('div', { class: 'styles' }, Object.keys(PRESETS).filter((k) => k !== 'sprint' || st.style === 'sprint').map((k) => h('button', { type: 'button', class: 'stylecard' + (st.style === k ? ' on' : ''), onClick: () => { st.style = k; paint(); } }, h('b', null, STYLE_COPY[k]?.[0] || k), h('small', null, STYLE_COPY[k]?.[1] || PRESETS[k].blurb || '')))),
       h('h3', null, 'Start in…'),
       h('div', { class: 'grid g2' },
         optionCard('markets', 'Paper trading', 'Real prices, simulated fills. The bot builds the track record it needs before it may use real money.', st.mode === 'paper', () => { st.mode = 'paper'; paint(); }, 'Recommended'),

@@ -1,7 +1,7 @@
 // desktop/server.mjs — Kalshi Quant as a desktop app (Windows · macOS · Linux · Chromebook Linux).
 //
 // One small program on your computer that:
-//   • serves the dashboard (the same files as the website) and opens it in its own app window
+//   • serves the dashboard (the same files as the website) and opens it in the browser like a website (KQE_APP_WINDOW=1 / --app-window = own window)
 //   • relays Kalshi requests (/kalshi/…) so live trading works with just your API key: the request is signed in the app, this program
 //     only forwards it to Kalshi (the browser never blocks it, nothing to deploy). Same code as worker/cors-proxy.js.
 //   • keeps an encrypted copy of your account (/sync/…) so your phone signs in with the same email + password. Same code as
@@ -318,7 +318,7 @@ export async function main() {
   const portArg = argVal('--port') || process.env.KQE_PORT;
   // Chromebook: use a port ChromeOS forwards to Chrome's localhost (8787 is not one of them)
   let port = Number(portArg || (CHROMEBOOK && !CHROMEBOOK_PORTS.includes(Number(cfg.port)) ? CHROMEBOOK_PORTS[0] : cfg.port) || 8787);
-  const open = async (url) => { if (arg('--no-open')) return; const o = await openAppWindow(url); line(o.how === 'none' ? `  Could not open a browser by itself (${o.error}). Open ${url} in Chrome, Edge, Firefox or Safari.` : `  Opened ${url} (${o.how}${o.browser ? ', ' + o.browser : ''}).`); };
+  const open = async (url) => { if (arg('--no-open')) return; const o = await openAppWindow(url, { env: arg('--app-window') ? { ...process.env, KQE_APP_WINDOW: '1' } : process.env }); line(o.how === 'none' ? `  Could not open a browser by itself (${o.error}). Open ${url} in Chrome, Edge, Firefox or Safari.` : `  Opened ${url} (${o.how}${o.browser ? ', ' + o.browser : ''}).`); };
 
   // already running? open it (one copy at a time). If the running copy is OLDER than this one, replace it.
   const running = await probe(port);

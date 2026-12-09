@@ -26,7 +26,8 @@ START IT
 
   The first start installs the app (Windows: your user's Programs folder; Mac: ~/Applications; Linux: ~/.local/share)
   and adds a "Kalshi Quant" shortcut to your Desktop / Start menu / app menu. After that, delete the zip and use the shortcut.
-  The app opens in its own window. Keep the program running while you use it (on the computer or the phone).
+  The app opens in your browser like a website (http://localhost:8787). Keep the program running while you use it
+  (on the computer or the phone). Want the old borderless window instead? Start it with --app-window (or set KQE_APP_WINDOW=1).
 
 FIRST STEPS IN THE APP
   1. Create your account (email + password). Everything is encrypted on your computer.

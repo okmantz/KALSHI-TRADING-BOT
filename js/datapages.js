@@ -38,8 +38,9 @@ export function sourcesPage(A) {
     const e = A.engine, st = e.getState(), health = st.health || {}, s = e.s;
     const live = FEEDS.map((f) => ({ ...f, h: health[f.key] }));
     const okN = live.filter((f) => f.h?.ok).length, badN = live.filter((f) => f.h && !f.h.ok && !f.h.na).length;
-    const dot = (x) => (x?.ok ? 'ok' : x && !x.na ? 'bad' : 'na');
+    const dot = (x) => (x?.ok && x.stale ? 'na' : x?.ok ? 'ok' : x && !x.na ? 'bad' : 'na');
     const stat = (f) => {
+      if (f.h?.ok && f.h.stale) return `Source down: using its last good answer from ${ago(Date.now() - (f.h.ageMs || 0))} (${String(f.h.err || '').slice(0, 60)})`;
       if (f.h?.ok) return `Working · last answer ${ago(f.h.ts)}${isNum(f.h.ms) ? ` · ${f.h.ms} ms` : ''}`;
       if (f.h?.na) return `Not available here: ${String(f.h.err).slice(0, 120)}`;
       if (f.h) return `Failing: ${String(f.h.err).slice(0, 120)}`;
@@ -63,7 +64,7 @@ export function sourcesPage(A) {
       card('Sharper sports lines (optional)', h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'With a free The Odds API key the bot averages many sportsbooks (bookmaker margin removed) as the pre-game probability. Without it, sports use ESPN scores and the market price only.'), odds)),
       card('Right now: the best-supported predictions', top.length ? h('div', { class: 'stack' }, top.map((c) => h('details', { class: 'help predsrc' }, h('summary', null, h('b', null, c.title || c.ticker), h('span', { class: 'sp' }), pill(c.family), pill(`${(c.pSide * 100).toFixed(0)}% ${c.side.toUpperCase()}`, c.status === 'ready' ? 'pos' : '')), h('div', { class: 'inner' }, sourceList(c, health))))) : h('p', { class: 'muted' }, e.running ? 'Scanning… predictions appear here.' : 'Press Start to price markets.')),
       card('How each number is made', h('div', { class: 'stack' }, [
-        ['Weather', 'Roughly 100 forecast-model runs (GFS, ECMWF, ICON) for the exact day. The share landing in each bracket is the probability, shifted by that city\'s measured forecast bias (learned by comparing past forecasts with what Kalshi actually settled), and locked in by temperatures the station has already recorded today. Markets whose rules name a different weather station are skipped.'],
+        ['Weather', 'Roughly 100 forecast-model runs (GFS, ECMWF, ICON, AIFS) plus NBM, HRRR, GEM, UK Met Office and NWS for the exact day, each weighted by how close it has come to the settled temperature at this lead time. The share landing in each bracket is the probability, shifted by that city\'s measured forecast bias (learned by comparing past forecasts with what Kalshi actually settled), and locked in by temperatures the station has already recorded today. Markets whose rules name a different weather station are skipped.'],
         ['Rain', 'The share of those model runs whose rainfall total reaches the market\'s threshold, widened because raw rain forecasts are over-confident.'],
         ['Crypto', 'Spot price from Coinbase (Kraken as backup) plus realised volatility from recent candles, blended with the options market\'s expected volatility (Deribit DVOL), with fat-tailed returns.'],
         ['Sports', 'Live score, period and clock from ESPN converted to a win probability; pre-game, the average of sportsbook prices with the margin removed when an Odds API key is set.'],

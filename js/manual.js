@@ -60,7 +60,7 @@ export const MANUAL = [
     { t: 'ol', items: [
       'Download: Settings → **Desktop app** → **Download the desktop app** (or your repo\'s Releases page → "Desktop app"). Pick the zip for your computer: **Windows**, **macOS Apple silicon** (M1–M4), **macOS Intel**, **Linux x64** (also Chromebooks) or **Linux ARM64**. GitHub builds them automatically on every push (workflow "Desktop app").',
       'Unzip and start **Kalshi Quant**. Windows: "Windows protected your PC" → More info → Run anyway; if the firewall asks, tick **Private networks** → Allow. Mac, first time only: right-click the app → Open → Open. Linux: double-click **KalshiQuant** (or run `bash kalshi-quant/start-kalshi-quant.sh` in a terminal). Chromebook: in the Linux Terminal run `bash kalshi-quant/start-kalshi-quant.sh` — it opens at http://localhost:8080 and adds Kalshi Quant to the launcher. If it ever cannot start, a page with the fix opens and a log is written to ~/.config/kalshi-quant/kalshi-quant.log.',
-      'The first start installs it (with a Desktop / Start-menu / app-menu shortcut) and opens it in its own window. Create your account and connect Kalshi as usual.',
+      'The first start installs it (with a Desktop / Start-menu / app-menu shortcut) and opens it in your browser like a website (http://localhost:8787). Create your account and connect Kalshi as usual.',
       'Phone: Settings → **Desktop app & phone** → scan the **Same Wi-Fi** QR code. The phone warns the connection is "not private" once — it is your own computer, which uses its own certificate. Android: Advanced → Proceed. iPhone: Show Details → visit this website.',
       'Sign in on the phone with the **same email and password**. Your account and Kalshi key come over from the computer by themselves (still encrypted). Add it to the home screen.',
     ] },
@@ -86,6 +86,7 @@ export const MANUAL = [
       row('Size for a not-yet-proven strategy', (p) => pc(p.niche.probationMult) + ' of normal'),
     ] },
     { t: 'p', x: '**Which one?** Safe if protecting your balance matters most and you accept fewer trades. Balanced for most people. Active only if you are comfortable with large swings — it takes lower-probability bets and bigger positions.' },
+    { t: 'p', x: '**Sprint (high risk, off by default).** The same minimum edge and win chance as Balanced, with much bigger bets while the account is small: up to about 20% of the balance on one position, a learning-bet cap of $5, a daily stop near 40% to 50% and a kill switch between about 55% and 70% below the peak. Above the Turbo threshold it drops back to far smaller limits. It reaches a target faster only if the edge is real. If it is not, expect to lose most of the account. Choose it only with money you can afford to lose.' },
   ] },
   { id: 'turbo', title: 'Small-account Turbo ($100 or less)', blocks: [
     { t: 'p', x: 'On a $50 account the normal limits round down to less than one contract per bet, so a careful bot cannot trade at all. **Turbo** is on by default while your balance is **$100 or less**, and it does only what a small account needs: it gives every bet a small **lot floor** (a few percent of your balance, enough for one or two whole contracts) and allows tiny orders. It does **not** lower the edge the bot demands, raise the Kelly fraction, place more bets per scan or sell positions early.' },
@@ -94,7 +95,7 @@ export const MANUAL = [
       'Loss limits are tied to the lot (never looser than about 2.5 lots a day and 3.5 lots of drawdown), so one ordinary losing bet cannot halt the day, but a real slide still stops the bot.',
       'It fades out smoothly between $100 and $125 so there is no cliff: above that you are back to your normal Safe / Balanced / Active limits.',
       'It never makes any limit **stricter** than the one you set, and each style stays more cautious than the next.',
-      'Orders are sized with Kalshi\'s exact cent-rounded fee, so tiny orders are skipped when the fee would eat the edge.',
+      'Orders are sized with Kalshi\'s fee rounded to a hundredth of a cent, as for accounts opened directly with Kalshi.',
       'Settings → Small-account Turbo: **Auto** (default), **Always** (keep it at any balance) or **Off** (use your normal limits). You can change the $100 threshold.',
     ] },
     { t: 'tip', x: 'Version 4.1\'s Turbo also lowered the edge bar and made bets several times bigger. In the simulator (sizing-sim, independent bets) that did well when the model\'s edge was real and lost a quarter to a half of a small account when it was not. The current rules give up most of that upside to keep losses small in the bad case. The simulation is not a profit forecast; only your own paper results are evidence.' },
