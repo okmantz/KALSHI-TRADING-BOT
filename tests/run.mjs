@@ -197,8 +197,8 @@ test('edge: picks correct side, subtracts fees, requires lower-bound edge', () =
   near(kellyStake({ lcb: 0.6, cost: 0.5, bankroll: 1000, fraction: 0.25 }), 0.2 * 0.25 * 1000, 1e-9);
   assert.equal(kellyStake({ lcb: 0.4, cost: 0.5, bankroll: 1000, fraction: 0.25 }), 0);
 });
-test('risk: caps, daily loss halt, drawdown kill switch persists', () => {
-  const s = settings(); const rm = new RiskManager(() => s);
+test('risk: caps, daily loss halt, drawdown kill switch persists (hard-stop mode)', () => {
+  const s = settings(); s.risk.hardStops = true; const rm = new RiskManager(() => s);
   const snap = { equity: 1000, cash: 1000, peak: 1000, dayStart: 1000, openCount: 0, exposure: { total: 0, byEvent: {}, byCategory: {}, byTicker: {} } };
   const cand = { ticker: 'T', event: 'E', category: 'Weather', price: 0.3, fee1: 0.02, lcb: 0.7 };
   const z = rm.size(cand, snap); assert.ok(z.count > 0); assert.ok(z.stake <= 0.02 * 1000 + 0.5, 'per-trade cap');

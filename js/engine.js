@@ -183,7 +183,16 @@ export class Engine {
     this.executor.ledger = this.ledger; this.shadow.ledger = this.ledgers.paper;
     try { const j = (await st.all('orders')).filter((x) => x && x.ts).sort((a, b) => a.ts - b.ts).slice(-1500); this.executor.journal = j; } catch { /* no journal yet */ }
     const kill = await st.get('kv', 'kill');
-    if (kill?.on) this.risk.kill = kill;
+    if (kill?.on) {
+      // A stop the ENGINE tripped by itself (the old drawdown kill switch, or the last-resort stop) must not leave the bot switched off for good:
+      // with the capital governor on, it is cleared at start-up, and auto-trade — which that stop turned off — is switched back on. A kill switch the owner pulled stays.
+      const byEngine = kill.auto === true || /^max drawdown/i.test(String(kill.reason || ''));
+      if (byEngine && this.s.risk?.hardStops !== true) {
+        await st.del('kv', 'kill'); await st.del('kv', 'autoOffByRisk');
+        this.s.autoTrade = true;
+        this.logMsg('info', `cleared an automatic safety stop (${kill.reason}) — the capital governor now sizes bets down in a drawdown instead of switching trading off; auto-trade is back on`);
+      } else this.risk.kill = kill;
+    }
     this.famPause = (await st.get('kv', 'famPause')) || {};
     this._ms = (await st.get('kv', 'milestones')) || {};
     try {
@@ -927,7 +936,9 @@ export class Engine {
       if (mine.filter((p) => p.event === m.event).length >= (O.maxPerEvent ?? 2)) continue;
       const open = mine.reduce((a, p) => a + p.cost, 0);
       const cost1 = d.price + d.fee1;
-      const kelly = kellyStake({ lcb: d.lcb, cost: cost1, bankroll: Math.max(0, snap.equity), fraction: O.kellyFraction ?? 0.2 });
+      const reg = risk.regime(snap, now); // the capital governor sizes this strategy too, and raises its edge bar while recovering
+      if (reg.edgeBoost > 1.01 && d.ev < 0.04 * reg.edgeBoost) { this.stratNote.overnight = `${m.ticker}: recovering (${reg.tier}) — only bets with at least ${(0.04 * reg.edgeBoost * 100).toFixed(1)}¢ edge for now`; continue; }
+      const kelly = kellyStake({ lcb: d.lcb, cost: cost1, bankroll: Math.max(0, snap.equity), fraction: O.kellyFraction ?? 0.2 }) * reg.mult;
       const budget = Math.min(kelly, (O.maxPct ?? 0.06) * snap.equity, O.maxUsd ?? 25, snap.cash, (O.maxTotalPct ?? 0.30) * snap.equity - open);
       const book = d.side === 'yes' ? m.askSize : m.bidSize;
       let count = Math.floor(budget / cost1);
@@ -992,7 +1003,8 @@ export class Engine {
       const again = tickFloorEligible(fresh, this.now(), T);
       if (!again.ok || again.side !== el.side) { this._tf.delete(m.ticker); this.stratNote.tickFloor = `${m.ticker}: the 1¢ bid moved — skipped`; continue; }
       const snap = ledger.snapshot(this.markets, now), meta = this.feeMeta(m.series);
-      const sz = tickFloorSize({ price: again.price, equity: snap.equity, cash: snap.cash, openCost: mine.reduce((a, p) => a + p.cost, 0), feeMeta: meta, cfg: T });
+      const reg = risk.regime(snap, now); // one loss here costs ~99¢ a contract, so it never sizes up — only down
+      const sz = tickFloorSize({ price: again.price, equity: snap.equity * Math.min(1, reg.mult), cash: snap.cash, openCost: mine.reduce((a, p) => a + p.cost, 0), feeMeta: meta, cfg: T });
       if (!sz.count) { this.stratNote.tickFloor = `${m.ticker}: ${sz.reason}`; continue; }
       const book = again.side === 'yes' ? fresh.askSize : fresh.bidSize; // the side we buy: YES ask size, or the YES bid size for NO
       const count = isNum(book) ? Math.min(sz.count, Math.floor(book)) : sz.count;
@@ -1058,6 +1070,7 @@ export class Engine {
     const st = this.exploreStats();
     const openMax = E.exploreMaxOpen ?? 8, per = 2;
     if (st.open >= openMax) return 0;
+    if (!this.learningBetsAllowed()) return 0; // recovering from a drawdown or a bad day: capital goes to full-edge bets only
     const starters = (E.starterBets ?? 30) > this.settledOwnTrades();
     let snap = this.ledger.snapshot(this.markets, this.now());
     // the dollar budget also shrinks with the account: $10 a day is nothing on $1,000 and 40% of $25 (never below two bets' worth)
@@ -1154,6 +1167,7 @@ export class Engine {
     const due = Math.min(perDay, Math.max(1, Math.ceil((perDay * (now - dayStart)) / 86_400_000)));
     const st = this.activityStats();
     if (st.buysToday >= due || st.open >= (E.floorMaxOpen ?? 6)) return 0;
+    if (!this.learningBetsAllowed()) return 0; // recovering from a drawdown or a bad day: capital goes to full-edge bets only
     let snap = this.ledger.snapshot(this.markets, now);
     const costCap = Math.min(E.floorDailyCostUsd ?? 0.5, (E.floorDailyCostPct ?? 0.01) * Math.max(0, snap.equity));
     let estCost = st.estCost, buys = st.buysToday, open = st.open, placed = 0;
@@ -1258,6 +1272,7 @@ export class Engine {
   // ------------------------------------------------------------------ learning / bookkeeping
   async housekeeping() {
     const t = this.now();
+    for (const L of Object.values(this.ledgers)) L.ddWindowMs = Math.max(1, +this.s.risk?.ddWindowDays || 7) * 86_400_000;
     this._syncEquity();
     const snap = this.ledger.snapshot(this.markets, t);
     this.ledger.recordEquity(snap.equity, t);
@@ -1268,6 +1283,7 @@ export class Engine {
     if (this.risk.kill.on) {
       if (this.s.autoTrade && this.s.mode === 'live') await this.executor.cancelAllLive().catch(() => {});
       this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill);
+      if (this.risk.kill.auto) { await this.store.put('kv', 'autoOffByRisk', true); this.logMsg('warn', `auto-trade switched off: ${this.risk.kill.reason}`); }
     }
     if (this.s.mode === 'live' && this.s.liveArmed && this.signer && t - this._lastReconcile > 5 * 60_000) { this._lastReconcile = t; await this.executor.reconcileLive().catch((e) => this.logMsg('warn', 'account sync: ' + e.message)); await this.enrichTrades().catch(() => {}); }
     if (t - this._lastResolve > 3 * 60_000) { this._lastResolve = t; await this.resolveAll().catch((e) => this.logMsg('warn', 'resolve: ' + e.message)); }
@@ -1508,7 +1524,12 @@ export class Engine {
     await this.store.put('kv', 'kill', this.risk.kill);
     this.logMsg('warn', `KILL switch: ${reason}`); this.emit('update');
   }
-  async resetKill() { this.risk.reset(); await this.store.del('kv', 'kill'); this.logMsg('info', 'kill switch reset'); this.emit('update'); }
+  async resetKill() { this.risk.reset(); await this.store.del('kv', 'kill'); await this.store.del('kv', 'autoOffByRisk'); this.logMsg('info', 'kill switch reset'); this.emit('update'); }
+
+  /** the capital governor's reading of the active book right now (size multiplier, edge bar, exposure room, tier) — see RiskManager.regime */
+  govern(ledger = this.ledger, risk = this.risk) { const t = this.now(); return risk.regime(ledger.snapshot(this.markets, t), t); }
+  /** the small learning / activity bets cost money by design: they only run while the account is at normal size and not losing on the day */
+  learningBetsAllowed() { const g = this.govern(); return g.mult >= 0.9 && g.dayLoss < 0.02; }
   /**
    * "Does ordering really work with my key?" — Kalshi DEMO only (practice money). Places a 1-contract resting bid at 1¢
    * (post-only, cannot fill), checks it appears, cancels it, checks it is gone. Returns [{ step, ok, detail }].
@@ -1588,6 +1609,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, strategies: this.strategyStatus(), gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running };
+    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, strategies: this.strategyStatus(), gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, regime: this.risk.reg || this.govern(), health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running };
   }
 }

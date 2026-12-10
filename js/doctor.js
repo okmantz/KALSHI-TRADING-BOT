@@ -70,6 +70,7 @@ export function diagnose(e) {
   const add = (level, text, action) => blockers.push({ level, text, action });
   if (st.kill?.on) add('bad', `The kill switch is on${st.kill.reason ? ' (' + st.kill.reason + ')' : ''}, so nothing trades until you reset it (Trades → Live & risk controls).`, 'controls');
   if (st.dayHalt?.on) add('warn', `Trading is halted for today (${st.dayHalt.reason || 'daily loss limit reached'}). It resumes tomorrow.`, null);
+  if (st.regime && st.regime.tier !== 'normal' && !st.kill?.on) add('info', `Capital governor: ${st.regime.text} Auto-trade stays on.`, null);
   if (st.pause?.until > e.now()) add('warn', `Trading is paused: ${st.pause.reason || 'cooling off after a losing streak'}.`, null);
   if (!e.running) add('bad', 'The bot is stopped. Press Start on Home.', 'start');
   else if (!scanned) add('info', 'Waiting for the first full market scan to finish.', null);

@@ -191,7 +191,7 @@ Every market is only traded if its rules text matches what the model measures (f
 3. **Demand a safety margin.** It uses a conservative lower bound on its edge, subtracts fees, and requires the result to clear your minimum edge and minimum win chance.
 4. **Size it.** A fraction of the Kelly bet, capped per trade, per market, per event, per category and per "cluster" (all temperature and rain bets for one city-day move together, so they share one cap).
 5. **Scale by evidence (Edge Map).** Each strategy is "On probation" (small size) until it has enough settled predictions, "Developing" while its record is positive, "Proven" once it beats the market with statistical significance, and "Blocked" (zero size) if it is no better than the market price.
-6. **Throttle on losses.** The deeper the drawdown, the smaller the bets. A losing streak pauses trading. A daily loss limit and a drawdown kill switch stop everything.
+6. **Capital governor.** Trading is not switched off when things get hard. The deeper the drawdown (measured from the last 7 days' high), the more of the day's loss budget is used, and the longer the losing streak, the smaller the bets (never below 20% of normal), the higher the edge a bet needs, and the more cash is kept in reserve. The size returns by itself as the account recovers, and grows up to 25% while it runs hot at its high. Learning and starter bets sit out while it is recovering. In Settings → Risk, *Hard stops* brings back the old daily halt and drawdown kill switch. As a last resort the kill switch still trips if equity falls 80% below its 7-day high.
 
 > **Tip:** In Live mode a strategy that has not yet passed the statistical gate keeps a **proving ground** (simulated trades at real prices that build its track record) **and** may place small real **learning bets** — each one capped at a few dollars, a few at a time (Settings → **Learning**). Full-size real bets start once it passes. To bet full size right away instead, choose **Trade now** when you arm (Settings → Learning → "Prove strategies before full-size bets"). Arming is saved to your account and restored automatically after a refresh or app restart.
 
@@ -246,7 +246,7 @@ Menu → **Learning** has three tabs: **Learning** (is it learning right now?), 
 - A **daily deployment cap** limits how much new money the bot can commit in one day.
 - The bot refuses to trade while Kalshi reports the exchange paused, or if your computer clock is more than 25 seconds off (Kalshi would reject the orders anyway).
 - It reconciles with your real Kalshi balance and positions every few minutes, so what you see matches your account.
-- The **kill switch** stops trading, cancels every resting order and stays tripped (even after a restart) until you reset it.
+- The **kill switch** (pulled by hand, or tripped by the last-resort stop) stops trading, cancels every resting order and stays tripped (even after a restart) until you reset it. A stop saved by an older version's automatic drawdown rule is cleared when v6.11 starts, and auto-trade is switched back on.
 
 > **Important:** Start with an amount you can afford to lose entirely. Raise it only after weeks of results you understand.
 

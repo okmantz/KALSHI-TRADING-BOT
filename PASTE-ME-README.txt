@@ -1,4 +1,4 @@
-Kalshi Quant v6.10.0 - unzip at the repo root, overwrite when asked. No files need deleting.
+Kalshi Quant v6.11.0 - unzip at the repo root, overwrite when asked. No files need deleting.
 
 IMPORTANT: this zip has a hidden folder, .github (the workflow that builds the web app).
 On Linux press Ctrl+H to see it, on a Mac Cmd+Shift+. . If the web upload skips it,

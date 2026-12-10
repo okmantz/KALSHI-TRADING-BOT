@@ -254,8 +254,8 @@ export async function runSelfTest({ onProgress = () => {}, seed = 'kqe-selftest'
     return `peak exposure ${(seen.maxExposure * 100).toFixed(1)}% · peak single-event ${(seen.maxEventCap * 100).toFixed(1)}% · largest fill $${big.toFixed(2)}`;
   });
 
-  await check('Risk', 'Kill switch and daily-loss halt block orders; reset works', async () => {
-    const r = makeRig(seed + '-risk', (s) => { s.risk.dailyLossPct = 0.05; s.risk.maxDrawdownPct = 0.15; });
+  await check('Risk', 'Hard-stop mode: kill switch and daily-loss halt block orders; reset works', async () => {
+    const r = makeRig(seed + '-risk', (s) => { s.risk.hardStops = true; s.risk.dailyLossPct = 0.05; s.risk.maxDrawdownPct = 0.15; });
     await r.init(); await r.step();
     const c = r.eng.cands.find((x) => x.status === 'ready') || r.eng.cands[0];
     if (!c) throw new Error('no candidate to test with');
@@ -271,6 +271,22 @@ export async function runSelfTest({ onProgress = () => {}, seed = 'kqe-selftest'
     await r.eng.resetKill();
     if (r.eng.risk.kill.on) throw new Error('reset did not clear the kill switch');
     return 'day halt, kill switch and reset all behave';
+  });
+
+  await check('Risk', 'Capital governor: a bad day and a drawdown shrink the bets and keep auto-trade on; a manual kill switch still blocks', async () => {
+    const r = makeRig(seed + '-gov', (s) => { s.risk.dailyLossPct = 0.05; s.risk.maxDrawdownPct = 0.15; s.autoTrade = true; });
+    await r.init(); await r.step();
+    const c = r.eng.cands.find((x) => x.status === 'ready') || r.eng.cands[0];
+    if (!c) throw new Error('no candidate to test with');
+    const sys = r.eng.risk.checkSystem({ peak: 1000, peakRecent: 1000, equity: 800, cash: 800, dayStart: 1000, openCount: 0, exposure: { total: 0, byEvent: {}, byCategory: {}, byTicker: {}, byCluster: {} } }, r.eng.now());
+    if (!sys.ok || r.eng.risk.kill.on || r.eng.risk.dayHalt.on) throw new Error('a 20% fall stopped trading');
+    if (!(sys.regime.mult < 0.5)) throw new Error(`size was not cut (x${sys.regime.mult.toFixed(2)})`);
+    if (!r.eng.s.autoTrade) throw new Error('auto-trade was switched off');
+    await r.eng.killSwitch('selftest');
+    const res = await r.eng.executor.submit({ ...c, count: 3 }, { manual: true });
+    if (res.ok || !/KILL/.test(res.reason)) throw new Error('order accepted with the manual kill switch on');
+    await r.eng.resetKill();
+    return `20% fall → bets at ${(sys.regime.mult * 100).toFixed(0)}% size, auto-trade on; manual kill switch still blocks`;
   });
 
   await check('Live pipeline', 'Practice-account orders flow end to end (arm → order → fill → ledger)', async () => {

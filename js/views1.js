@@ -17,15 +17,16 @@ export function dashboard(A) {
     const e = A.engine, st = e.getState(), L = e.ledger, snap = st.snap, s = e.s;
     const closedPnl = L.stats().pnl;
     const dayPnl = snap.equity - snap.dayStart;
-    const dd = snap.peak > 0 ? (snap.peak - snap.equity) / snap.peak : 0;
+    const ref = snap.peakRecent > 0 ? snap.peakRecent : snap.peak; // drawdown is measured from the 7-day high (the governor's reference), not the all-time peak
+    const dd = ref > 0 ? Math.max(0, (ref - snap.equity) / ref) : 0;
     const stats = L.stats();
     const ready = e.cands.filter((c) => c.status === 'ready');
     const kp = h('div', { class: 'kpis' },
       kpi('Equity', fmtUsd(snap.equity), `${s.mode} · cash ${fmtUsd(snap.cash)}`),
-      kpi('Today', money(dayPnl), `limit −${(s.risk.dailyLossPct * 100).toFixed(0)}%`, cls(dayPnl)),
+      kpi('Today', money(dayPnl), s.risk.hardStops ? `limit −${(s.risk.dailyLossPct * 100).toFixed(0)}%` : `loss budget −${(s.risk.dailyLossPct * 100).toFixed(0)}%`, cls(dayPnl)),
       kpi('Realised P&L', money(closedPnl), `${stats.n} closed · ROI ${fmtPct(stats.roi)}`, cls(closedPnl)),
       kpi('Exposure', fmtUsd(snap.exposure.total), `${snap.openCount} positions · ${fmtPct(snap.exposure.total / Math.max(snap.equity, 1), 0)} of equity`),
-      kpi('Drawdown', fmtPct(dd), `kill at ${(s.risk.maxDrawdownPct * 100).toFixed(0)}%`, dd > s.risk.maxDrawdownPct * 0.6 ? 'warn' : ''),
+      kpi('Drawdown', fmtPct(dd), s.risk.hardStops ? `kill at ${(s.risk.maxDrawdownPct * 100).toFixed(0)}%` : st.regime && st.regime.tier !== 'normal' ? `${st.regime.tier} · bets at ${(st.regime.mult * 100).toFixed(0)}%` : 'bets at full size', dd > s.risk.maxDrawdownPct * 0.6 ? 'warn' : ''),
       kpi('Signals', `${ready.length}`, `${e.cands.length} priced · ${st.arbs.length} arbs`, ready.length ? 'pos' : ''),
     );
     const eq = L.equityHistory.map(([t, v]) => [t, v]);
@@ -174,7 +175,7 @@ export function execution(A) {
     const renderStatus = () => {
     const s = e.s, st = e.getState(), snap = st.snap, r = s.risk;
     const dayLoss = snap.dayStart > 0 ? Math.max(0, (snap.dayStart - snap.equity) / snap.dayStart) : 0;
-    const dd = snap.peak > 0 ? Math.max(0, (snap.peak - snap.equity) / snap.peak) : 0;
+    const dd = (snap.peakRecent > 0 ? snap.peakRecent : snap.peak) > 0 ? Math.max(0, ((snap.peakRecent > 0 ? snap.peakRecent : snap.peak) - snap.equity) / (snap.peakRecent > 0 ? snap.peakRecent : snap.peak)) : 0;
     const exp = snap.exposure.total / Math.max(snap.equity, 1);
     const meter = (label, val, lim) => h('div', { class: 'bar' }, h('span', { class: 'bl' }, label), h('span', { class: 'bt' }, h('i', { class: val / lim > 0.7 ? 'neg' : 'pos', style: { width: Math.min(100, (val / lim) * 100) + '%' } })), h('span', { class: 'bv' }, `${(val * 100).toFixed(1)}% / ${(lim * 100).toFixed(0)}%`));
     const live = s.mode === 'live';
@@ -191,7 +192,7 @@ export function execution(A) {
               : h('div', { class: 'bar-row' }, btn('Arm live trading', () => openGoLive(A), { kind: 'primary', ico: 'bolt' }), btn('Test connection', () => A.reconnect(), { kind: 'sm', ico: 'refresh' })))),
         ),
         card('Safety limits', h('div', { class: 'stack' },
-          st.kill.on ? note(`KILL SWITCH TRIPPED: ${st.kill.reason}`, 'bad') : st.dayHalt.on ? note('Day halt: ' + st.dayHalt.reason, 'warn') : note('All breakers clear.', 'good'),
+          st.kill.on ? note(`KILL SWITCH TRIPPED: ${st.kill.reason}`, 'bad') : st.dayHalt.on ? note('Day halt: ' + st.dayHalt.reason, 'warn') : st.regime && st.regime.tier !== 'normal' ? note(`Capital governor — ${st.regime.text} Trading stays on.`, st.regime.tier === 'hot' ? 'good' : 'warn') : note('Capital governor: normal size. No limits in force.', 'good'),
           h('div', { class: 'bars' }, meter('Daily loss', dayLoss, r.dailyLossPct), meter('Drawdown', dd, r.maxDrawdownPct), meter('Exposure', exp, r.maxTotalPct)),
           h('div', { class: 'rowx wrap' }, btn('Trip kill switch', async () => { await e.killSwitch('manual'); A.top(); renderStatus(); }, { kind: 'danger' }), btn('Reset kill switch', async () => { await e.resetKill(); renderStatus(); }, { disabled: !st.kill.on })))),
       ),

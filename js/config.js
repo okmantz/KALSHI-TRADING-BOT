@@ -4,7 +4,7 @@
 import { TICKFLOOR } from './tickfloor.js';
 
 /** bump when a default changes in a way saved settings must follow (see migrateSettings) */
-export const SETTINGS_VERSION = 8;
+export const SETTINGS_VERSION = 9;
 
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
@@ -55,7 +55,7 @@ export const DEFAULTS = {
     // Exploration: a bet that clears every rule EXCEPT the full edge bar, but still has a positive conservative edge after fees (≥ exploreMinEdge), may be
     // placed as a tiny bet (≤ exploreUsd) so the bot gathers real fills and settled results fast instead of waiting for a perfect setup. Hard budget:
     // exploreMaxOpen at a time and exploreDailyUsd a day; a strategy whose exploration bets lose clearly is dropped from exploring (see Engine.exploreBets).
-    explore: true, exploreMinEdge: 0.01, exploreUsd: 1.5, exploreMaxOpen: 8, exploreDailyUsd: 10, exploreDailyPct: 0.15,
+    explore: true, exploreMinEdge: 0.01, exploreUsd: 1.5, exploreMaxOpen: 8, exploreDailyUsd: 10, exploreDailyPct: 0.06,
     // Probe z: exploration bets are judged with a LOOSER confidence margin than full-size bets (0.5 standard errors instead of zConf), because
     // they are tiny and exist to find out. Starter bets: until the bot has this many SETTLED trades of its own, it may place a few tiny bets whose
     // estimated edge after fees is no worse than starterMinEdge (a cent or so of expected cost each) so that real results start arriving within
@@ -83,7 +83,7 @@ export const DEFAULTS = {
     window: 40, // most recent settled trades per family that count
     breakerZ: -1.75, // z-score of (actual − predicted) profit at which a family that is also losing money is stood down
     breakerMin: 12, // …but only once it has this many settled trades
-    pauseHours: 12, // how long a stood-down family sits out (then restarts at half size on a clean slate)
+    pauseHours: 4, // how long a stood-down family sits out (then restarts at half size on a clean slate)
   },
 
   learn: {
@@ -125,8 +125,17 @@ export const DEFAULTS = {
     maxDailyDeployPct: 0.6, // dollars sent to the exchange per day, as a share of the day's starting equity (unattended safety)
     ddThrottle: 0.6, // shrink bets as drawdown approaches the kill line (0 = off)
     ddThrottleFloor: 0.25,
-    streakPause: 6, // pause after this many losing trades in a row (0 = off)
+    streakPause: 6, // after this many losing trades in a row the size shrinks (hardStops: pauses for streakPauseMin) (0 = off)
     streakPauseMin: 60,
+    // v6.11 capital governor. A bad day, a drawdown or a cold streak SHRINK the bets (down to govFloor × normal), make the bot pickier and keep more
+    // cash in reserve — they never turn auto-trade off. The size comes back by itself, and grows up to boomMax × while the account runs hot at its high.
+    //   hardStops: true brings back the old behaviour: daily-loss halt, drawdown kill switch (turns auto-trade off), cool-off pause.
+    hardStops: false,
+    govFloor: 0.2, // the smallest share of normal size the governor will ever cut to
+    boomMax: 1.25, // the most it will size UP by (only from a calm account at its high after a profitable run; the caps above still apply)
+    ddWindowDays: 7, // drawdown is measured from the highest equity of the last this-many days (not from the all-time peak)
+    streakWindowMin: 360, // a losing streak older than this no longer counts
+    ruinStopPct: 0.8, // last resort: trip the kill switch if equity falls this far below its recent high (0 = never)
   },
 
   niche: { enabled: true, minEvents: 15, probationMult: 0.4, blockBelowK: 0.12, blockMinN: 25 },
@@ -315,7 +324,7 @@ export function effectiveSettings(s, equity, evidence = 1) {
   const floor = G.evidenceFloor ?? EVIDENCE_FLOOR;
   const lot = G.lotPct * w * (floor + (1 - floor) * ev); // share of equity per position
   const up = (base, target) => (Number.isFinite(base) ? Math.max(base, target) : base);
-  const out = { ...s, risk: { ...s.risk }, edge: { ...s.edge }, exec: { ...s.exec }, scan: { ...s.scan }, _turbo: w, _lot: lot };
+  const out = { ...s, risk: { ...s.risk }, edge: { ...s.edge }, exec: { ...s.exec }, scan: { ...s.scan }, _turbo: w, _lot: lot, _base: { dailyLossPct: s.risk.dailyLossPct, maxDrawdownPct: s.risk.maxDrawdownPct } };
   const r = out.risk;
   r.maxTradePct = up(s.risk.maxTradePct, lot);
   r.maxMarketPct = up(s.risk.maxMarketPct, lot * 1.25);
@@ -371,6 +380,11 @@ export function migrateSettings(s, fromVersion) {
   }
   if (v < 8) { // v8 (bot v6.10): the strategies block is new (deepMerge supplies it); nothing saved needs to change — both start in Paper
     if (s.strategies) { if (s.strategies.overnight) s.strategies.overnight.live = s.strategies.overnight.live === true; if (s.strategies.tickFloor) s.strategies.tickFloor.live = s.strategies.tickFloor.live === true; }
+  }
+  if (v < 9) { // v9 (bot v6.11): the capital governor replaces the hard stops (auto-trade no longer switches itself off); exploration spends less of a small account; a stood-down model sits out 4 h, not 12
+    if (s.edge && s.edge.exploreDailyPct === 0.15) s.edge.exploreDailyPct = 0.06;
+    if (s.realism && s.realism.pauseHours === 12) s.realism.pauseHours = 4;
+    if (s.risk && s.risk.hardStops === undefined) s.risk.hardStops = false;
   }
   s.version = SETTINGS_VERSION;
   return s;

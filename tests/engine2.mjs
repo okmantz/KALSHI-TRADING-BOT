@@ -107,8 +107,8 @@ test('clusterKey groups bets that move together', () => {
 });
 
 // ---------------- risk
-test('risk: losing streak pauses trading, then expires', () => {
-  const s = settings(); s.risk.streakPause = 3; s.risk.streakPauseMin = 10;
+test('risk: losing streak pauses trading, then expires (hard-stop mode)', () => {
+  const s = settings(); s.risk.hardStops = true; s.risk.streakPause = 3; s.risk.streakPauseMin = 10;
   const r = new RiskManager(() => s);
   const rows = [1, 2, 3].map((i) => ({ pnl: -1, closedAt: i }));
   r.noteTrades(rows, 1_000_000);

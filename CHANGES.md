@@ -1,3 +1,26 @@
+# v6.11.0
+
+**Auto-trade no longer switches itself off. A drawdown, a bad day or a cold streak now shrink the bets, make the bot pickier and keep more cash in reserve, and the size comes back by itself. Nothing here guarantees a profit, and none of it was tested against live Kalshi (the build environment cannot reach it).**
+
+Why auto-trade kept turning off: the drawdown kill switch (15% on Balanced, wider on small accounts) set auto-trade to off and stayed tripped until reset by hand; the daily-loss limit halted the day; a run of losers paused trading; and drawdown was measured from the all-time peak, with open bets marked at the bid, so the spread alone looked like a loss.
+
+New: the capital governor (`js/risk.js`, `RiskManager.regime`)
+- **Size**: drawdown from the 7-day high, how much of the day's loss budget is used, and the recent losing streak each shrink every bet smoothly, down to `risk.govFloor` (20%) of normal. Never to zero, never a halt.
+- **Pickier while recovering**: a bet needs `1 + 0.25 × (1/size − 1)` times the usual minimum edge (up to 2×), and a small account's one-contract minimum needs a stronger Kelly signal once size is cut below half.
+- **Cash reserve**: total and category exposure caps shrink to as little as 60% of normal while recovering.
+- **Booms**: after a profitable dozen bets, from an account at its high and up on the day, size grows up to `risk.boomMax` (125%). Every per-trade, market, event and exposure cap still applies.
+- **Learning, starter and activity bets** (which cost money by design) only run at normal size on a day that is not losing. The overnight and tick-floor strategies are sized and filtered by the governor too.
+- **Mid-market equity**: the governor reads equity at the middle of the market, so the spread on open bets is not mistaken for a loss. It uses the style's own limits, not the widened small-account ones.
+- **Restart recovery**: a stop saved by the old automatic drawdown rule is cleared at start-up and auto-trade is switched back on. A kill switch you pulled by hand stays.
+- **Last resort**: the kill switch still trips if equity falls 80% below its 7-day high (`risk.ruinStopPct`, 0 = never). Hard stops (`risk.hardStops: true`, Settings → Risk) bring back the old behaviour exactly.
+- The dashboard and Doctor show the governor's tier (normal, cautious, defensive, survival, hot) and why.
+
+Changed
+- Settings version 9: exploration may spend 6% of the balance a day (was 15%), and a stood-down model sits out 4 hours (was 12). Only settings still at the old defaults are changed.
+- The ledger tracks `peakRecent` (highest equity in the last 7 days; `risk.ddWindowDays`).
+
+Tests: tests/engine28.mjs (14 tests). Four older tests that asserted the daily halt, kill switch and streak pause now run with `hardStops: true`; the built-in self-test has both a hard-stop and a governor check.
+
 # v6.10.0
 
 **Two rule-based strategies from the overnight audit reports, a win-rate check, and fixes so the reports' markets are actually reached. Both strategies start in Paper and must earn real money on their own record. Nothing here guarantees a profit, and none of it was tested against live Kalshi or live data feeds (the build environment cannot reach them).**

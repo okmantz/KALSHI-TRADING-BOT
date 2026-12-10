@@ -103,7 +103,7 @@ const RULES = [
   })],
   [(m) => /kill switch/i.test(m), () => ({
     id: 'kill', title: 'The kill switch stopped trading',
-    why: 'A safety limit tripped (drawdown, losses or a manual stop). Open orders were cancelled.',
+    why: 'The kill switch was pulled by hand, or the last-resort stop fired (the account fell 80% below its recent high), or hard stops are on. Open orders were cancelled. In the default capital-governor mode an ordinary drawdown or bad day only shrinks the bets.',
     steps: ['Open Trades → Live & risk controls and read the reason.', 'When you are happy, press Reset there. Limits live in Settings → Risk.'],
     actions: [{ label: 'Open live controls', go: 'route:trades:controls' }],
   })],

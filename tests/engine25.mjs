@@ -22,8 +22,9 @@ test('fees: fee + position cost rounds up to $0.0001, not to a whole cent', () =
   assert.equal(feeDollars({ price: 0.5, count: 100, role: 'maker' }), 0);
 });
 
-test('daily-loss halt follows the clock it is given and clears on the next day', () => {
-  const r = new RiskManager(() => settings('balanced'));
+test('daily-loss halt follows the clock it is given and clears on the next day (hard-stop mode)', () => {
+  const hs = settings('balanced'); hs.risk.hardStops = true;
+  const r = new RiskManager(() => hs);
   const t = Date.UTC(2030, 0, 1, 12);
   assert.equal(r.checkSystem({ equity: 90, peak: 100, dayStart: 100 }, t).ok, false);
   assert.equal(r.checkSystem({ equity: 90, peak: 100, dayStart: 90 }, t + 3600_000).ok, false, 'still the same day');

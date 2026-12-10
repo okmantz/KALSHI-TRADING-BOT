@@ -18,7 +18,8 @@ export class Ledger {
     this.closed = []; // closed trade records (analytics + gate)
     this.fills = []; // every entry/exit fill
     this.equityHistory = []; // [ts, equity]
-    this.peak = bankroll;
+    this.peak = bankroll; // all-time high of equity (shown on the dashboard)
+    this.ddWindowMs = 7 * 86_400_000; // the risk governor measures drawdown from the highest equity inside this window (snapshot().peakRecent), so one old high cannot hold the account in "drawdown" forever
     this.day = { key: dayKey(Date.now()), start: bankroll };
     this.resting = []; // resting maker orders (paper)
   }
@@ -28,7 +29,7 @@ export class Ledger {
     Object.assign(l, o, { positions: new Map(o.positions || []) });
     return l;
   }
-  toJSON() { return { ...this, positions: [...this.positions.entries()] }; }
+  toJSON() { const { _rhAt, _rhVal, ...rest } = this; return { ...rest, positions: [...this.positions.entries()] }; }
 
   buy({ ticker, side, count, price, fee, meta = {}, ts = Date.now() }) {
     if (!(count > 0)) return null;
@@ -90,11 +91,18 @@ export class Ledger {
     return p.cost; // unknown → carry at cost
   }
 
+  /** fair value: the middle of the market instead of the bid (the spread is a cost only if the position is sold early; the risk governor reads this one so it does not mistake the spread for a loss) */
+  midValue(p, m) {
+    if (m && isNum(m.bid) && isNum(m.ask)) { const mid = (m.bid + m.ask) / 2; return p.count * (p.side === 'yes' ? mid : 1 - mid); }
+    return this.markValue(p, m);
+  }
+
   snapshot(marketsByTicker = new Map(), now = Date.now()) {
-    let mtm = 0;
+    let mtm = 0, mtmMid = 0;
     const exposure = { total: 0, byEvent: {}, byCategory: {}, byTicker: {}, byCluster: {} };
     for (const p of this.positions.values()) {
       mtm += this.markValue(p, marketsByTicker.get(p.ticker));
+      mtmMid += this.midValue(p, marketsByTicker.get(p.ticker));
       exposure.total += p.cost;
       exposure.byEvent[p.event] = (exposure.byEvent[p.event] || 0) + p.cost;
       exposure.byCategory[p.category] = (exposure.byCategory[p.category] || 0) + p.cost;
@@ -105,7 +113,19 @@ export class Ledger {
     const k = dayKey(now);
     if (k !== this.day.key) this.day = { key: k, start: equity };
     this.peak = Math.max(this.peak, equity);
-    return { equity, cash: this.cash, mtm, peak: this.peak, dayStart: this.day.start, exposure, openCount: this.positions.size };
+    const peakRecent = Math.max(equity, this._recentHigh(now));
+    return { equity, equityMid: this.cash + mtmMid, cash: this.cash, mtm, peak: this.peak, peakRecent, dayStart: this.day.start, exposure, openCount: this.positions.size };
+  }
+
+  /** highest recorded equity inside the drawdown window (cached for a minute: the history is scanned from its newest end only) */
+  _recentHigh(now) {
+    if (this._rhAt !== undefined && Math.abs(now - this._rhAt) < 60_000 && this._rhVal !== undefined) return this._rhVal;
+    const from = now - (this.ddWindowMs || 7 * 86_400_000);
+    let hi = 0;
+    const h = this.equityHistory || [];
+    for (let i = h.length - 1; i >= 0 && h[i][0] >= from; i--) if (h[i][1] > hi) hi = h[i][1];
+    this._rhAt = now; this._rhVal = hi;
+    return hi;
   }
 
   /**
@@ -117,6 +137,7 @@ export class Ledger {
     if (!Number.isFinite(amount) || amount === 0) return;
     this.startBankroll += amount;
     this.peak += amount;
+    this._rhVal = undefined; // the cached recent high is stale now
     this.day.start += amount;
     this.equityHistory = this.equityHistory.map(([t, e]) => [t, +(e + amount).toFixed(4)]);
     this.flows = [...(this.flows || []), { ts, amount: +amount.toFixed(2) }].slice(-200);
