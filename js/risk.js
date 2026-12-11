@@ -3,6 +3,9 @@
 //   * caps per order / market / event (correlated brackets) / category / total exposure / open positions
 //   * THE CAPITAL GOVERNOR (v6.11): drawdown, a bad day and a cold streak SHRINK the bets, make the bot pickier and cut its exposure — they never
 //     switch trading off. The size comes back by itself as the account recovers, and grows a little (up to `boomMax`) while it is running hot.
+//   * v6.12: the governor HEALS. A drawdown counts for less and less the longer it is since the last loss or the high (half-life `govHealHours`), it is
+//     measured against the limits that fit the account's size (a $25 account's one-lot loss is normal variance, not a crisis), and the small learning bets
+//     keep running at a reduced scale until the account is truly in the hole — so a dip never freezes the bot.
 //   * `risk.hardStops: true` restores the old behaviour (daily-loss halt, drawdown kill switch that turns auto-trade off, cool-off pause).
 // A kill switch can still be tripped by hand, and — as a last resort in governor mode — by `ruinStopPct` (an 80% fall from the 7-day high).
 
@@ -21,6 +24,7 @@ export class RiskManager {
     this.pause = { until: 0, reason: '' }; // hardStops mode only: temporary cool-off after a losing streak
     this.streak = { n: 0, mult: 1 }; // governor: consecutive recent losers and the size multiplier they cost
     this.boomScore = 0; // governor: 0…1, how well the last dozen bets did (drives the small size-up while running hot)
+    this.lastLossAt = 0; // governor: when the most recent losing trade closed (a drawdown heals with the time since)
     this.reg = null; // the governor's latest reading (shown on the dashboard)
   }
 
@@ -82,6 +86,8 @@ export class RiskManager {
       return;
     }
     const win = (r.streakWindowMin ?? 360) * 60_000;
+    this.lastLossAt = 0;
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i].pnl < 0) { this.lastLossAt = rows[i].closedAt ?? 0; break; }
     let n = 0;
     for (let i = rows.length - 1; i >= 0; i--) {
       const t = rows[i];
@@ -120,32 +126,44 @@ export class RiskManager {
     const r = (settings || this.getSettings()).risk;
     if (hard(r)) {
       const m = this.throttle(snap, settings);
-      return { mult: m, edgeBoost: 1, expoScale: 1, tier: m < 0.999 ? 'throttled' : 'normal', dd: 0, dayLoss: 0, streak: 0, parts: { drawdown: m }, text: m < 0.999 ? `Bets sized at ${pct(m)} (drawdown throttle).` : 'Normal size.' };
+      return { mult: m, edgeBoost: 1, expoScale: 1, tier: m < 0.999 ? 'throttled' : 'normal', dd: 0, dayLoss: 0, learnScale: m >= 0.9 ? 1 : 0, streak: 0, parts: { drawdown: m }, text: m < 0.999 ? `Bets sized at ${pct(m)} (drawdown throttle).` : 'Normal size.' };
     }
     const equity = Math.max(snap.equityMid ?? snap.equity ?? 0, 0); // at the middle of the market: the spread on open bets is not a loss the governor should react to
-    const base = (settings || this.getSettings())._base || {}; // the style's own limits: Turbo widens them for small accounts, but the governor only shrinks bets, so it needs no widening
+    // v6.12: the limits that fit THIS account. Small-account Turbo widens them (a $25 account's one-lot loss is ~8% and is ordinary variance), and the governor
+    // now follows them; before, it used the style's own 15% / 5% and one $1.50 loss put a $25 account into "survival" for a week.
+    const ddCap = Math.max(r.maxDrawdownPct ?? 0.15, 1e-6), dayCap = Math.max(r.dailyLossPct ?? 0.05, 1e-6);
     const ref = snap.peakRecent > 0 ? snap.peakRecent : snap.peak;
-    const dd = ref > 0 ? Math.max(0, (ref - equity) / ref) : 0;
+    const ddRaw = ref > 0 ? Math.max(0, (ref - equity) / ref) : 0;
+    // a drawdown heals: it counts for half as much every `govHealHours` since the last loss or the high (never below `govHealFloor` of its depth while the high is still in the window)
+    const anchor = Math.max(snap.peakRecentAt || 0, this.lastLossAt || 0);
+    const halfMs = Math.max(0.25, r.govHealHours ?? 18) * 3600_000;
+    const heal = anchor > 0 ? Math.max(clamp(r.govHealFloor ?? 0.2, 0, 1), Math.pow(0.5, Math.max(0, now - anchor) / halfMs)) : 1;
+    const dd = ddRaw * heal;
     const dayLoss = snap.dayStart > 0 ? Math.max(0, (snap.dayStart - equity) / snap.dayStart) : 0;
     const floor = clamp(r.govFloor ?? 0.2, 0.05, 1);
     const boomMax = Math.max(1, r.boomMax ?? 1.25);
     const k = r.ddThrottle === 0 ? 0 : Math.max(r.ddThrottle ?? 0.6, 0.75); // survival mode shrinks at least this hard, whatever the style says
-    const ddMult = k ? clamp(1 - k * (dd / Math.max(base.maxDrawdownPct ?? r.maxDrawdownPct, 1e-6)), floor, 1) : 1;
-    const dayMult = clamp(1 - (1 - DAY_FLOOR) * Math.min(1, dayLoss / Math.max(base.dailyLossPct ?? r.dailyLossPct ?? 0.05, 1e-6)), DAY_FLOOR, 1);
+    const ddMult = k ? clamp(1 - k * (dd / ddCap), floor, 1) : 1;
+    const dayMult = clamp(1 - (1 - DAY_FLOOR) * Math.min(1, dayLoss / dayCap), DAY_FLOOR, 1);
     const streakMult = this.streak?.mult ?? 1;
     const calm = dd < 0.02 && dayLoss < 0.001;
     const boom = calm ? 1 + (boomMax - 1) * (this.boomScore || 0) : 1;
-    const mult = clamp(ddMult * dayMult * streakMult * boom, floor, boomMax);
-    const edgeBoost = mult < 1 ? 1 + 0.25 * (1 / mult - 1) : 1;
+    // A loss shows up in BOTH the drawdown and today's loss, so the two are not multiplied (that counted one $1.50 loss twice): the worse of them sets the size.
+    // A cold streak is a separate signal (it can happen with equity flat), so it still multiplies.
+    const mult = clamp(Math.min(ddMult, dayMult) * streakMult * boom, floor, boomMax);
+    const edgeBoost = mult < 1 ? Math.min(Math.max(1, r.edgeBoostMax ?? 1.5), 1 + 0.25 * (1 / mult - 1)) : 1;
     const expoScale = mult < 1 ? 0.5 + 0.5 * mult : 1;
     const tier = mult >= 1.02 ? 'hot' : mult >= 0.9 ? 'normal' : mult >= 0.6 ? 'cautious' : mult >= 0.35 ? 'defensive' : 'survival';
+    // the small learning / activity bets are how the bot finds its footing again: they keep running, at a smaller scale, until the account is deep in the hole or the day's loss budget is nearly used
+    const dayUsed = dayLoss / dayCap;
+    const learnScale = mult < (r.learnMinMult ?? 0.35) || dayUsed >= 0.75 ? 0 : Math.min(1, mult / 0.9);
     const why = [];
-    if (ddMult < 0.999) why.push(`${pct(dd, 1)} below its 7-day high`);
+    if (ddMult < 0.999) why.push(`${pct(ddRaw, 1)} below its 7-day high${heal < 0.95 ? `, healing (counts as ${pct(dd, 1)} now)` : ''}`);
     if (dayMult < 0.999) why.push(`${pct(dayLoss, 1)} down today`);
     if (streakMult < 1) why.push(`${this.streak.n} losing bets in a row`);
     if (boom > 1.001) why.push('running hot at its high');
-    const text = tier === 'normal' ? 'Normal size.' : `${tier[0].toUpperCase()}${tier.slice(1)}: bets at ${pct(mult)} of normal size${edgeBoost > 1.01 ? `, only bets with ${edgeBoost.toFixed(1)}× the usual edge` : ''}${expoScale < 0.99 ? `, ${pct(1 - expoScale)} of the exposure room kept in cash` : ''} — ${why.join(', ') || 'recovering'}.`;
-    return { mult, edgeBoost, expoScale, tier, dd, dayLoss, streak: this.streak?.n ?? 0, parts: { drawdown: ddMult, day: dayMult, streak: streakMult, boom }, text };
+    const text = tier === 'normal' ? 'Normal size.' : `${tier[0].toUpperCase()}${tier.slice(1)}: bets at ${pct(mult)} of normal size${edgeBoost > 1.01 ? `, only bets with ${edgeBoost.toFixed(1)}× the usual edge` : ''}${expoScale < 0.99 ? `, ${pct(1 - expoScale)} of the exposure room kept in cash` : ''}${learnScale > 0 && learnScale < 0.999 ? `, small learning bets at ${pct(learnScale)}` : learnScale === 0 ? ', small learning bets paused until it recovers' : ''} — ${why.join(', ') || 'recovering'}.`;
+    return { mult, edgeBoost, expoScale, tier, dd, ddRaw, heal, dayLoss, learnScale, streak: this.streak?.n ?? 0, parts: { drawdown: ddMult, day: dayMult, streak: streakMult, boom }, text };
   }
 
   /**

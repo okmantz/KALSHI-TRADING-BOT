@@ -1,3 +1,30 @@
+# v6.12.0
+
+**The bot stops freezing after a small loss, keeps its small bets going while it recovers, trades at a Busy pace by default, and tells you why when it has gone hours without a bet. Nothing here guarantees a profit, and none of it was tested against live Kalshi or live data feeds (the build environment cannot reach them).**
+
+Why "nothing is taking trades": the v6.11 capital governor measured drawdown against the style's own 15% limit, from the highest equity of the last 7 days. On a $25 account one lost $1.50 bet is a 6% drawdown, which put it in "survival" (20% size, double the usual edge) AND switched off every small learning, exploration and activity bet, the only bets that place on a quiet day, for as long as that high stayed in the 7-day window. In addition, the small-bet budget was capped at 6% of the balance a day ($1.50 on $25: one bet).
+
+Fixed — the governor (`js/risk.js`)
+- **It heals.** A drawdown counts for half as much every `risk.govHealHours` (18) since the last losing trade or the high, and never for less than `risk.govHealFloor` (20%) of its depth while the high is still in the window. A fresh loss counts in full again.
+- **It fits the account.** It follows the limits that suit the account's size (small-account Turbo already widens them), instead of the style's 15% / 5%, so one lot lost on a small account is ordinary variance, not a crisis. Large accounts see no change.
+- **One loss is counted once.** The drawdown and the day's loss no longer multiply (a single loss was counted in both); the worse of the two sets the size. A cold streak still multiplies.
+- **The edge bar rises at most 1.5×** while recovering (`risk.edgeBoostMax`, was 2×).
+- **Small bets shrink instead of switching off.** Exploration, starter and activity bets run at a share of normal (`learnScale`) and pause only when the size falls below 35% (`risk.learnMinMult`) or 75% of the day's loss budget is used. Trading itself, and every full-edge bet, goes on.
+- **Last-resort stop** now at a 90% fall from the recent high (was 80%); 0 = never.
+- New setting: Settings → Risk limits → Recovery speed.
+
+Changed — more bets, within the same caps
+- **Default pace is Busy** (up to ~10 small bets a day; exploration budget 16% of the balance a day, 12 open). Every pace now carries its own `exploreDailyPct` (Calm 6%, Steady 10%, Busy 16%, Max 25%). A saved setting still on the old Steady values moves to Busy; a pace or number you chose stays.
+- **A thin book no longer keeps a small bet out.** Exploration and activity bets (1–3 contracts) may use a book of 2+ contracts; the order is still checked against the book size, and full-size bets still need the full book.
+
+New — "why isn't it trading?"
+- **Idle watchdog** (`Engine.idleCheck`): if auto-trade is on and the bot has scanned for 3 hours without opening a position on the active book, it writes the reasons to the log (every 3 hours) and keeps them in the engine state. It only reports; it never loosens a limit by itself.
+- **Doctor** now also names: the governor pausing small bets (as a warning, not an aside), models stood down, models sized to zero, no model past the statistical gate in Live (so real orders are limited to learning bets), orders refused in the last 3 hours (most common reason), and a scan where nothing could be priced (a feed is down).
+
+Tests: tests/engine29.mjs (14 tests). Updated for the new defaults: engine20 (pace), engine21 (default pace), engine28 (edge-bar cap, last-resort level, migration). Settings version 10.
+
+What this does NOT do: it cannot make Kalshi's prices wrong. If the models see no edge after fees, the bot still sits out; more small bets means more fee drag if their estimated edge is not real, and the realised-edge feedback (which shrinks and stands down families that under-perform their prediction) is what limits that. Review the first week's results before raising the pace or the size.
+
 # v6.11.0
 
 **Auto-trade no longer switches itself off. A drawdown, a bad day or a cold streak now shrink the bets, make the bot pickier and keep more cash in reserve, and the size comes back by itself. Nothing here guarantees a profit, and none of it was tested against live Kalshi (the build environment cannot reach it).**

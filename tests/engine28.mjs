@@ -5,7 +5,7 @@ import { RiskManager } from '../js/risk.js';
 import { Ledger } from '../js/portfolio.js';
 import { Engine } from '../js/engine.js';
 import { MemStore } from '../js/store.js';
-import { DEFAULTS, applyPreset, migrateSettings, SETTINGS_VERSION } from '../js/config.js';
+import { DEFAULTS, applyPreset, applyPace, migrateSettings, SETTINGS_VERSION } from '../js/config.js';
 import { createDemoWorld, demoSettings } from '../js/demo.js';
 
 const tests = []; let passed = 0, failed = 0;
@@ -48,7 +48,7 @@ test('governor: while recovering only bets with a bigger edge are taken, and the
   const s = settings(); const r = new RiskManager(() => s);
   const deep = snapOf(850, { dayStart: 850 }); // 15% below the high: at the floor
   const reg = r.regime(deep);
-  assert.ok(reg.edgeBoost > 1.5 && reg.expoScale < 0.7 && reg.tier === 'survival', JSON.stringify(reg));
+  assert.ok(reg.edgeBoost >= 1.5 - 1e-9 && reg.expoScale < 0.7 && reg.tier === 'survival', JSON.stringify(reg)); // v6.12: the edge bar rises at most 1.5× (was 2×)
   const marginal = r.size({ ...cand, lcb: 0.35 }, deep); // edge = 0.35 − 0.32 = 3¢ …
   assert.equal(marginal.count, 0); // …below the raised bar
   const strong = r.size(cand, deep);
@@ -105,10 +105,10 @@ test('hardStops: true brings back the daily halt, the drawdown kill switch and t
   assert.ok(r3.pause.until > 1_000_000);
 });
 
-test('last resort: an 80% fall from the recent high still trips the kill switch (marked automatic); 0 turns that off', () => {
+test('last resort: a 90% fall from the recent high still trips the kill switch (marked automatic); 0 turns that off', () => {
   const s = settings(); const r = new RiskManager(() => s);
-  assert.equal(r.checkSystem(snapOf(250, { dayStart: 250 })).ok, true, '75% down is still trading');
-  assert.equal(r.checkSystem(snapOf(150, { dayStart: 150 })).ok, false);
+  assert.equal(r.checkSystem(snapOf(150, { dayStart: 150 })).ok, true, '85% down is still trading');
+  assert.equal(r.checkSystem(snapOf(90, { dayStart: 90 })).ok, false);
   assert.ok(r.kill.on && r.kill.auto === true && /last-resort/.test(r.kill.reason));
   s.risk.ruinStopPct = 0; const r2 = new RiskManager(() => s);
   assert.equal(r2.checkSystem(snapOf(50, { dayStart: 50 })).ok, true);
@@ -173,7 +173,7 @@ test('engine: at normal size on a normal day the learning bets are allowed', asy
 });
 
 test('settings: v9 migration lowers the exploration budget share and the model stand-down only when they still hold the old defaults', () => {
-  const old = structuredClone(DEFAULTS); old.edge.exploreDailyPct = 0.15; old.realism.pauseHours = 12; delete old.risk.hardStops;
+  const old = structuredClone(DEFAULTS); applyPace(old, 'calm'); old.edge.exploreDailyPct = 0.15; old.realism.pauseHours = 12; delete old.risk.hardStops; // (Calm: v10 leaves it alone, so the v9 step is visible)
   migrateSettings(old, 8);
   assert.equal(old.edge.exploreDailyPct, 0.06); assert.equal(old.realism.pauseHours, 4); assert.equal(old.risk.hardStops, false); assert.equal(old.version, SETTINGS_VERSION);
   const mine = structuredClone(DEFAULTS); mine.edge.exploreDailyPct = 0.1; mine.realism.pauseHours = 8; mine.risk.hardStops = true;

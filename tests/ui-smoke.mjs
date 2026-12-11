@@ -211,7 +211,7 @@ for (const [label, vp] of [['mobile', { width: 390, height: 844 }], ['desktop', 
   await page.evaluate(() => { location.hash = 'settings'; });
   await page.waitForTimeout(300);
   await page.fill('main input[type=search]', 'daily loss');
-  check((await page.textContent('main')).includes('Daily loss limit') && !(await page.textContent('main')).includes('Theme'), 'settings search filters rows');
+  check((await page.textContent('main')).includes('Daily loss budget') && !(await page.textContent('main')).includes('Theme'), 'settings search filters rows');
   // mode switches
   await page.evaluate(() => window.KQE.setMode('paper')); await page.waitForTimeout(400);
   check(await page.evaluate(() => window.KQE.mode === 'paper'), 'switch to paper');

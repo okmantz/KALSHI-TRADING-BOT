@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { Engine } from '../js/engine.js';
 import { MemStore } from '../js/store.js';
-import { DEFAULTS } from '../js/config.js';
+import { DEFAULTS, applyPace } from '../js/config.js';
 import { createDemoWorld, demoSettings } from '../js/demo.js';
 import { flattenTrade, tradeBreakdown } from '../js/trades.js';
 import { diagnose } from '../js/doctor.js';
@@ -19,7 +19,7 @@ const DAY0 = Date.parse('2026-06-10T00:00:00Z');
 const mk = async (mutate, startMs = DAY0) => {
   let t = startMs;
   const w = createDemoWorld({ now: () => t, seed: 'e20' });
-  const s = demoSettings(DEFAULTS); s.autoTrade = true;
+  const s = demoSettings(DEFAULTS); s.autoTrade = true; applyPace(s, 'steady'); // these tests were written for the 4-a-day pace; the new default (Busy) is covered in engine29
   s.edge.explore = false; s.edge.starterBets = 0; s.edge.minEdge = 0.95; s.learn.autoTune = false; s.models.arbitrage = false; // no market clears a 95¢ edge → nothing is "ready", nothing explores
   s.edge.floorDailyCostUsd = 5; s.edge.floorDailyCostPct = 1;
   s.edge.floorMaxCost = 0.05; // the owner who chooses to pay to stay busy; the shipped default (0) is tested in engine22
@@ -48,11 +48,11 @@ const flagA = (eng, tick, n = 6, costPerContract = 0.04) => {
 test('defaults: the floor is on, small, and its cost is capped relative to the account', () => {
   const E = DEFAULTS.edge;
   assert.equal(E.floor, true);
-  assert.ok(E.floorPerDay >= 3 && E.floorPerDay <= 6, 'a few trades a day');
+  assert.ok(E.floorPerDay >= 3 && E.floorPerDay <= 10, 'a handful of trades a day (the default pace is Busy since v6.12)');
   assert.ok(E.floorUsd <= 2, 'small bets');
   assert.equal(E.floorMaxCost, 0, 'by default nothing the bot expects to lose');
-  // a $25 account may lose at most ~1% of its value (≈ 25¢) a day, in expectation, to the floor
-  assert.ok(Math.min(E.floorDailyCostUsd, E.floorDailyCostPct * 25) <= 0.25 + 1e-9);
+  // a $25 account may lose at most ~2.5% of its value (≈ 63¢) a day, in expectation, to the floor (and by default the allowance per contract is 0, so the estimate is zero)
+  assert.ok(Math.min(E.floorDailyCostUsd, E.floorDailyCostPct * 25) <= 0.625 + 1e-9);
 });
 
 test('with no real edge anywhere, the floor still places several small bets across the day on different markets', async () => {

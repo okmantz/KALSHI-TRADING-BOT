@@ -25,7 +25,7 @@ function demoEngine(seed = 'e21') {
 
 test('trade pace: each level applies and is recognised; presets do not change which pace is chosen', () => {
   const s = clone(DEFAULTS);
-  assert.equal(detectPace(s), 'steady');
+  assert.equal(detectPace(s), 'busy', 'the default pace is Busy since v6.12');
   for (const k of Object.keys(PACES)) { applyPace(s, k); assert.equal(detectPace(s), k); }
   applyPace(s, 'busy'); applyPreset(s, 'safe');
   assert.equal(detectPace(s), 'busy');

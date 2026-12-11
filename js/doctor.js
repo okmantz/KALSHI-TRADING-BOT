@@ -70,13 +70,25 @@ export function diagnose(e) {
   const add = (level, text, action) => blockers.push({ level, text, action });
   if (st.kill?.on) add('bad', `The kill switch is on${st.kill.reason ? ' (' + st.kill.reason + ')' : ''}, so nothing trades until you reset it (Trades → Live & risk controls).`, 'controls');
   if (st.dayHalt?.on) add('warn', `Trading is halted for today (${st.dayHalt.reason || 'daily loss limit reached'}). It resumes tomorrow.`, null);
-  if (st.regime && st.regime.tier !== 'normal' && !st.kill?.on) add('info', `Capital governor: ${st.regime.text} Auto-trade stays on.`, null);
+  if (st.regime && st.regime.tier !== 'normal' && !st.kill?.on) add(st.regime.learnScale < 1 ? 'warn' : 'info', `Capital governor: ${st.regime.text} Auto-trade stays on${st.regime.learnScale === 0 ? ', but only bets with a clear edge are taken until the size recovers (it heals on its own with time and wins)' : ''}.`, null);
   if (st.pause?.until > e.now()) add('warn', `Trading is paused: ${st.pause.reason || 'cooling off after a losing streak'}.`, null);
   if (!e.running) add('bad', 'The bot is stopped. Press Start on Home.', 'start');
   else if (!scanned) add('info', 'Waiting for the first full market scan to finish.', null);
   if (!s.autoTrade) add('bad', 'Auto-trade is off, so the bot only watches. Turn it on (Home).', 'autotrade');
   if (live && !s.liveArmed) add('bad', 'Live mode is selected but not armed: no real orders will be sent until you finish Go live.', 'golive');
   if (live && s.liveArmed && !e.signer) add('bad', 'Your Kalshi key is not loaded in this session — reconnect it to send real orders.', 'golive');
+  // v6.12: the quieter reasons a running bot places nothing
+  if (live && s.liveArmed && s.edge?.requireGate !== false && !gatesPassed && e.s.autoTrade) add('info', `No model has passed the statistical gate yet, so real orders are limited to small learning bets (up to $${(s.risk?.probationMaxUsd ?? 2).toFixed(2)} each, ${s.risk?.probationMaxOpen ?? 4} open at a time) and small exploration bets. Full-size bets come once a model proves itself on its own record.`, null);
+  const paused = Object.entries(st.famPause || {}).filter(([, p]) => p?.until > e.now());
+  if (paused.length) add('warn', `Stood down for a few hours because their results were worse than predicted: ${paused.map(([f, p]) => `${f} (back ${new Date(p.until).toISOString().slice(11, 16)}Z)`).join(', ')}.`, null);
+  const blocked = Object.values(st.niche || {}).filter((n) => n?.status === 'blocked').map((n) => n.family);
+  if (blocked.length) add('info', `Sized to zero because they have not beaten the market price over enough settled bets: ${blocked.join(', ')}.`, null);
+  { const since = e.now() - 3 * 3600_000, refused = journal.filter((j) => j.outcome === 'refused' && j.ts >= since), by = new Map();
+    for (const j of refused) { const k = String(j.reason || 'unknown').replace(/-?[\d.]+/g, '#').slice(0, 90); by.set(k, (by.get(k) || 0) + 1); }
+    const top = [...by.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (top && !filled.some((j) => j.ts >= since)) add('warn', `${refused.length} order${refused.length === 1 ? ' was' : 's were'} refused in the last 3 hours, most often: ${top[0]} (${top[1]}×).`, 'journal'); }
+  { const F = Object.values(st.funnel || {}), seen = F.reduce((a, f) => a + (f.seen || 0), 0), priced = F.reduce((a, f) => a + (f.priced || 0), 0), errs = F.reduce((a, f) => a + (f.errors || 0), 0);
+    if (e.running && scanned && seen > 0 && priced === 0) add('bad', `${seen} markets were scanned but none could be priced${errs ? ` (${errs} data errors, last: ${F.find((f) => f.lastError)?.lastError || 'unknown'})` : ''}. Check the Data sources page: a blocked or down feed means no bet can clear.`, 'learning'); }
   if (last?.error) add('warn', `Quick Learn stopped: ${last.error}. It retries automatically; you can also run it again.`, 'quicklearn');
   for (const p of (last?.problems || []).slice(0, 3)) add('warn', `Quick Learn: ${p.text || p}`, 'quicklearn');
   if (e.running && scanned && !cands.length) add('warn', 'The scan found no market the models could price. Check the "Where markets drop out" table on the Learning tab.', 'learning');

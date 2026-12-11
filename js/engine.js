@@ -44,12 +44,14 @@ import { tickFloorEligible, tickFloorStop, tickFloorSize } from './tickfloor.js'
 import { strategyRecord, overnightGate, tickFloorGate, rowsOf } from './strategies.js';
 import { kellyStake } from './edge.js';
 import { parseTickerDate } from './kalshi.js';
+import { diagnose } from './doctor.js';
 
 const MAX_PREDS = 60000; // live prediction rows kept (newest); Quick Learn replays have their own budget below
 const MAX_BACKFILL = 25000;
 const EVENT_FAMS = new Set(['politics', 'elections', ...EVENT_FAMILIES]);
 const LADDER = [25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
 const LOG_TABLE_MS = 3 * 3600_000; // market-calibration rows cover every market on Kalshi, so each is logged far less often
+const IDLE_WARN_MS = 3 * 3600_000; // auto-trade is on and scanning, yet nothing was bought for this long: say why (idleCheck)
 const LOG_EVERY_MS = 30 * 60_000; // one logged prediction per market per half hour is plenty for scoring and keeps storage bounded
 
 /** the narrow group an exploration bet belongs to: model family · category · side */
@@ -124,6 +126,8 @@ export class Engine {
     this._ovn = new Map(); // overnight strategy: ticker → the UTC hour it was last evaluated in (one decision per market per hour, as in the backtest)
     this._tf = new Map(); // tick floor: ticker → { n, last } looks it has been eligible on
     this.stratNote = {}; // why each rule-based strategy did or did not trade last time (shown in the status)
+    this.idle = null; // set by idleCheck() while the bot is on but has not bought anything for a while: { ts, hours, headline, blockers, topReasons }
+    this._lastIdleLog = 0;
     this.running = false;
     this._lastPersist = 0;
     this._lastResolve = 0;
@@ -264,6 +268,7 @@ export class Engine {
   start() {
     if (this.running) return;
     this.running = true;
+    this._startedAt = this.now();
     this.logMsg('info', 'engine started');
     const fullLoop = async () => {
       while (this.running) {
@@ -583,7 +588,9 @@ export class Engine {
       cand.lcbProbe = b.pSide - (S.edge.probeZ ?? 0.5) * ev.post.se;
       cand.evProbe = cand.lcbProbe - b.price - b.fee1;
       const isTable = raw.features?.kind === 'table';
-      const soft = (r) => /^edge /.test(r) || (isTable && /research only/.test(r));
+      // a thin book is no obstacle to a 1–3 contract bet (the order is checked against the book size again before it goes out): v6.12 lets these small bets use books of 2+ contracts
+      const smallBook = isNum(b.side === 'yes' ? m.askSize : m.bidSize) && (b.side === 'yes' ? m.askSize : m.bidSize) >= 2;
+      const soft = (r) => /^edge /.test(r) || (isTable && /research only/.test(r)) || (smallBook && /^thin book/.test(r));
       const tableOk = !isTable || ((raw.features?.tableN ?? 0) >= (S.edge.probeMinTable ?? 150) && (raw.features?.n ?? 0) >= 20);
       const softOnly = cand.reasons.length > 0 && cand.reasons.every(soft) && tableOk && !rz.paused && sn.status !== 'blocked' && cand.evProbe >= -0.05;
       const explorable = S.edge.explore !== false && softOnly;
@@ -1070,11 +1077,12 @@ export class Engine {
     const st = this.exploreStats();
     const openMax = E.exploreMaxOpen ?? 8, per = 2;
     if (st.open >= openMax) return 0;
-    if (!this.learningBetsAllowed()) return 0; // recovering from a drawdown or a bad day: capital goes to full-edge bets only
+    const lscale = this.learningScale();
+    if (!(lscale > 0)) return 0; // deep in a hole, or the day's loss budget is nearly used: capital goes to full-edge bets only
     const starters = (E.starterBets ?? 30) > this.settledOwnTrades();
     let snap = this.ledger.snapshot(this.markets, this.now());
-    // the dollar budget also shrinks with the account: $10 a day is nothing on $1,000 and 40% of $25 (never below two bets' worth)
-    const dayMax = Math.min(E.exploreDailyUsd ?? 10, Math.max(2 * (E.exploreUsd ?? 1.5), (E.exploreDailyPct ?? 0.15) * Math.max(0, snap.equity)));
+    // the dollar budget also shrinks with the account: $10 a day is nothing on $1,000 and 40% of $25 (never below two bets' worth); while recovering it shrinks with the governor (never below one bet)
+    const dayMax = Math.max(E.exploreUsd ?? 1.5, lscale * Math.min(E.exploreDailyUsd ?? 10, Math.max(2 * (E.exploreUsd ?? 1.5), (E.exploreDailyPct ?? 0.15) * Math.max(0, snap.equity))));
     if (st.spent >= dayMax) return 0;
     const pool = this.probeCands.filter((c) => c.explore || (starters && c.starter)).sort((a, b) => (b.explore - a.explore) || (this.probeScore(b) - this.probeScore(a)));
     let placed = 0, spent = st.spent, open = st.open;
@@ -1162,14 +1170,15 @@ export class Engine {
     if (E.floor === false || !this.s.autoTrade || !this.running) return 0;
     if (this.s.mode === 'live' && !(this.s.liveArmed && E.probationLive !== false)) return 0; // real money: armed, and the owner has not switched small real bets off ("prove first")
     const now = this.now(), dayStart = Date.parse(new Date(now).toISOString().slice(0, 10) + 'T00:00:00Z');
+    const lscale = this.learningScale();
+    if (!(lscale > 0)) return 0; // deep in a hole, or the day's loss budget is nearly used
     const perDay = Math.max(0, Math.floor(E.floorPerDay ?? 4));
     if (!perDay) return 0;
-    const due = Math.min(perDay, Math.max(1, Math.ceil((perDay * (now - dayStart)) / 86_400_000)));
+    const due = Math.min(Math.max(1, Math.ceil(perDay * lscale)), Math.max(1, Math.ceil((perDay * lscale * (now - dayStart)) / 86_400_000)));
     const st = this.activityStats();
     if (st.buysToday >= due || st.open >= (E.floorMaxOpen ?? 6)) return 0;
-    if (!this.learningBetsAllowed()) return 0; // recovering from a drawdown or a bad day: capital goes to full-edge bets only
     let snap = this.ledger.snapshot(this.markets, now);
-    const costCap = Math.min(E.floorDailyCostUsd ?? 0.5, (E.floorDailyCostPct ?? 0.01) * Math.max(0, snap.equity));
+    const costCap = lscale * Math.min(E.floorDailyCostUsd ?? 0.5, (E.floorDailyCostPct ?? 0.01) * Math.max(0, snap.equity));
     let estCost = st.estCost, buys = st.buysToday, open = st.open, placed = 0;
     const budget = E.floorUsd ?? 1.5, fee = (c) => this.feeFnFor(c, S);
     const pool = this.activityCands.filter((c) => c.activity).sort((a, b) => this.activityScore(b) - this.activityScore(a));
@@ -1302,7 +1311,39 @@ export class Engine {
     if (t - this._lastLearn > 60_000) { this._lastLearn = t; this.refreshLearn(); }
     if (t - this._lastCalib > (this.s.calib?.refitMin ?? 60) * 60_000) { this._lastCalib = t; this.refitCalibration(); }
     if (t - this._lastCal > 3600_000) { this._lastCal = t; this.autoCalibrateWeather(); } // background, non-blocking
+    this.idleCheck();
     await this.persist();
+  }
+
+  /**
+   * v6.12 — the "why isn't it trading?" watchdog. When auto-trade is on and the bot has been scanning for a while but has bought nothing on this book for
+   * `IDLE_WARN_MS`, it works out the reasons (the same Doctor read the dashboard shows), writes them to the log and keeps them in the state, and repeats every
+   * few hours. It only reports: it never loosens a limit by itself.
+   */
+  idleCheck() {
+    const t = this.now();
+    // a 24/7 runner on GitHub Actions lives for under an hour at a time, so the clock is the saved ledger's, not this process's: the last bet, or (never bet) the first equity reading
+    if (!this.running || !this.s.autoTrade || !this.scan.lastFull || t - (this._startedAt || t) < 20 * 60_000) { this.idle = null; return null; }
+    const last = this.lastBuyAt(), born = Math.min(this._startedAt || t, this.ledger.equityHistory?.[0]?.[0] ?? t), ref = last || born;
+    if (t - ref < IDLE_WARN_MS) { this.idle = null; return null; }
+    let d;
+    try { d = diagnose(this); } catch { return null; }
+    const hours = +((t - ref) / 3600_000).toFixed(1);
+    this.idle = { ts: t, hours, headline: d.headline, blockers: d.blockers.slice(0, 6), topReasons: d.topReasons };
+    if (t - this._lastIdleLog >= IDLE_WARN_MS) {
+      this._lastIdleLog = t;
+      const why = d.blockers.filter((b) => b.level !== 'info' || d.blockers.length <= 2).slice(0, 3).map((b) => b.text).join(' ');
+      const top = d.topReasons.map(([l, n]) => `${l} (${n})`).join('; ');
+      this.logMsg('warn', `No bet placed in ${hours}h while auto-trade is on. ${why || d.headline}${top ? ` Most skipped markets: ${top}.` : ''}`);
+    }
+    return this.idle;
+  }
+  /** when the active book last opened a position (0 = never) */
+  lastBuyAt() {
+    let last = 0;
+    for (const p of this.ledger.positions.values()) last = Math.max(last, p.openedAt || 0);
+    for (const c of this.ledger.closed) last = Math.max(last, c.openedAt || 0);
+    return last;
   }
 
   /**
@@ -1528,8 +1569,9 @@ export class Engine {
 
   /** the capital governor's reading of the active book right now (size multiplier, edge bar, exposure room, tier) — see RiskManager.regime */
   govern(ledger = this.ledger, risk = this.risk) { const t = this.now(); return risk.regime(ledger.snapshot(this.markets, t), t); }
-  /** the small learning / activity bets cost money by design: they only run while the account is at normal size and not losing on the day */
-  learningBetsAllowed() { const g = this.govern(); return g.mult >= 0.9 && g.dayLoss < 0.02; }
+  /** v6.12: the small learning / activity bets cost money by design, so they SHRINK with the governor (full size at normal, a share of it while recovering) and only pause when the account is deep in a hole or the day's loss budget is nearly used */
+  learningScale() { const g = this.govern(); return Number.isFinite(g.learnScale) ? g.learnScale : g.mult >= 0.9 && g.dayLoss < 0.02 ? 1 : 0; }
+  learningBetsAllowed() { return this.learningScale() > 0; }
   /**
    * "Does ordering really work with my key?" — Kalshi DEMO only (practice money). Places a 1-contract resting bid at 1¢
    * (post-only, cannot fill), checks it appears, cancels it, checks it is gone. Returns [{ step, ok, detail }].
@@ -1609,6 +1651,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, strategies: this.strategyStatus(), gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, regime: this.risk.reg || this.govern(), health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running };
+    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, strategies: this.strategyStatus(), gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, regime: this.risk.reg || this.govern(), health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running, idle: this.idle };
   }
 }

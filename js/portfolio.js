@@ -29,7 +29,7 @@ export class Ledger {
     Object.assign(l, o, { positions: new Map(o.positions || []) });
     return l;
   }
-  toJSON() { const { _rhAt, _rhVal, ...rest } = this; return { ...rest, positions: [...this.positions.entries()] }; }
+  toJSON() { const { _rhAt, _rhVal, _rhTs, ...rest } = this; return { ...rest, positions: [...this.positions.entries()] }; }
 
   buy({ ticker, side, count, price, fee, meta = {}, ts = Date.now() }) {
     if (!(count > 0)) return null;
@@ -113,18 +113,19 @@ export class Ledger {
     const k = dayKey(now);
     if (k !== this.day.key) this.day = { key: k, start: equity };
     this.peak = Math.max(this.peak, equity);
-    const peakRecent = Math.max(equity, this._recentHigh(now));
-    return { equity, equityMid: this.cash + mtmMid, cash: this.cash, mtm, peak: this.peak, peakRecent, dayStart: this.day.start, exposure, openCount: this.positions.size };
+    const rh = this._recentHigh(now), peakRecent = Math.max(equity, rh);
+    const peakRecentAt = equity >= rh ? now : this._rhTs || now; // when the recent high was set (the governor lets a drawdown heal with the time since)
+    return { equity, equityMid: this.cash + mtmMid, cash: this.cash, mtm, peak: this.peak, peakRecent, peakRecentAt, dayStart: this.day.start, exposure, openCount: this.positions.size };
   }
 
   /** highest recorded equity inside the drawdown window (cached for a minute: the history is scanned from its newest end only) */
   _recentHigh(now) {
     if (this._rhAt !== undefined && Math.abs(now - this._rhAt) < 60_000 && this._rhVal !== undefined) return this._rhVal;
     const from = now - (this.ddWindowMs || 7 * 86_400_000);
-    let hi = 0;
+    let hi = 0, at = 0;
     const h = this.equityHistory || [];
-    for (let i = h.length - 1; i >= 0 && h[i][0] >= from; i--) if (h[i][1] > hi) hi = h[i][1];
-    this._rhAt = now; this._rhVal = hi;
+    for (let i = h.length - 1; i >= 0 && h[i][0] >= from; i--) if (h[i][1] > hi) { hi = h[i][1]; at = h[i][0]; }
+    this._rhAt = now; this._rhVal = hi; this._rhTs = at;
     return hi;
   }
 
