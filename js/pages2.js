@@ -57,6 +57,12 @@ export const STRATS = {
     tune: (A) => [A.engine.calibRules.length ? h('p', { class: 'hint' }, `${A.engine.calibRules.length} learned rule(s) active.`) : note('No rules yet. Open Strategies → Strategy Lab and run a search; only rules that pass the out-of-sample test are kept.')] },
   arb: { icon: 'swap', name: 'Arbitrage', model: 'arbitrage', fam: 'arb', blurb: 'Looks for sets of related markets whose prices add up to a guaranteed profit, buys the whole basket, and holds it to the end. No prediction involved.', data: 'Kalshi order books',
     tune: (A) => [toggle(!!A.engine.s.exec.allowMultiLeg, (v) => { A.engine.s.exec.allowMultiLeg = v; A.save(); A.engine.applySettings(); }, 'Allow multi-leg baskets with REAL money (a partly filled basket is a real risk)')] },
+  tickfloor: { icon: 'shield', name: 'Tick floor', model: 'tickFloor', fam: 'tickfloor', blurb: 'When one side of a market is bid at the 1¢ minimum, buys the other side at 99¢ and holds it to the end. In 978 real settled cases (2021 to 2026) those 1¢ longshots almost never came true: the 99¢ side won 99.8% of the time and made about 0.7¢ a contract after fees. The profit per bet is small and one loss costs 99¢ a contract, so bets are capped and it stops itself if it starts losing more often than it can afford.', data: 'Kalshi order books · Kalshi settled history',
+    tune: (A) => { const t = A.engine.s.tickFloor || (A.engine.s.tickFloor = {}); return [
+      toggle(!!t.live, (v) => { t.live = v; A.save(); A.engine.applySettings(); }, 'Use REAL money for tick-floor bets (also needs Live mode, armed). Off = it trades on paper and builds its record first.'),
+      slider(A, { label: 'Most per bet (share of your balance)', path: 'tickFloor.betPct', min: 2, max: 20, step: 1, scale: 100, fmt: pctFmt(), hint: 'One loss costs about this share of your balance. 10% is half of a cautious Kelly bet at the low end of the measured win rate.' }),
+      slider(A, { label: 'Most in tick-floor bets at once', path: 'tickFloor.maxTotalPct', min: 10, max: 60, step: 5, scale: 100, fmt: pctFmt(), hint: 'All open tick-floor bets together, as a share of your balance.' }),
+      note('Each bet needs at least 99¢ plus a tiny fee, so with 10% a bet the strategy starts betting at about $10 in the account. One loss costs about the profit of 110 wins.')]; } },
 };
 
 function famStats(e, fam) { const fs = fam === 'elections' ? ['elections', 'politics'] : [fam]; return e.ledger.stats((c) => fs.includes(c.family)); }
@@ -132,36 +138,10 @@ function strategyOverview(A) {
           h('div', { class: 'st' }, h('div', null, h('small', null, 'Trades'), h('b', null, String(sx.n))), h('div', null, h('small', null, 'Win rate'), h('b', null, sx.n ? pc(sx.winRate) : '—')), h('div', null, h('small', null, 'Profit'), h('b', { class: cls(sx.pnl) }, sx.n ? money(sx.pnl) : '—'))),
           st.fam !== 'arb' ? h('div', null, h('div', { class: 'rowx' }, h('small', { class: 'muted' }, 'Model trust (learned from results)'), h('span', { class: 'sp' }), h('small', null, k ? `${fmtK(k.k)} · ${k.n} settled` : 'learning…')), h('div', { class: 'trustbar' }, h('i', { style: { width: Math.round((k ? k.k : s.learn.priorK) * 100) + '%' } }))) : null,
           h('div', { class: 'rowx' }, btn('Analyze & tweak', () => strategyModal(A, key), { kind: 'primary sm', ico: 'sliders' }), g.gates[st.fam]?.pass ? pill('cleared for live', 'pos') : null));
-      })),
-      ruleStrategies(A, render));
+      })));
   };
   render();
   return { el: root, update: render };
-}
-
-/** v6.10 — the two rule-based strategies (overnight weather, tick floor): their record, whether it qualifies for real money, and the switches */
-function ruleStrategies(A, render) {
-  const e = A.engine, s = e.s;
-  if (!s.strategies || typeof e.strategyStatus !== 'function') return null;
-  const st = e.strategyStatus();
-  const card1 = (key, name, ic, blurb) => {
-    const cfg = s.strategies[key], S = st[key], r = S.record;
-    return h('div', { class: 'strat' + (cfg.enabled === false ? ' off' : '') },
-      h('div', { class: 'hd' }, h('span', { class: 'ic' }, icon(ic, 22)), h('b', null, name), toggle(cfg.enabled !== false, (v) => { cfg.enabled = v; A.save(); e.applySettings(); render(); })),
-      h('p', { class: 'd' }, blurb),
-      h('div', { class: 'st' }, h('div', null, h('small', null, 'Settled'), h('b', null, String(r.n))), h('div', null, h('small', null, 'Win rate'), h('b', null, r.n ? pc(r.winRate) : '—')), h('div', null, h('small', null, 'Profit'), h('b', { class: cls(r.pnl) }, r.n ? money(r.pnl) : '—'))),
-      note(S.gate.pass ? `Its record qualifies for real money: ${S.gate.reason}` : `Paper only for now: ${S.gate.reason}`, S.gate.pass ? 'good' : ''),
-      S.stop && !S.stop.ok ? note(S.stop.reason, 'bad') : null,
-      S.note ? h('small', { class: 'muted' }, S.note) : null,
-      h('div', { class: 'rowx' }, h('small', { class: 'muted' }, 'Use real money once it qualifies'), h('span', { class: 'sp' }), toggle(cfg.live === true, (v) => { cfg.live = v; A.save(); e.applySettings(); render(); })),
-      S.realMoney ? pill('trading real money', 'pos') : pill(cfg.live === true ? 'real money once it qualifies' : 'paper', ''));
-  };
-  return h('div', { class: 'stack' },
-    h('div', { class: 'eyebrow' }, 'Rule-based strategies (paper first)'),
-    h('p', { class: 'hint' }, 'From the overnight audit reports. Both paper-trade on real prices and only use real money after their own settled record clears the bar. Their bets are held to the end, never sold early.'),
-    h('div', { class: 'strats' },
-      card1('overnight', 'Overnight weather', 'cloud', 'Daily-high temperature ladders (24 cities) and the any-rain series, decided hourly 00:00-08:00 UTC when the win chance is 75% or more. Held-out backtest: 76.3% won, +10.3¢ a contract (not pre-registered; December weaker).'),
-      card1('tickFloor', 'Tick floor', 'layers', 'When one side is bid at 1¢, buy the other at 99¢ and hold. About +0.7¢ a contract measured; one loss costs about 99¢, so it stops itself after a loss.')));
 }
 
 export function strategiesPage(A) {
@@ -226,12 +206,8 @@ export function settingsPage(A) {
       srow('Max per trade', 'Largest share of your balance on one bet.', sl({ label: 'Max per trade', path: 'risk.maxTradePct', min: 0.5, max: 10, step: 0.5, scale: 100, fmt: pctFmt(1) }), 'per trade cap'),
       srow('Max dollars per order', 'Absolute cap per order — your safety net when going live.', num('risk.maxOrderUsd', { min: 1, w: '130px' }), 'order cap dollars live'),
       srow('Max total at risk', 'Share of your balance that can be in open bets at once.', sl({ label: 'Max total at risk', path: 'risk.maxTotalPct', min: 10, max: 90, step: 5, scale: 100, fmt: pctFmt() }), 'exposure total'),
-      srow('Daily loss budget', 'As today\'s loss reaches this, bets shrink to about a third of normal size and only the best are taken. Trading stays on (with Hard stops it halts for the day).', sl({ label: 'Daily loss budget', path: 'risk.dailyLossPct', min: 1, max: 25, step: 1, scale: 100, fmt: pctFmt() }), 'daily loss stop halt budget'),
-      srow('Drawdown shrink line', 'The further the account falls below its 7-day high, the smaller the bets; at this fall they are at their smallest. Trading stays on (with Hard stops it trips the kill switch here).', sl({ label: 'Drawdown shrink line', path: 'risk.maxDrawdownPct', min: 5, max: 50, step: 1, scale: 100, fmt: pctFmt() }), 'drawdown kill switch shrink'),
-      srow('Smallest bet size', 'The least the capital governor will ever cut bets to, as a share of normal size.', sl({ label: 'Smallest bet size', path: 'risk.govFloor', min: 5, max: 100, step: 5, scale: 100, fmt: pctFmt() }), 'governor floor minimum size survive'),
-      srow('Recovery speed', 'How many hours it takes for a drawdown to count for half as much after the last loss. Lower = bets return to full size sooner after a dip.', sl({ label: 'Recovery speed', path: 'risk.govHealHours', min: 2, max: 72, step: 2, fmt: (v) => 'half-healed in ' + v + ' h' }), 'recovery heal drawdown speed governor'),
-      srow('Size up while winning', 'How much bigger bets may get (up to this share of normal) when the account is at its high after a profitable run. The caps above still apply.', sl({ label: 'Size up while winning', path: 'risk.boomMax', min: 100, max: 150, step: 5, scale: 100, fmt: pctFmt() }), 'boom hot streak size up compound'),
-      srow('Hard stops (old behaviour)', 'Off = the capital governor (recommended). On = halt for the day at the loss budget and turn auto-trade off at the drawdown line.', sw('risk.hardStops'), 'hard stops kill switch halt governor'),
+      srow('Daily loss limit', 'Stop trading for the day after losing this much.', sl({ label: 'Daily loss limit', path: 'risk.dailyLossPct', min: 1, max: 25, step: 1, scale: 100, fmt: pctFmt() }), 'daily loss stop halt'),
+      srow('Drawdown kill switch', 'Stop everything if the account falls this far from its best.', sl({ label: 'Drawdown kill switch', path: 'risk.maxDrawdownPct', min: 5, max: 50, step: 1, scale: 100, fmt: pctFmt() }), 'drawdown kill switch'),
       srow('Max open bets', '', num('risk.maxOpenPositions', { min: 1, w: '110px' }), 'positions open'),
       srow('New orders per scan', 'Spreads entries out over time.', num('exec.maxPerCycle', { min: 1, w: '110px' }), 'orders cycle'),
     ] },

@@ -29,6 +29,7 @@ const STRATEGIES = {
   world: { fams: ['world'], sim: false },
   calibration: { fams: ['calibration', 'other'], sim: false },
   arbitrage: { fams: [], sim: false, arb: true }, // structural baskets: no prediction, so it is judged by the baskets it finds and holds
+  tickFloor: { fams: [], sim: false, tick: true }, // no prediction; buys the 99¢ side of markets bid at the 1¢ floor, only on markets that are there
 };
 
 test('the strategy list in this test is exactly the strategy switches in the settings (a new strategy cannot be added without being run here)', () => {
@@ -60,6 +61,13 @@ for (const [key, spec] of Object.entries(STRATEGIES)) {
     } else if (spec.arb) {
       assert.ok(eng.arbs.length > 0 || eng.ledger.positions.size + eng.ledger.closed.length > 0, 'the simulated exchange contains mispriced baskets, arbitrage found some');
       for (const p of [...eng.ledger.positions.values()]) assert.ok(p.cost > 0 && p.count > 0);
+    } else if (spec.tick) {
+      // only tick-floor bets, each at 99¢ on a market whose other side was bid at the floor, never more than two per event
+      const all = [...eng.ledger.positions.values(), ...eng.ledger.closed];
+      for (const p of all) assert.equal(p.family, 'tickfloor', 'only tick-floor bets: ' + JSON.stringify(p));
+      for (const p of eng.ledger.positions.values()) assert.ok(Math.abs(p.cost / p.count - 0.99) < 0.005, 'bought at 99¢ plus the fee: ' + JSON.stringify(p));
+      const per = {}; for (const p of eng.ledger.positions.values()) per[p.event] = (per[p.event] || 0) + 1;
+      assert.ok(Object.values(per).every((n) => n <= 2), 'at most two markets per event');
     } else {
       // a strategy with no markets in the simulation must stay quiet — never invent a trade
       assert.equal(eng.ledger.positions.size + eng.ledger.closed.length, 0, `${key} has nothing to trade here but traded`);

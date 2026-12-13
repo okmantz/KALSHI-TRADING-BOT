@@ -1,73 +1,13 @@
-# v6.12.0
-
-**The bot stops freezing after a small loss, keeps its small bets going while it recovers, trades at a Busy pace by default, and tells you why when it has gone hours without a bet. Nothing here guarantees a profit, and none of it was tested against live Kalshi or live data feeds (the build environment cannot reach them).**
-
-Why "nothing is taking trades": the v6.11 capital governor measured drawdown against the style's own 15% limit, from the highest equity of the last 7 days. On a $25 account one lost $1.50 bet is a 6% drawdown, which put it in "survival" (20% size, double the usual edge) AND switched off every small learning, exploration and activity bet, the only bets that place on a quiet day, for as long as that high stayed in the 7-day window. In addition, the small-bet budget was capped at 6% of the balance a day ($1.50 on $25: one bet).
-
-Fixed — the governor (`js/risk.js`)
-- **It heals.** A drawdown counts for half as much every `risk.govHealHours` (18) since the last losing trade or the high, and never for less than `risk.govHealFloor` (20%) of its depth while the high is still in the window. A fresh loss counts in full again.
-- **It fits the account.** It follows the limits that suit the account's size (small-account Turbo already widens them), instead of the style's 15% / 5%, so one lot lost on a small account is ordinary variance, not a crisis. Large accounts see no change.
-- **One loss is counted once.** The drawdown and the day's loss no longer multiply (a single loss was counted in both); the worse of the two sets the size. A cold streak still multiplies.
-- **The edge bar rises at most 1.5×** while recovering (`risk.edgeBoostMax`, was 2×).
-- **Small bets shrink instead of switching off.** Exploration, starter and activity bets run at a share of normal (`learnScale`) and pause only when the size falls below 35% (`risk.learnMinMult`) or 75% of the day's loss budget is used. Trading itself, and every full-edge bet, goes on.
-- **Last-resort stop** now at a 90% fall from the recent high (was 80%); 0 = never.
-- New setting: Settings → Risk limits → Recovery speed.
-
-Changed — more bets, within the same caps
-- **Default pace is Busy** (up to ~10 small bets a day; exploration budget 16% of the balance a day, 12 open). Every pace now carries its own `exploreDailyPct` (Calm 6%, Steady 10%, Busy 16%, Max 25%). A saved setting still on the old Steady values moves to Busy; a pace or number you chose stays.
-- **A thin book no longer keeps a small bet out.** Exploration and activity bets (1–3 contracts) may use a book of 2+ contracts; the order is still checked against the book size, and full-size bets still need the full book.
-
-New — "why isn't it trading?"
-- **Idle watchdog** (`Engine.idleCheck`): if auto-trade is on and the bot has scanned for 3 hours without opening a position on the active book, it writes the reasons to the log (every 3 hours) and keeps them in the engine state. It only reports; it never loosens a limit by itself.
-- **Doctor** now also names: the governor pausing small bets (as a warning, not an aside), models stood down, models sized to zero, no model past the statistical gate in Live (so real orders are limited to learning bets), orders refused in the last 3 hours (most common reason), and a scan where nothing could be priced (a feed is down).
-
-Tests: tests/engine29.mjs (14 tests). Updated for the new defaults: engine20 (pace), engine21 (default pace), engine28 (edge-bar cap, last-resort level, migration). Settings version 10.
-
-What this does NOT do: it cannot make Kalshi's prices wrong. If the models see no edge after fees, the bot still sits out; more small bets means more fee drag if their estimated edge is not real, and the realised-edge feedback (which shrinks and stands down families that under-perform their prediction) is what limits that. Review the first week's results before raising the pace or the size.
-
-# v6.11.0
-
-**Auto-trade no longer switches itself off. A drawdown, a bad day or a cold streak now shrink the bets, make the bot pickier and keep more cash in reserve, and the size comes back by itself. Nothing here guarantees a profit, and none of it was tested against live Kalshi (the build environment cannot reach it).**
-
-Why auto-trade kept turning off: the drawdown kill switch (15% on Balanced, wider on small accounts) set auto-trade to off and stayed tripped until reset by hand; the daily-loss limit halted the day; a run of losers paused trading; and drawdown was measured from the all-time peak, with open bets marked at the bid, so the spread alone looked like a loss.
-
-New: the capital governor (`js/risk.js`, `RiskManager.regime`)
-- **Size**: drawdown from the 7-day high, how much of the day's loss budget is used, and the recent losing streak each shrink every bet smoothly, down to `risk.govFloor` (20%) of normal. Never to zero, never a halt.
-- **Pickier while recovering**: a bet needs `1 + 0.25 × (1/size − 1)` times the usual minimum edge (up to 2×), and a small account's one-contract minimum needs a stronger Kelly signal once size is cut below half.
-- **Cash reserve**: total and category exposure caps shrink to as little as 60% of normal while recovering.
-- **Booms**: after a profitable dozen bets, from an account at its high and up on the day, size grows up to `risk.boomMax` (125%). Every per-trade, market, event and exposure cap still applies.
-- **Learning, starter and activity bets** (which cost money by design) only run at normal size on a day that is not losing. The overnight and tick-floor strategies are sized and filtered by the governor too.
-- **Mid-market equity**: the governor reads equity at the middle of the market, so the spread on open bets is not mistaken for a loss. It uses the style's own limits, not the widened small-account ones.
-- **Restart recovery**: a stop saved by the old automatic drawdown rule is cleared at start-up and auto-trade is switched back on. A kill switch you pulled by hand stays.
-- **Last resort**: the kill switch still trips if equity falls 80% below its 7-day high (`risk.ruinStopPct`, 0 = never). Hard stops (`risk.hardStops: true`, Settings → Risk) bring back the old behaviour exactly.
-- The dashboard and Doctor show the governor's tier (normal, cautious, defensive, survival, hot) and why.
-
-Changed
-- Settings version 9: exploration may spend 6% of the balance a day (was 15%), and a stood-down model sits out 4 hours (was 12). Only settings still at the old defaults are changed.
-- The ledger tracks `peakRecent` (highest equity in the last 7 days; `risk.ddWindowDays`).
-
-Tests: tests/engine28.mjs (14 tests). Four older tests that asserted the daily halt, kill switch and streak pause now run with `hardStops: true`; the built-in self-test has both a hard-stop and a governor check.
-
 # v6.10.0
 
-**Two rule-based strategies from the overnight audit reports, a win-rate check, and fixes so the reports' markets are actually reached. Both strategies start in Paper and must earn real money on their own record. Nothing here guarantees a profit, and none of it was tested against live Kalshi or live data feeds (the build environment cannot reach them).**
+**A new strategy with a measured edge: the tick floor. Paper first; real money stays off until you switch it on. Not tested against live Kalshi (the build environment cannot reach it).**
 
-New
-- **Overnight weather profile** (`js/overnight.js`, `js/models/lean.js`): the configuration REPORT-V3 validated on held-out data (n=118, win 76.3%, +10.3¢ a contract after fees; 95% range +2.7¢ to +18.0¢). Daily-HIGH ladders of 24 cities plus the `KXRAIN` any-rain series (41 stations), priced by the four-system "lean proxy" (GFS, ECMWF, ICON, GEM), decided once an hour 00:00-08:00 UTC on markets whose climate day is today's UTC date; bought only when the posterior win chance is at least 75% and the lower-bound edge after fees is at least 4¢; held to settlement. Daily-LOW ladders stay excluded (they lost on test). The probabilities and decisions equal the paper runner's (`tests/engine27.mjs` checks the Python reference numbers).
-- **Tick floor** (`js/tickfloor.js`): when one side is bid at the 1¢ minimum, buy the other side at 99¢ and hold. 978 recorded cases, 2 losses, +0.70¢ a contract after fees. Markets closing in 1-36 h, spread at most 10¢, seen on two separate quotes, quote re-read right before the order; at most 10% of the balance a bet ($100 max), 40% in total, two markets per event, never an event held by another strategy, one bet per market. Self-stop: no new bets the rest of a day with a loss, none at all once 2 or more have lost and the loss rate is above 1%.
-- **Real money is earned, not switched on**: in Live mode each strategy paper-trades on real prices until you turn on `strategies.<name>.live` AND its own settled record clears its bar (overnight: 50+ trades, win rate 75%+, profit after fees with its 95% range above zero; tick floor: 100+ bets, at most 1 loss, in profit). Their positions are never sold early. `Engine.strategyStatus()` and the engine state show each record, gate and reason.
-- **Win-rate check** (`js/winrate.js`, `npm run winrate`): win rate and profit after fees per price band, favourites, and the tick-floor rule on real settled markets, with ranges that cluster by event. `node cli/winrate.mjs --fetch` reads Kalshi's public settled markets (no account, no key). Estimated quotes are never used.
-- `tools/paper_weather_runner.py` (`npm run paper-weather`): the audited, public-reads-only paper runner for the same overnight profile, as an independent cross-check. Fixes: the ledger rewrite is atomic and keeps trades a scan added meanwhile, a half-written ledger line no longer breaks reports, and the promotion line says which criterion is missing.
-- `docs/config.small-account.v3.json`: the small-account limits from REPORT-V3 as an importable config (smaller orders, stricter gate, no starter bets). Not applied automatically.
-
-Fixed
-- `KXRAIN` (the single any-rain series, station in the ticker) was not classified as a rain market, so none of its markets were modelled. It now is, with the 41 settlement-station coordinates.
-- Four daily-high cities of the reports' 24 (Newark, San Diego, Louisville, Trenton) were missing from the city list. The nine-system model keeps them research-only until a market's rules name the station; the overnight profile trades them from its own table.
-- The fallback series list used when Kalshi's series list is unreadable now includes all 24 daily-high series and `KXRAIN`.
-
-Tests: tests/engine27.mjs (20 tests). Settings version 8 (the new `strategies` block; saved settings follow it automatically).
-
-What the reports say it is NOT: the overnight profile was not pre-registered (one subfamily rule was chosen during the run), its win-rate range reaches down to 67.8%, December was weaker (n=19), and the backtest used archived day-before forecasts while the bot reads the current run. The tick floor makes about 0.7% on the money in a bet and one loss costs about 99¢ a contract; its rule was found in the same data it was measured on, and the same rule at a 2¢ floor lost money. Honest expectation from REPORT-V3: dollars a day at a small account's size, not hundreds.
+- When one side of a market is bid at Kalshi's 1¢ minimum, the bot buys the other side at 99¢ and holds it to the end.
+- The evidence, on 31,020 real settled-market prices (Oct 2021 to Nov 2026), with this version's fee rounding: 978 bets, 2 losses, 99.8% won, +0.73¢ a contract after fees (95% range +0.44¢ to +1.01¢). Earlier half by date: +0.52¢ (−0.04¢ to +1.09¢, both losses). Later half: 489 of 489 won, +0.93¢. Mostly weather (785) and politics (140); economics was the weak spot (41 bets, 1 loss).
+- The catch: the profit is under 1¢ on a 99¢ stake, and one loss costs 99¢ a contract, about the profit of 110 wins. The rule was found in the same data it was measured on, so it has to prove itself on new markets. The same rule at a 2¢ or 3¢ floor lost money, so it is not widened.
+- Safety: real money only with Strategies → Tick floor → Use REAL money switched on, in Live mode, armed. Otherwise the bets go to the paper account. 10% of the balance a bet at most, 40% in all of them together, 2 markets per event, one bet per market ever, never an event another strategy holds, held to settlement, a pause for the rest of the day after a loss, and a full stop once losses run above 1 in 100.
+- `npm run tickfloor -- --csv history.csv` checks the rule on your own file of settled prices.
+- New: js/tickfloor.js, cli/tickfloor.mjs, tests/engine27.mjs (9 tests). Changed: js/engine.js, js/executor.js, js/config.js, js/explain.js, js/pages.js, js/pages2.js, tests/engine19.mjs, tests/all.mjs.
 
 # v6.9.1
 

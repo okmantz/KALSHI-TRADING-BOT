@@ -31,6 +31,8 @@ export function dataLines(c) {
       return [`Learned rule "${f.rule}": in ${f.n} past settled markets this price band won ${isNum(f.ruleWin) ? pct(f.ruleWin) : '—'} of the time, and it held up on data it had not seen.`];
     case 'arb':
       return [c.note || 'Prices across related markets add up to a guaranteed profit.'];
+    case 'tickfloor':
+      return [c.note || 'The other side is bid at the 1¢ floor. In Kalshi\'s settled history those 1¢ longshots came true far less than 1 time in 100, so the 99¢ side is bought and held to settlement. Small profit per contract; a rare loss costs 99¢ a contract.'];
     default:
       return [c.note || 'Model estimate.'];
   }
