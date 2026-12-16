@@ -119,6 +119,8 @@ export class Engine {
     this.recent = new Map();
     this.doneArbs = new Map();
     this.running = false;
+    this.idle = null; // set by idleCheck(): the bot is on and scanning but has bought nothing for hours — and why
+    this._startedAt = 0;
     this._lastPersist = 0;
     this._lastResolve = 0;
     this._lastGate = 0;
@@ -177,7 +179,14 @@ export class Engine {
     this.executor.ledger = this.ledger; this.shadow.ledger = this.ledgers.paper;
     try { const j = (await st.all('orders')).filter((x) => x && x.ts).sort((a, b) => a.ts - b.ts).slice(-1500); this.executor.journal = j; } catch { /* no journal yet */ }
     const kill = await st.get('kv', 'kill');
-    if (kill?.on) this.risk.kill = kill;
+    if (kill?.on) {
+      // v6.11: the capital governor manages a drawdown instead of switching the bot off. A stop that an older version saved for "max drawdown" is cleared
+      // at start-up (auto-trade comes back); a kill switch pulled by hand, the 90% last-resort stop and anything under hardStops stay.
+      if (!this.s.risk?.hardStops && kill.reason !== 'manual' && /^max drawdown/i.test(String(kill.reason || ''))) {
+        await st.del('kv', 'kill'); this.s.autoTrade = true;
+        this.logMsg('info', 'an old automatic drawdown stop was cleared — the capital governor now sizes the bot down instead of switching it off');
+      } else this.risk.kill = kill;
+    }
     this.famPause = (await st.get('kv', 'famPause')) || {};
     this._ms = (await st.get('kv', 'milestones')) || {};
     try {
@@ -249,6 +258,7 @@ export class Engine {
   start() {
     if (this.running) return;
     this.running = true;
+    this._startedAt = this.now();
     this.logMsg('info', 'engine started');
     const fullLoop = async () => {
       while (this.running) {
@@ -569,7 +579,7 @@ export class Engine {
       cand.lcbProbe = b.pSide - (S.edge.probeZ ?? 0.5) * ev.post.se;
       cand.evProbe = cand.lcbProbe - b.price - b.fee1;
       const isTable = raw.features?.kind === 'table';
-      const soft = (r) => /^edge /.test(r) || (isTable && /research only/.test(r));
+      const soft = (r) => /^edge /.test(r) || (isTable && /research only/.test(r)) || (/^thin book/.test(r) && parseFloat(/\((\d+(?:\.\d+)?)\)/.exec(r)?.[1]) >= 2); // a 2–3 contract book can still take a tiny bet (exploreBets checks the size against the book)
       const tableOk = !isTable || ((raw.features?.tableN ?? 0) >= (S.edge.probeMinTable ?? 150) && (raw.features?.n ?? 0) >= 20);
       const softOnly = cand.reasons.length > 0 && cand.reasons.every(soft) && tableOk && !rz.paused && sn.status !== 'blocked' && cand.evProbe >= -0.05;
       const explorable = S.edge.explore !== false && softOnly;
@@ -798,6 +808,39 @@ export class Engine {
     return need <= 1 || (this.seen.get(c.ticker)?.n ?? 0) >= need;
   }
 
+  /** the capital governor's view of the account right now: size multiple, edge bar, exposure room, tier (see RiskManager.regime) */
+  govern() { const t = this.now(); return this.risk.regime(this.ledger.snapshot(this.markets, t), t); }
+  /** 0…1: how much of the small learning bets (exploration, activity, tick-floor) the governor allows right now; 0 = they sit out while recovering */
+  learningScale() { return this.govern().learnScale ?? 1; }
+  learningBetsAllowed() { return this.learningScale() > 0; }
+
+  /**
+   * "It is on but nothing happens": if auto-trade is on, the bot has been scanning for at least 30 minutes and has bought nothing for 3 hours, say so once
+   * (log + state) with the most likely reason. The last purchase is read from the ledger, so a runner that restarts every hour still counts. A new buy clears it.
+   */
+  idleCheck() {
+    const t = this.now();
+    if (!this.running || !this.s.autoTrade || !this.scan?.lastFull) { this.idle = null; return null; }
+    if (!(this._startedAt > 0) || t - this._startedAt < 30 * 60_000 - 1) return this.idle;
+    let last = 0;
+    for (const p of this.ledger.positions.values()) if (!isOutside(p)) last = Math.max(last, p.openedAt || 0);
+    for (const c of this.ledger.closed) if (!isOutside(c)) last = Math.max(last, c.openedAt || 0);
+    const since = last || this._startedAt, hours = (t - since) / 3600_000;
+    if (hours < 3) { this.idle = null; return null; }
+    if (this.idle && this.idle.since === since) { this.idle.hours = +hours.toFixed(1); return this.idle; }
+    const g = this.govern(), why = [];
+    if (g.learnScale === 0 || g.tier !== 'normal') why.push(`the capital governor has bets at ${Math.round((g.mult ?? 1) * 100)}% of normal size${g.learnScale === 0 ? ' and the small learning bets paused' : ''}`);
+    const paused = Object.entries(this.famPause).filter(([, p]) => p?.until > t).map(([f]) => f);
+    if (paused.length) why.push(`${paused.join(', ')} stood down`);
+    const refused = this.executor.journal.filter((j) => j.outcome === 'refused' && j.ts >= t - 3 * 3600_000).length;
+    if (refused) why.push(`${refused} order${refused === 1 ? ' was' : 's were'} refused`);
+    if (!this.cands.some((c) => c.status === 'ready' || c.explore || c.activity)) why.push('no market clears the edge bar');
+    const headline = `No bet placed in ${hours.toFixed(1)}h${why.length ? ' — ' + why.join('; ') : ''}`;
+    this.idle = { since, hours: +hours.toFixed(1), headline };
+    this.logMsg('warn', headline);
+    return this.idle;
+  }
+
   async autoTrade() {
     if (!this.s.autoTrade || !this.running) return;
     this._syncEquity();
@@ -896,6 +939,8 @@ export class Engine {
   async exploreBets({ perCat = {}, events = new Set(), maxCat = 2 } = {}) {
     const S = this.eff(), E = S.edge;
     if (E.explore === false || !this.s.autoTrade || !this.running) return 0;
+    const lScale = this.learningScale();
+    if (lScale <= 0) return 0; // deep in a hole the tiny learning bets sit out; full-edge bets and trading go on
     const live = this.s.mode === 'live';
     if (live && !(this.s.liveArmed && E.probationLive !== false)) return 0;
     const st = this.exploreStats();
@@ -904,7 +949,7 @@ export class Engine {
     const starters = (E.starterBets ?? 30) > this.settledOwnTrades();
     let snap = this.ledger.snapshot(this.markets, this.now());
     // the dollar budget also shrinks with the account: $10 a day is nothing on $1,000 and 40% of $25 (never below two bets' worth)
-    const dayMax = Math.min(E.exploreDailyUsd ?? 10, Math.max(2 * (E.exploreUsd ?? 1.5), (E.exploreDailyPct ?? 0.15) * Math.max(0, snap.equity)));
+    const dayMax = lScale * Math.min(E.exploreDailyUsd ?? 10, Math.max(2 * (E.exploreUsd ?? 1.5), (E.exploreDailyPct ?? 0.16) * Math.max(0, snap.equity)));
     if (st.spent >= dayMax) return 0;
     const pool = this.probeCands.filter((c) => c.explore || (starters && c.starter)).sort((a, b) => (b.explore - a.explore) || (this.probeScore(b) - this.probeScore(a)));
     let placed = 0, spent = st.spent, open = st.open;
@@ -947,6 +992,7 @@ export class Engine {
     for (const p of this.ledger.positions.values()) if (c.event && p.event === c.event) return 'already holding this event';
     if (snap.openCount >= r.maxOpenPositions) return 'max open positions';
     if (snap.exposure.total + cost > r.maxTotalPct * Math.max(0, snap.equity) + 1e-9) return 'total exposure cap';
+    if (snap.cash - cost < Math.min(r.reserveUsd ?? 0, 0.2 * Math.max(0, snap.equity)) - 1e-9) return 'cash reserve';
     return '';
   }
 
@@ -989,7 +1035,7 @@ export class Engine {
    */
   async activityBets({ perCat = {}, events = new Set(), maxCat = 2 } = {}) {
     const S = this.eff(), E = S.edge;
-    if (E.floor === false || !this.s.autoTrade || !this.running) return 0;
+    if (E.floor === false || !this.s.autoTrade || !this.running || !this.learningBetsAllowed()) return 0;
     if (this.s.mode === 'live' && !(this.s.liveArmed && E.probationLive !== false)) return 0; // real money: armed, and the owner has not switched small real bets off ("prove first")
     const now = this.now(), dayStart = Date.parse(new Date(now).toISOString().slice(0, 10) + 'T00:00:00Z');
     const perDay = Math.max(0, Math.floor(E.floorPerDay ?? 4));
@@ -1160,6 +1206,7 @@ export class Engine {
     this.risk.noteTrades(this.ledger.botTrades(), t);
     if (this.s.mode === 'live') this.shadowRisk.noteTrades(this.ledgers.paper.closedTrades(), t);
     this.risk.checkSystem(snap, t);
+    this.idleCheck();
     if (this.risk.kill.on) {
       if (this.s.autoTrade && this.s.mode === 'live') await this.executor.cancelAllLive().catch(() => {});
       this.s.autoTrade = false; await this.store.put('kv', 'kill', this.risk.kill);
@@ -1483,6 +1530,6 @@ export class Engine {
 
   getState() {
     const snap = this.ledger.snapshot(this.markets, this.now());
-    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, tickFloor: { cands: this.tfCands.slice(0, 50), status: this.tfStatus }, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, dayHalt: this.risk.dayHalt, health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running };
+    return { quick: this.quick, funnel: this.funnel, tune: this.tune, resolve: this.resolveStats || null, settings: this.s, snap, scan: this.scan, cands: this.cands, arbs: this.arbs, tickFloor: { cands: this.tfCands.slice(0, 50), status: this.tfStatus }, gates: this.gates, learned: this.learned, learnedSub: this.learnedSub, niche: this.niche, realism: this.realism, famPause: this.famPause, turbo: this.turbo(), pause: this.risk.pause, kill: this.risk.kill, regime: this.risk.reg || this.govern(), idle: this.idle, dayHalt: this.risk.dayHalt, health: { ...this.sources.health, ...(kalshiHealth(this.client.stats) ? { kalshi: kalshiHealth(this.client.stats) } : {}) }, client: this.client.stats, deep: this.deep, running: this.running };
   }
 }

@@ -1,3 +1,15 @@
+# v6.13.0
+
+**The repo now matches its own tests, and the capital governor is fully wired: the bot sizes down and heals instead of switching off. Not tested against live Kalshi (the build environment cannot reach it).**
+
+- Fixed: the uploaded tree was a mix of v6.10 and v6.12 files, so `tests/engine21`, `engine28` and `engine29` failed and the last two were not in `npm test`. config.js and engine.js now carry the v6.11–v6.12 behaviour those tests describe; all three run in `npm test`, plus a new `engine30`.
+- Capital governor settings are now real defaults (risk.hardStops false, govFloor, govHealFloor, govHealHours, boomMax 1.25, edgeBoostMax 1.5, learnMinMult, streakWindowMin, ruinStopPct 0.9). Drawdown shrinks size and raises the edge bar; it does not halt. A saved "max drawdown" stop from an older version is cleared at start-up; a hand-pulled kill switch, the 90% last-resort stop and hardStops mode stay.
+- Engine: `govern()`, `learningScale()`, `learningBetsAllowed()`. Exploration budget scales with the governor and pauses only deep in a hole; activity bets follow the same rule. Thin 2–3 contract books can still take a tiny exploration bet.
+- Idle watchdog (`idleCheck`, state.idle): on and scanning but nothing bought for 3 h → one warning with the likely reason.
+- Default pace is Busy (exploreDailyPct 0.16, model stand-down 4 h); settings version 10 migrates untouched older defaults only.
+- New safety: a cash reserve (risk.reserveUsd, 5, at most 20% of equity) the bot never stakes; one-sided books are never priced; if Kalshi's cash and the bot's books differ by more than $1 (and 5%), new live orders wait until the next account read agrees.
+- Changed: js/config.js, js/engine.js, js/risk.js, js/edge.js, js/executor.js, js/app.js, sw.js, package.json, app/package.json, tests/all.mjs. New: tests/engine30.mjs.
+
 # v6.10.0
 
 **A new strategy with a measured edge: the tick floor. Paper first; real money stays off until you switch it on. Not tested against live Kalshi (the build environment cannot reach it).**

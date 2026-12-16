@@ -2,7 +2,7 @@
 // Everything that can change risk lives here so the UI, engine, CLI and tests all share it.
 
 /** bump when a default changes in a way saved settings must follow (see migrateSettings) */
-export const SETTINGS_VERSION = 7;
+export const SETTINGS_VERSION = 10;
 
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
@@ -53,7 +53,7 @@ export const DEFAULTS = {
     // Exploration: a bet that clears every rule EXCEPT the full edge bar, but still has a positive conservative edge after fees (≥ exploreMinEdge), may be
     // placed as a tiny bet (≤ exploreUsd) so the bot gathers real fills and settled results fast instead of waiting for a perfect setup. Hard budget:
     // exploreMaxOpen at a time and exploreDailyUsd a day; a strategy whose exploration bets lose clearly is dropped from exploring (see Engine.exploreBets).
-    explore: true, exploreMinEdge: 0.01, exploreUsd: 1.5, exploreMaxOpen: 8, exploreDailyUsd: 10, exploreDailyPct: 0.15,
+    explore: true, exploreMinEdge: 0.01, exploreUsd: 1.5, exploreMaxOpen: 12, exploreDailyUsd: 15, exploreDailyPct: 0.16,
     // Probe z: exploration bets are judged with a LOOSER confidence margin than full-size bets (0.5 standard errors instead of zConf), because
     // they are tiny and exist to find out. Starter bets: until the bot has this many SETTLED trades of its own, it may place a few tiny bets whose
     // estimated edge after fees is no worse than starterMinEdge (a cent or so of expected cost each) so that real results start arriving within
@@ -65,7 +65,7 @@ export const DEFAULTS = {
     // (≤ floorMaxSpread) and an estimated cost no worse than floorMaxCost per contract. HARD CAP: the estimated expected cost of the day's floor bets
     // never exceeds min(floorDailyCostUsd, floorDailyCostPct × equity). It is the price of staying active, not a source of profit — switch it off
     // (floor: false) to trade only when a real edge exists. Bets are tagged 'activity' everywhere.
-    floor: true, floorPerDay: 4, floorMaxOpen: 6, floorUsd: 1.5, floorMaxCost: 0, floorMaxSpread: 0.03, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01,
+    floor: true, floorPerDay: 10, floorMaxOpen: 10, floorUsd: 1.5, floorMaxCost: 0, floorMaxSpread: 0.03, floorDailyCostUsd: 1.25, floorDailyCostPct: 0.025,
   },
 
   // Realised-edge feedback (see js/realism.js). The bot compares what its settled trades actually earned with what the model
@@ -81,7 +81,7 @@ export const DEFAULTS = {
     window: 40, // most recent settled trades per family that count
     breakerZ: -1.75, // z-score of (actual − predicted) profit at which a family that is also losing money is stood down
     breakerMin: 12, // …but only once it has this many settled trades
-    pauseHours: 12, // how long a stood-down family sits out (then restarts at half size on a clean slate)
+    pauseHours: 4, // how long a stood-down family sits out (then restarts at half size on a clean slate)
   },
 
   learn: {
@@ -113,7 +113,18 @@ export const DEFAULTS = {
     maxCategoryPct: 0.20,
     maxTotalPct: 0.50,
     dailyLossPct: 0.05, // stop trading for the day
-    maxDrawdownPct: 0.15, // hard kill-switch from peak equity
+    maxDrawdownPct: 0.15, // the drawdown at which the capital governor is fully tight (and, only with hardStops, the old hard halt)
+    // Capital governor (v6.11+): the account is managed through a drawdown, not switched off. Size shrinks, the edge bar rises, exposure is cut, and it all heals with time.
+    hardStops: false, // true restores the old behaviour: halt at maxDrawdownPct / dailyLossPct and stay off until reset
+    govFloor: 0.2, // the smallest size multiple the governor will ever use in a hole (it never goes to zero)
+    govHealFloor: 0.2, // …and the floor it heals from
+    govHealHours: 18, // hours without a new loss for the size to creep back toward normal
+    boomMax: 1.25, // while hot (new highs, no losing streak) bets may be up to this multiple of normal
+    edgeBoostMax: 1.5, // in a hole the minimum edge is raised by up to this multiple
+    learnMinMult: 0.35, // learning/exploration bets pause when the governor's multiple falls below this
+    streakWindowMin: 360, // minutes a losing streak is remembered
+    reserveUsd: 5, // cash the bot never stakes (capped at 20% of equity on a small account): a floor that keeps it able to trade after a bad run
+    ruinStopPct: 0.9, // last resort only: halt at this much below the peak (0 = never)
     maxOrderUsd: 25, // absolute cap while going live
     probationMaxUsd: 2, // a "learning bet" (strategy not yet proven) never costs more than this
     probationMaxOpen: 4, // …and no more than this many are open at once
@@ -236,10 +247,10 @@ export function detectPreset(s) {
  * `floorDailyCostPct` cap the day's estimate.
  */
 export const PACES = {
-  calm: { label: 'Calm', perDay: 2, blurb: 'Up to about 2 small bets a day when nothing stands out.', edge: { floor: true, floorPerDay: 2, floorMaxOpen: 4, floorDailyCostUsd: 0.25, floorDailyCostPct: 0.005, explore: true, exploreMaxOpen: 5, exploreDailyUsd: 6 }, exec: { maxPerCycle: 2 } },
-  steady: { label: 'Steady', perDay: 4, blurb: 'Up to about 4 a day. The default.', edge: { floor: true, floorPerDay: 4, floorMaxOpen: 6, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01, explore: true, exploreMaxOpen: 8, exploreDailyUsd: 10 }, exec: { maxPerCycle: 3 } },
-  busy: { label: 'Busy', perDay: 10, blurb: 'Up to about 10 a day. Learns faster, with more money at work.', edge: { floor: true, floorPerDay: 10, floorMaxOpen: 10, floorDailyCostUsd: 1.25, floorDailyCostPct: 0.025, explore: true, exploreMaxOpen: 12, exploreDailyUsd: 15 }, exec: { maxPerCycle: 4 } },
-  max: { label: 'Max', perDay: 20, blurb: 'Up to about 20 a day. The most money at work in small bets.', edge: { floor: true, floorPerDay: 20, floorMaxOpen: 16, floorDailyCostUsd: 2.5, floorDailyCostPct: 0.05, explore: true, exploreMaxOpen: 16, exploreDailyUsd: 20 }, exec: { maxPerCycle: 5 } },
+  calm: { label: 'Calm', perDay: 2, blurb: 'Up to about 2 small bets a day when nothing stands out.', edge: { floor: true, floorPerDay: 2, floorMaxOpen: 4, floorDailyCostUsd: 0.25, floorDailyCostPct: 0.005, explore: true, exploreMaxOpen: 5, exploreDailyUsd: 6, exploreDailyPct: 0.04 }, exec: { maxPerCycle: 2 } },
+  steady: { label: 'Steady', perDay: 4, blurb: 'Up to about 4 a day.', edge: { floor: true, floorPerDay: 4, floorMaxOpen: 6, floorDailyCostUsd: 0.5, floorDailyCostPct: 0.01, explore: true, exploreMaxOpen: 8, exploreDailyUsd: 10, exploreDailyPct: 0.06 }, exec: { maxPerCycle: 3 } },
+  busy: { label: 'Busy', perDay: 10, blurb: 'Up to about 10 a day. The default: learns fast, with real money at work.', edge: { floor: true, floorPerDay: 10, floorMaxOpen: 10, floorDailyCostUsd: 1.25, floorDailyCostPct: 0.025, explore: true, exploreMaxOpen: 12, exploreDailyUsd: 15, exploreDailyPct: 0.16 }, exec: { maxPerCycle: 4 } },
+  max: { label: 'Max', perDay: 20, blurb: 'Up to about 20 a day. The most money at work in small bets.', edge: { floor: true, floorPerDay: 20, floorMaxOpen: 16, floorDailyCostUsd: 2.5, floorDailyCostPct: 0.05, explore: true, exploreMaxOpen: 16, exploreDailyUsd: 20, exploreDailyPct: 0.2 }, exec: { maxPerCycle: 5 } },
 };
 export function applyPace(s, name) {
   const p = PACES[name];
@@ -356,6 +367,15 @@ export function migrateSettings(s, fromVersion) {
   if (v < 7) { // v7 (bot v6.6): no bet the bot expects to lose; only the old shipped values are changed, a number you picked yourself stays
     if (s.edge && s.edge.floorMaxCost === 0.05) s.edge.floorMaxCost = 0;
     if (s.edge && s.edge.starterMinEdge === -0.01) s.edge.starterMinEdge = 0;
+  }
+  if (v < 9) { // v9 (bot v6.11): the governor manages drawdown; exploration budget share and model stand-down shrink; only untouched old defaults move
+    if (s.edge && s.edge.exploreDailyPct === 0.15) s.edge.exploreDailyPct = 0.06;
+    if (s.realism && s.realism.pauseHours === 12) s.realism.pauseHours = 4;
+    if (s.risk && s.risk.hardStops === undefined) s.risk.hardStops = false;
+  }
+  if (v < 10) { // v10 (bot v6.12): the default pace is Busy and the last-resort stop is 90%; an untouched Steady pace follows, a pace you picked stays
+    if (s.edge && s.edge.floor !== false && detectPace(s) === 'steady' && s.edge.exploreMaxOpen === 8 && s.edge.exploreDailyUsd === 10) { applyPace(s, 'busy'); s.edge.exploreDailyPct = 0.16; }
+    if (s.risk && s.risk.ruinStopPct === 0.8) s.risk.ruinStopPct = 0.9;
   }
   s.version = SETTINGS_VERSION;
   return s;

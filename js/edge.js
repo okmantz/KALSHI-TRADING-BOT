@@ -64,6 +64,8 @@ export function evaluateMarket(m, pred, settings, feeMeta = {}, refCount = 20, {
   sides.sort((a, b) => b.evCons - a.evCons);
   const best = sides[0];
   const reasons = [];
+  // A one-sided book (no bid, or no ask) has no real price: a missing side read as 0¢ made the old bot bet on the wrong side. Never price off one.
+  if (!(m.bid > 0) || !(m.ask > 0)) reasons.push('one-sided book (no real price)');
   const spread = isNum(m.ask) && isNum(m.bid) ? m.ask - m.bid : null;
   if (spread !== null && spread > settings.scan.maxSpread) reasons.push(`spread ${(spread * 100).toFixed(0)}¢ > max`);
   if (style === 'taker') {

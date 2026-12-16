@@ -200,7 +200,7 @@ export class RiskManager {
       ...(cand.cluster && r.maxClusterPct ? [['correlated-group cap', r.maxClusterPct * bankroll - ((snap.exposure.byCluster || {})[cand.cluster] || 0)]] : []),
       ['category cap', r.maxCategoryPct * bankroll * reg.expoScale - (snap.exposure.byCategory[cand.category] || 0)],
       ['total exposure cap', r.maxTotalPct * bankroll * reg.expoScale - snap.exposure.total],
-      ['cash', snap.cash],
+      ['cash (above the reserve)', snap.cash - Math.min(r.reserveUsd ?? 0, 0.2 * bankroll)],
     ];
     let capRoom = Infinity;
     for (const [name, room] of caps) {

@@ -14,6 +14,6 @@ to turn green. Download AFTER it is green, from:
 WHAT'S NEW IN v6.12.0 (see CHANGES.md): the capital governor now heals with time and fits a small account (one lost bet no longer freezes it for a week),
 the small learning bets keep running while it recovers, the default pace is Busy, and a bot that is on but idle tells you why (Doctor + log).
 
-WHAT'S NEW IN v6.10.0 (see CHANGES.md): overnight weather strategy + tick floor strategy (both start in PAPER),
+WHAT'S NEW IN v6.13.0 (see CHANGES.md): overnight weather strategy + tick floor strategy (both start in PAPER),
 win-rate check (npm run winrate), audited paper runner (tools/paper_weather_runner.py), small-account config
 (docs/config.small-account.v3.json). Nothing was tested against live Kalshi or live data feeds.

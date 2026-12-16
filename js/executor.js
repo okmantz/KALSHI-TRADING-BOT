@@ -38,6 +38,7 @@ export class Executor {
     this.audit = { orders: 0, fromFills: 0, mismatches: 0, modelFee: 0, actualFee: 0, slippageUsd: 0, _warnedAt: 0 }; // execution-quality ledger (see _audit)
     this.flowRetryMs = 1500;
     this.shardPollMs = 1200; // Get Balance allows about one call a second on a basic key
+    this.opHalt = null; // { until, reason } while the books and the exchange disagree (see reconcileLive)
     this.journal = []; // every order attempt, filled or not, newest last (the engine saves it): what was tried, what Kalshi said, what it cost
     this.onJournal = null; // (entry) => void
   }
@@ -80,6 +81,7 @@ export class Executor {
     if (live) {
       if (!s.liveArmed) return this._fail('live trading is not armed');
       if (!this.getClient().signer) return this._fail('no API key loaded');
+      if (this.opHalt && this.opHalt.until > this.now()) return this._fail(this.opHalt.reason);
       if (!manual && !probation && !small && s.edge.requireGate && !gatePass) return this._fail(`${cand.family} model has not passed the statistical gate`);
       const gate = await this.liveGate();
       if (!gate.ok) return this._fail(gate.reason);
@@ -365,6 +367,11 @@ export class Executor {
       if (Math.abs(drift) > Math.max(0.5, 0.01 * Math.max(eq, 0))) this.log('warn', `reconciled: Kalshi's cash differs from the bot's books by ${drift >= 0 ? '+' : '−'}$${Math.abs(drift).toFixed(2)} — a fill, fee or settlement may have been booked differently (balance now taken from Kalshi)`);
     }
     this.cashDrift = { at: this.now(), drift: out.drift };
+    // operational halt (v6.13): if Kalshi's cash and the bot's own books disagree by more than $1 (and 5% of the account), a fill or fee was booked wrongly.
+    // New live orders wait until the next account read agrees — this fires regardless of profit or loss, and clears by itself.
+    const gap = Math.abs(out.drift), gapLimit = Math.max(1, 0.05 * Math.max(cash, 0));
+    if (this._reconciled && gap > gapLimit) { this.opHalt = { until: this.now() + 15 * 60_000, reason: `Kalshi's cash differs from the bot's books by $${gap.toFixed(2)} — new orders wait until the books agree again` }; this.log('warn', this.opHalt.reason); }
+    else if (this.opHalt) this.opHalt = null;
     const markets = this.getMarkets();
     const seen = new Set();
     // A market the bot has just settled (or whose result is already published) can still be listed by Kalshi for a short while. Adopting it
